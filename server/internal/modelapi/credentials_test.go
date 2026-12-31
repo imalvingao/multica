@@ -406,3 +406,86 @@ func TestLoadSecretCatalogFromEnvFailsClosed(t *testing.T) {
 		t.Fatal("missing manifest loaded")
 	}
 }
+
+func TestSecretCatalogProveReadableDoesNotReadPlaintext(t *testing.T) {
+	root := credentialTestRoot(t)
+	tenantID := uuid.NewString()
+	versionID := uuid.NewString()
+	secret := "sk-prove-only-" + uuid.NewString()[:8]
+	writeCredentialFile(t, root, tenantID, versionID, 0o600, []byte(secret+"\n"))
+	catalog, err := DecodeSecretManifest(root, credentialManifest(t, root, nil))
+	if err != nil {
+		t.Fatalf("DecodeSecretManifest: %v", err)
+	}
+	tenantUUID, versionUUID := uuid.MustParse(tenantID), uuid.MustParse(versionID)
+	if gets := catalog.ReadCount(); gets != 0 {
+		t.Fatalf("fresh catalog ReadCount = %d, want 0", gets)
+	}
+	if err := catalog.ProveReadable(tenantUUID, versionUUID); err != nil {
+		t.Fatalf("ProveReadable valid: %v", err)
+	}
+	if gets := catalog.ReadCount(); gets != 0 {
+		t.Fatalf("ProveReadable read count = %d, want 0", gets)
+	}
+	got, err := catalog.ResolveSecret(context.Background(), tenantUUID, versionUUID)
+	if err != nil {
+		t.Fatalf("ResolveSecret: %v", err)
+	}
+	if got != secret {
+		t.Fatalf("ResolveSecret = %q, want secret", got)
+	}
+	if gets := catalog.ReadCount(); gets != 1 {
+		t.Fatalf("ResolveSecret read count = %d, want 1", gets)
+	}
+	if err := catalog.ProveReadable(tenantUUID, versionUUID); err != nil {
+		t.Fatalf("ProveReadable after send: %v", err)
+	}
+	if gets := catalog.ReadCount(); gets != 1 {
+		t.Fatalf("ProveReadable after send changed read count to %d, want 1", gets)
+	}
+
+	// Missing, symlinked and over-permissive files fail the proof without
+	// reading plaintext.
+	missingUUID := uuid.New()
+	if err := catalog.ProveReadable(tenantUUID, missingUUID); err == nil {
+		t.Fatal("ProveReadable accepted a missing file")
+	}
+	if gets := catalog.ReadCount(); gets != 1 {
+		t.Fatalf("missing proof read count = %d, want 1", gets)
+	}
+	linkRoot := credentialTestRoot(t)
+	linkTenant := uuid.NewString()
+	linkVersion := uuid.NewString()
+	target := writeCredentialFile(t, linkRoot, linkTenant, uuid.NewString(), 0o600, []byte(secret+"\n"))
+	tenantDir := filepath.Join(linkRoot, linkTenant)
+	if err := os.MkdirAll(tenantDir, 0o700); err != nil {
+		t.Fatalf("mkdir link tenant dir: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(tenantDir, linkVersion)); err != nil {
+		t.Fatalf("symlink credential: %v", err)
+	}
+	linkCatalog, err := DecodeSecretManifest(linkRoot, credentialManifest(t, linkRoot, nil))
+	if err != nil {
+		t.Fatalf("DecodeSecretManifest link: %v", err)
+	}
+	if err := linkCatalog.ProveReadable(uuid.MustParse(linkTenant), uuid.MustParse(linkVersion)); err == nil {
+		t.Fatal("ProveReadable accepted a symlink")
+	}
+	if gets := linkCatalog.ReadCount(); gets != 0 {
+		t.Fatalf("symlink proof read count = %d, want 0", gets)
+	}
+	broadRoot := credentialTestRoot(t)
+	broadTenant := uuid.NewString()
+	broadVersion := uuid.NewString()
+	writeCredentialFile(t, broadRoot, broadTenant, broadVersion, 0o644, []byte(secret+"\n"))
+	broadCatalog, err := DecodeSecretManifest(broadRoot, credentialManifest(t, broadRoot, nil))
+	if err != nil {
+		t.Fatalf("DecodeSecretManifest broad: %v", err)
+	}
+	if err := broadCatalog.ProveReadable(uuid.MustParse(broadTenant), uuid.MustParse(broadVersion)); err == nil {
+		t.Fatal("ProveReadable accepted broad file permissions")
+	}
+	if gets := broadCatalog.ReadCount(); gets != 0 {
+		t.Fatalf("broad proof read count = %d, want 0", gets)
+	}
+}

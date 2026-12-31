@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,7 @@ type csFixture struct {
 	root         string
 	manifestPath string
 	versions     []map[string]any
+	writeTime    time.Time
 }
 
 func newCSFixture(t *testing.T) *csFixture {
@@ -60,6 +62,16 @@ func (f *csFixture) writeManifest() {
 	if err := os.WriteFile(f.manifestPath, raw, 0o600); err != nil {
 		f.t.Fatalf("write credential manifest: %v", err)
 	}
+	// Keep manifest mtime monotonic so catalog fingerprint changes are
+	// deterministic even when two writes happen within one filesystem tick.
+	now := time.Now().UTC()
+	if !now.After(f.writeTime) {
+		now = f.writeTime.Add(time.Millisecond)
+	}
+	if err := os.Chtimes(f.manifestPath, now, now); err != nil {
+		f.t.Fatalf("touch credential manifest: %v", err)
+	}
+	f.writeTime = now
 }
 
 func (f *csFixture) addVersion(tenantID, secret, baseURL, env string, expires time.Time, revoked bool) uuid.UUID {
@@ -174,6 +186,9 @@ func (rt *csProbeRecorder) RoundTrip(req *http.Request) (*http.Response, error) 
 	rt.calls = append(rt.calls, call)
 	respond := rt.respond
 	rt.mu.Unlock()
+	if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.WroteRequest != nil {
+		trace.WroteRequest(httptrace.WroteRequestInfo{})
+	}
 	if respond != nil {
 		resp, err := respond(index, call)
 		if err != nil {
@@ -1868,4 +1883,596 @@ func TestModelAPIProbeRejectsReflectedSecretWithoutLeak(t *testing.T) {
 			t.Fatalf("logs leaked %q: %s", forbidden, logText)
 		}
 	}
+}
+
+type csCatalogTracker struct {
+	mu       sync.Mutex
+	catalogs []*modelapi.SecretCatalog
+}
+
+func csInstallCatalogTracker(t *testing.T) *csCatalogTracker {
+	t.Helper()
+	tracker := &csCatalogTracker{}
+	prev := testHandler.ModelAPISecretCatalog
+	testHandler.ModelAPISecretCatalog = func() (*modelapi.SecretCatalog, error) {
+		catalog, err := modelapi.LoadSecretCatalogFromEnv()
+		if err == nil && catalog != nil {
+			tracker.mu.Lock()
+			tracker.catalogs = append(tracker.catalogs, catalog)
+			tracker.mu.Unlock()
+		}
+		return catalog, err
+	}
+	t.Cleanup(func() { testHandler.ModelAPISecretCatalog = prev })
+	return tracker
+}
+
+func (tr *csCatalogTracker) totalReads() int64 {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	var total int64
+	for _, catalog := range tr.catalogs {
+		total += catalog.ReadCount()
+	}
+	return total
+}
+
+func csSeedFullWithLimit(t *testing.T, tenantID, adminID string, maxRequestsPerMinute int64) modelapi.TenantConfigResponse {
+	t.Helper()
+	mutate := func(obj map[string]any) {
+		limits, ok := obj["limits"].(map[string]any)
+		if !ok {
+			t.Fatalf("seed payload missing limits object")
+		}
+		limits["max_requests_per_minute"] = float64(maxRequestsPerMinute)
+	}
+	first := bsTenantPayload(t, modelAPISample(t, "positive/put_tenant_first_create_request.json"), mutate)
+	seed, _ := bsSaveTenant(t, tenantID, adminID, first, `"0"`, uuid.NewString())
+	if seed.Rev != 1 {
+		t.Fatalf("seed rev = %d, want 1", seed.Rev)
+	}
+	full := bsTenantPayload(t, modelAPISample(t, "positive/put_tenant_request.json"), mutate)
+	out, _ := bsSaveTenant(t, tenantID, adminID, full, `"1"`, uuid.NewString())
+	if out.Rev != 2 || out.Enabled || out.Limits == nil || out.Limits.MaxRequestsPerMinute != maxRequestsPerMinute {
+		t.Fatalf("full seed = %+v, want rev 2 disabled with limit %d", out, maxRequestsPerMinute)
+	}
+	return out
+}
+
+func csSetupProbeReadyWithLimit(t *testing.T, fixture *csFixture, maxRequestsPerMinute int64) (tenantID, adminID string, versionID uuid.UUID, secret string) {
+	t.Helper()
+	tenantID, adminID = newModelAPITenant(t)
+	csSeedFullWithLimit(t, tenantID, adminID, maxRequestsPerMinute)
+	secret = "sk-limit-" + uuid.NewString()[:8]
+	versionID = fixture.addVersion(tenantID, secret, csBaseURL, csEnv, time.Time{}, false)
+	csBind(t, tenantID, adminID, versionID.String(), `"2"`, uuid.NewString()).Want(http.StatusOK)
+	enabled, _ := bsPutState(t, tenantID, adminID, true, `"3"`, uuid.NewString())
+	if enabled.Rev != 4 || !enabled.Enabled || !enabled.Available {
+		t.Fatalf("ready tenant enable projection = %+v", enabled)
+	}
+	return tenantID, adminID, versionID, secret
+}
+
+func csReserveShared(t *testing.T, tenantID string, class modelapi.RateLimitClass, sharedLimit, probeLimit int64) modelapi.RateLimitReservation {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin shared rate reservation: %v", err)
+	}
+	reservation, err := modelapi.ReserveRateLimit(ctx, tx, tenantID, class, sharedLimit, probeLimit)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("ReserveRateLimit(%s): %v", class, err)
+	}
+	if !reservation.Allowed {
+		_ = tx.Rollback(ctx)
+		return reservation
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit shared rate reservation: %v", err)
+	}
+	return reservation
+}
+
+func csReadProbeCommand(t *testing.T, tenantID, key string) (string, *string) {
+	t.Helper()
+	var status string
+	var payload *string
+	if err := testPool.QueryRow(context.Background(), `
+		SELECT status, result_payload::text FROM model_command
+		WHERE tenant_id=$1::uuid AND route_scope=$2 AND key=$3::uuid
+	`, tenantID, modelAPITenantTestRouteScope, key).Scan(&status, &payload); err != nil {
+		t.Fatalf("read probe command %s: %v", key, err)
+	}
+	return status, payload
+}
+
+type csPausedProbe struct {
+	admitted   chan struct{}
+	resumeCh   chan struct{}
+	resumeOnce sync.Once
+	rec        *httptest.ResponseRecorder
+	done       chan struct{}
+	key        string
+}
+
+func csStartPausedProbe(t *testing.T, tenantID, adminID, profileID, ifMatch, requestID string) *csPausedProbe {
+	t.Helper()
+	p := &csPausedProbe{
+		admitted: make(chan struct{}),
+		resumeCh: make(chan struct{}),
+		rec:      httptest.NewRecorder(),
+		done:     make(chan struct{}),
+		key:      uuid.NewString(),
+	}
+	prev := testHandler.ModelAPIProbeBeforeSend
+	testHandler.ModelAPIProbeBeforeSend = func(context.Context) {
+		close(p.admitted)
+		<-p.resumeCh
+	}
+	req := csTestReq(t, tenantID, adminID, profileID, ifMatch, p.key)
+	req.Header.Set("X-Request-ID", requestID)
+	go func() {
+		testHandler.TestTenantModelAPI(p.rec, req)
+		close(p.done)
+	}()
+	t.Cleanup(func() {
+		p.Resume()
+		select {
+		case <-p.done:
+		case <-time.After(5 * time.Second):
+		}
+		testHandler.ModelAPIProbeBeforeSend = prev
+	})
+	return p
+}
+
+func (p *csPausedProbe) Resume() {
+	p.resumeOnce.Do(func() { close(p.resumeCh) })
+}
+
+func (p *csPausedProbe) waitAdmitted(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.admitted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe did not reach the post-admission pause")
+	}
+}
+
+func (p *csPausedProbe) waitDone(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe did not finish after resume")
+	}
+}
+
+func csDecodeRecorderError(t *testing.T, rec *httptest.ResponseRecorder, status int, code modelapi.ErrorCode, reason modelapi.Reason, field string) modelapi.ErrorResponse {
+	t.Helper()
+	if rec.Code != status {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, status, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	var ce modelapi.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &ce); err != nil {
+		t.Fatalf("decode error envelope: %v: %s", err, rec.Body.String())
+	}
+	if err := modelapi.ValidateErrorResponse(ce); err != nil {
+		t.Fatalf("invalid error envelope: %v: %s", err, rec.Body.String())
+	}
+	if ce.Code != code {
+		t.Fatalf("error code = %s, want %s: %s", ce.Code, code, rec.Body.String())
+	}
+	if reason != "" && (ce.Reason == nil || *ce.Reason != reason) {
+		t.Fatalf("error reason = %v, want %s: %s", ce.Reason, reason, rec.Body.String())
+	}
+	if field != "" && ce.Field != field {
+		t.Fatalf("error field = %q, want %q: %s", ce.Field, field, rec.Body.String())
+	}
+	return ce
+}
+
+// TestModelAPISecretSameVersionRevalidatesCatalog covers the same-version noop
+// binding path: a revoked or expired version must be rejected even when it is
+// already bound, while a valid same-version re-bind remains a noop.
+func TestModelAPISecretSameVersionRevalidatesCatalog(t *testing.T) {
+	fixture := newCSFixture(t)
+	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
+	csSeedFull(t, tenantID, adminID)
+	tracker := csInstallCatalogTracker(t)
+	version := fixture.addVersion(tenantID, "sk-noop-"+uuid.NewString()[:8], csBaseURL, csEnv, time.Time{}, false)
+
+	bind1 := csBind(t, tenantID, adminID, version.String(), `"2"`, uuid.NewString()).Want(http.StatusOK)
+	if cfg := csDecodeTenant(t, bind1); cfg.Rev != 3 || !cfg.SecretConfigured {
+		t.Fatalf("first bind projection = %+v", cfg)
+	}
+	rowBefore := csReadConfigRow(t, tenantID)
+
+	// Revoked same-version binding must be rejected without changing rev,
+	// generation, secret version or creating a noop audit.
+	fixture.setRevoked(version, true)
+	revokedNoop := csBind(t, tenantID, adminID, version.String(), `"3"`, uuid.NewString())
+	csWantError(t, revokedNoop, http.StatusUnprocessableEntity, modelapi.CodeInvalidConfig, modelapi.ReasonPolicyDenied, "version_id")
+	if row := csReadConfigRow(t, tenantID); row != rowBefore {
+		t.Fatalf("revoked same-version bind changed config: before=%+v after=%+v", rowBefore, row)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionNoop); got != 0 {
+		t.Fatalf("revoked same-version bind wrote %d noop audits, want 0", got)
+	}
+
+	// Expired same-version binding is also rejected during revalidation.
+	fixture.setRevoked(version, false)
+	fixture.updateVersion(version, func(entry map[string]any) {
+		entry["expires_at"] = time.Now().UTC().Add(-time.Minute).Truncate(time.Second).Format(time.RFC3339)
+	})
+	expiredNoop := csBind(t, tenantID, adminID, version.String(), `"3"`, uuid.NewString())
+	csWantError(t, expiredNoop, http.StatusUnprocessableEntity, modelapi.CodeInvalidConfig, modelapi.ReasonPolicyDenied, "version_id")
+	if row := csReadConfigRow(t, tenantID); row != rowBefore {
+		t.Fatalf("expired same-version bind changed config: before=%+v after=%+v", rowBefore, row)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionNoop); got != 0 {
+		t.Fatalf("expired same-version bind wrote %d noop audits, want 0", got)
+	}
+
+	// Restore a valid window: the same-version bind succeeds as a noop.
+	fixture.updateVersion(version, func(entry map[string]any) {
+		entry["expires_at"] = time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
+	})
+	ok := csBind(t, tenantID, adminID, version.String(), `"3"`, uuid.NewString()).Want(http.StatusOK)
+	if cfg := csDecodeTenant(t, ok); cfg.Rev != 3 || cfg.Generation != rowBefore.Generation {
+		t.Fatalf("valid same-version noop changed rev/generation: %+v", cfg)
+	}
+	if row := csReadConfigRow(t, tenantID); row != rowBefore {
+		t.Fatalf("valid same-version noop changed config: before=%+v after=%+v", rowBefore, row)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionNoop); got != 1 {
+		t.Fatalf("valid same-version noop audits = %d, want 1", got)
+	}
+	if reads := tracker.totalReads(); reads != 0 {
+		t.Fatalf("binding/noop plaintext reads = %d, want 0", reads)
+	}
+	// Seed 2 + bind + revoked rejection + expired rejection + noop = 6.
+	bsAssertAuditSweep(t, tenantID, startedAt, 6, bsAuditPair(audit.ActorUser, adminID))
+}
+
+// TestModelAPIProbeSharedRateLimit covers the shared per-tenant request meter:
+// probe and inference reservations consume the same calendar-minute window in
+// both directions, a shared-quota rejection is 429 with zero egress, and
+// management/admission/limit-rejection paths never read credential plaintext.
+func TestModelAPIProbeSharedRateLimit(t *testing.T) {
+	csEnsureMinuteFresh(t)
+	t.Run("shared_quota_exhausted_rejects_probe_without_plaintext_read", func(t *testing.T) {
+		fixture := newCSFixture(t)
+		tenantID, adminID, _, _ := csSetupProbeReadyWithLimit(t, fixture, 2)
+		startedAt := time.Now()
+		tracker := csInstallCatalogTracker(t)
+		calls := csInstallProbeTransport(t, nil)
+
+		// Simulate two non-probe shared requests consuming the tenant's
+		// max_requests_per_minute budget before the probe is admitted.
+		for i := 0; i < 2; i++ {
+			res := csReserveShared(t, tenantID, modelapi.RateLimitClassInference, 2, 0)
+			if !res.Allowed || res.TotalUsed != int64(i+1) || res.ProbeUsed != 0 {
+				t.Fatalf("inference reservation %d = %+v, want allowed total=%d probe=0", i+1, res, i+1)
+			}
+		}
+		key := uuid.NewString()
+		resp := csTest(t, tenantID, adminID, "p1", `"4"`, key)
+		csWantError(t, resp, http.StatusTooManyRequests, modelapi.CodeRateLimited, modelapi.ReasonLimit, "")
+		if calls.count() != 0 {
+			t.Fatalf("shared-quota rejected probe sent %d outbound calls, want 0", calls.count())
+		}
+		if reads := tracker.totalReads(); reads != 0 {
+			t.Fatalf("rate-limited probe admission plaintext reads = %d, want 0", reads)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid AND key=$2::uuid`, tenantID, key); got != 0 {
+			t.Fatalf("rate-limited probe persisted %d command rows, want 0", got)
+		}
+		var totalUsed, probeUsed int64
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT COALESCE(sum(total_used),0), COALESCE(sum(probe_used),0)
+			FROM model_api_rate_limit_window
+			WHERE tenant_id=$1::uuid AND window_start=date_trunc('minute', now())
+		`, tenantID).Scan(&totalUsed, &probeUsed); err != nil {
+			t.Fatalf("read rate window after probe rejection: %v", err)
+		}
+		if totalUsed != 2 || probeUsed != 0 {
+			t.Fatalf("rate window after probe rejection = total %d probe %d, want 2/0", totalUsed, probeUsed)
+		}
+		further := csReserveShared(t, tenantID, modelapi.RateLimitClassInference, 2, 0)
+		if further.Allowed {
+			t.Fatalf("inference reservation after shared limit exhausted = %+v, want denied", further)
+		}
+		// Seed 2 + bind + enable + rejected probe = 5 audits.
+		bsAssertAuditSweep(t, tenantID, startedAt, 5, bsAuditPair(audit.ActorUser, adminID))
+	})
+
+	t.Run("probe_reservations_block_further_shared_requests", func(t *testing.T) {
+		fixture := newCSFixture(t)
+		tenantID, adminID, _, _ := csSetupProbeReadyWithLimit(t, fixture, 2)
+		startedAt := time.Now()
+		tracker := csInstallCatalogTracker(t)
+		calls := csInstallProbeTransport(t, nil)
+
+		for i := 1; i <= 2; i++ {
+			resp := csTest(t, tenantID, adminID, "p1", `"4"`, uuid.NewString()).Want(http.StatusOK)
+			if out := csDecodeTestResponse(t, resp); !out.OK {
+				t.Fatalf("probe %d response = %+v", i, out)
+			}
+		}
+		if calls.count() != 2 {
+			t.Fatalf("outbound calls after two allowed probes = %d, want 2", calls.count())
+		}
+		if reads := tracker.totalReads(); reads != 2 {
+			t.Fatalf("plaintext reads after two authorized probes = %d, want 2 (one per send)", reads)
+		}
+		// Third probe is blocked by the shared tenant limit even though the
+		// dedicated probe budget (3/min) still has one slot.
+		third := csTest(t, tenantID, adminID, "p1", `"4"`, uuid.NewString())
+		csWantError(t, third, http.StatusTooManyRequests, modelapi.CodeRateLimited, modelapi.ReasonLimit, "")
+		if calls.count() != 2 {
+			t.Fatalf("shared-quota rejected third probe sent outbound calls: total %d, want 2", calls.count())
+		}
+		if reads := tracker.totalReads(); reads != 2 {
+			t.Fatalf("shared-quota rejected third probe read plaintext: total reads %d, want 2", reads)
+		}
+		var totalUsed, probeUsed int64
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT COALESCE(sum(total_used),0), COALESCE(sum(probe_used),0)
+			FROM model_api_rate_limit_window
+			WHERE tenant_id=$1::uuid AND window_start=date_trunc('minute', now())
+		`, tenantID).Scan(&totalUsed, &probeUsed); err != nil {
+			t.Fatalf("read rate window after probes: %v", err)
+		}
+		if totalUsed != 2 || probeUsed != 2 {
+			t.Fatalf("rate window after two probes = total %d probe %d, want 2/2", totalUsed, probeUsed)
+		}
+		// Probe consumption is visible to a subsequent shared inference
+		// reservation: the tenant budget is exhausted.
+		blocked := csReserveShared(t, tenantID, modelapi.RateLimitClassInference, 2, 0)
+		if blocked.Allowed {
+			t.Fatalf("inference reservation after probe quota consumed = %+v, want denied", blocked)
+		}
+		// Seed 2 + bind + enable + 2*(dispatch+succeeded) + rejected third = 9.
+		bsAssertAuditSweep(t, tenantID, startedAt, 9, bsAuditPair(audit.ActorUser, adminID))
+	})
+}
+
+// TestModelAPIProbeSendBoundaryConcurrency pauses after admission commit,
+// completes a configuration or catalog change, then resumes the old request.
+// The send-boundary fence must reject the old generation before any bytes are
+// read from the credential or sent to the provider.
+func TestModelAPIProbeSendBoundaryConcurrency(t *testing.T) {
+	t.Run("disabled_after_admission", func(t *testing.T) {
+		fixture := newCSFixture(t)
+		tenantID, adminID, _, _ := csSetupProbeReady(t, fixture)
+		startedAt := time.Now()
+		tracker := csInstallCatalogTracker(t)
+		calls := csInstallProbeTransport(t, nil)
+
+		paused := csStartPausedProbe(t, tenantID, adminID, "p1", `"4"`, "cs-conc-disabled")
+		paused.waitAdmitted(t)
+		if calls.count() != 0 {
+			t.Fatalf("paused probe sent before resume: %d", calls.count())
+		}
+		disabled, _ := bsPutState(t, tenantID, adminID, false, `"4"`, uuid.NewString())
+		if disabled.Rev != 5 || disabled.Enabled {
+			t.Fatalf("disable while probe paused = %+v", disabled)
+		}
+		paused.Resume()
+		paused.waitDone(t)
+		csDecodeRecorderError(t, paused.rec, http.StatusUnprocessableEntity, modelapi.CodeInvalidConfig, modelapi.ReasonDisabled, "profile_id")
+		if calls.count() != 0 {
+			t.Fatalf("disabled old probe sent %d outbound calls, want 0", calls.count())
+		}
+		if reads := tracker.totalReads(); reads != 0 {
+			t.Fatalf("disabled old probe plaintext reads = %d, want 0", reads)
+		}
+		if status, _ := csReadProbeCommand(t, tenantID, paused.key); status != modelapi.CommandStatusFailed {
+			t.Fatalf("disabled old probe command status = %s, want failed", status)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionTestSucceeded); got != 0 {
+			t.Fatalf("disabled old probe success audits = %d, want 0", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='failure'`, tenantID, modelAPIActionTestFailed); got != 1 {
+			t.Fatalf("disabled old probe failure audits = %d, want 1", got)
+		}
+		// Replaying the rejected key returns the frozen failure without sending.
+		replay := csTest(t, tenantID, adminID, "p1", `"4"`, paused.key)
+		csWantError(t, replay, http.StatusUnprocessableEntity, modelapi.CodeInvalidConfig, modelapi.ReasonDisabled, "profile_id")
+		if calls.count() != 0 {
+			t.Fatalf("replayed refused probe sent outbound calls: total %d", calls.count())
+		}
+		// Seed 2 + bind + enable + dispatch + disable + failed = 7.
+		bsAssertAuditSweep(t, tenantID, startedAt, 7, bsAuditPair(audit.ActorUser, adminID))
+	})
+
+	t.Run("rotated_after_admission", func(t *testing.T) {
+		fixture := newCSFixture(t)
+		tenantID, adminID, oldVersion, _ := csSetupProbeReady(t, fixture)
+		startedAt := time.Now()
+		tracker := csInstallCatalogTracker(t)
+		calls := csInstallProbeTransport(t, nil)
+		newVersion := fixture.addVersion(tenantID, "sk-new-conc-"+uuid.NewString()[:8], csBaseURL, csEnv, time.Time{}, false)
+
+		paused := csStartPausedProbe(t, tenantID, adminID, "p1", `"4"`, "cs-conc-rotated")
+		paused.waitAdmitted(t)
+		disabled, _ := bsPutState(t, tenantID, adminID, false, `"4"`, uuid.NewString())
+		if disabled.Rev != 5 || disabled.Enabled {
+			t.Fatalf("disable before rotation = %+v", disabled)
+		}
+		bound := csBind(t, tenantID, adminID, newVersion.String(), `"5"`, uuid.NewString()).Want(http.StatusOK)
+		if cfg := csDecodeTenant(t, bound); cfg.Rev != 6 || !cfg.SecretConfigured || cfg.Enabled {
+			t.Fatalf("rotation projection = %+v, want rev 6 configured and disabled", cfg)
+		}
+		if row := csReadConfigRow(t, tenantID); row.Rev != 6 || row.SecretVersion != newVersion.String() || row.RotationPending {
+			t.Fatalf("row after rotation = %+v", row)
+		}
+		enabled, _ := bsPutState(t, tenantID, adminID, true, `"6"`, uuid.NewString())
+		if enabled.Rev != 7 || !enabled.Enabled || !enabled.Available {
+			t.Fatalf("enable after rotation = %+v", enabled)
+		}
+		if oldVersion == newVersion {
+			t.Fatal("fixture generated duplicate versions")
+		}
+		paused.Resume()
+		paused.waitDone(t)
+		csDecodeRecorderError(t, paused.rec, http.StatusPreconditionFailed, modelapi.CodeRevConflict, modelapi.ReasonStale, "")
+		if calls.count() != 0 {
+			t.Fatalf("rotated old probe sent %d outbound calls, want 0", calls.count())
+		}
+		if reads := tracker.totalReads(); reads != 0 {
+			t.Fatalf("rotated old probe plaintext reads = %d, want 0", reads)
+		}
+		if status, _ := csReadProbeCommand(t, tenantID, paused.key); status != modelapi.CommandStatusFailed {
+			t.Fatalf("rotated old probe command status = %s, want failed", status)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionTestSucceeded); got != 0 {
+			t.Fatalf("rotated old probe success audits = %d, want 0", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='failure'`, tenantID, modelAPIActionTestFailed); got != 1 {
+			t.Fatalf("rotated old probe failure audits = %d, want 1", got)
+		}
+		// Seed 2 + bind + enable + disable + bind + enable + dispatch + failed = 9.
+		bsAssertAuditSweep(t, tenantID, startedAt, 9, bsAuditPair(audit.ActorUser, adminID))
+	})
+
+	t.Run("revoked_after_admission", func(t *testing.T) {
+		fixture := newCSFixture(t)
+		tenantID, adminID, version, _ := csSetupProbeReady(t, fixture)
+		startedAt := time.Now()
+		tracker := csInstallCatalogTracker(t)
+		calls := csInstallProbeTransport(t, nil)
+
+		paused := csStartPausedProbe(t, tenantID, adminID, "p1", `"4"`, "cs-conc-revoked")
+		paused.waitAdmitted(t)
+		fixture.setRevoked(version, true)
+		paused.Resume()
+		paused.waitDone(t)
+		csDecodeRecorderError(t, paused.rec, http.StatusUnprocessableEntity, modelapi.CodeInvalidConfig, modelapi.ReasonPolicyDenied, "profile_id")
+		if calls.count() != 0 {
+			t.Fatalf("revoked old probe sent %d outbound calls, want 0", calls.count())
+		}
+		if reads := tracker.totalReads(); reads != 0 {
+			t.Fatalf("revoked old probe plaintext reads = %d, want 0", reads)
+		}
+		if status, _ := csReadProbeCommand(t, tenantID, paused.key); status != modelapi.CommandStatusFailed {
+			t.Fatalf("revoked old probe command status = %s, want failed", status)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionTestSucceeded); got != 0 {
+			t.Fatalf("revoked old probe success audits = %d, want 0", got)
+		}
+		bsAssertAuditSweep(t, tenantID, startedAt, 6, bsAuditPair(audit.ActorUser, adminID))
+	})
+
+	t.Run("revoked_then_restored_after_admission", func(t *testing.T) {
+		fixture := newCSFixture(t)
+		tenantID, adminID, version, _ := csSetupProbeReady(t, fixture)
+		startedAt := time.Now()
+		tracker := csInstallCatalogTracker(t)
+		calls := csInstallProbeTransport(t, nil)
+
+		paused := csStartPausedProbe(t, tenantID, adminID, "p1", `"4"`, "cs-conc-revoked-restored")
+		paused.waitAdmitted(t)
+		fixture.setRevoked(version, true)
+		fixture.setRevoked(version, false)
+		paused.Resume()
+		paused.waitDone(t)
+		csDecodeRecorderError(t, paused.rec, http.StatusPreconditionFailed, modelapi.CodeRevConflict, modelapi.ReasonStale, "")
+		if calls.count() != 0 {
+			t.Fatalf("revoked-then-restored old probe sent %d outbound calls, want 0", calls.count())
+		}
+		if reads := tracker.totalReads(); reads != 0 {
+			t.Fatalf("revoked-then-restored old probe plaintext reads = %d, want 0", reads)
+		}
+		if status, _ := csReadProbeCommand(t, tenantID, paused.key); status != modelapi.CommandStatusFailed {
+			t.Fatalf("revoked-then-restored old probe command status = %s, want failed", status)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionTestSucceeded); got != 0 {
+			t.Fatalf("revoked-then-restored old probe success audits = %d, want 0", got)
+		}
+		bsAssertAuditSweep(t, tenantID, startedAt, 6, bsAuditPair(audit.ActorUser, adminID))
+	})
+}
+
+// TestModelAPIProbeSendFenceReleasesBeforeResponse verifies that the shared
+// send fence is released once request bytes are written: a writer can disable
+// the config while the provider response is still pending, and the late
+// success result is not written back as a success.
+func TestModelAPIProbeSendFenceReleasesBeforeResponse(t *testing.T) {
+	fixture := newCSFixture(t)
+	tenantID, adminID, _, _ := csSetupProbeReady(t, fixture)
+	startedAt := time.Now()
+	tracker := csInstallCatalogTracker(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseFn)
+	calls := csInstallProbeTransport(t, func(index int, call csCapturedProbe) (*http.Response, error) {
+		close(entered)
+		<-release
+		return csJSONResponse(http.StatusOK, `{"id":"probe-ok","choices":[]}`), nil
+	})
+	key := uuid.NewString()
+	req := csTestReq(t, tenantID, adminID, "p1", `"4"`, key)
+	req.Header.Set("X-Request-ID", "cs-fence-release")
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		testHandler.TestTenantModelAPI(rec, req)
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe never reached the provider transport")
+	}
+	disableReq := newTenantModelAPIStateReq(t, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID, body: bsStateBody(false), ifMatch: `"4"`, idemKey: uuid.NewString(),
+	})
+	disableRec := httptest.NewRecorder()
+	disableDone := make(chan struct{})
+	go func() {
+		testHandler.PutTenantModelAPIState(disableRec, disableReq)
+		close(disableDone)
+	}()
+	select {
+	case <-disableDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer blocked while provider response was pending; send fence was not released after request write")
+	}
+	if disableRec.Code != http.StatusOK {
+		t.Fatalf("disable while response pending status = %d: %s", disableRec.Code, disableRec.Body.String())
+	}
+	releaseFn()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe did not finish after response release")
+	}
+	csDecodeRecorderError(t, rec, http.StatusPreconditionFailed, modelapi.CodeRevConflict, modelapi.ReasonStale, "")
+	if calls.count() != 1 {
+		t.Fatalf("provider calls = %d, want 1 (bytes were sent before disable)", calls.count())
+	}
+	if reads := tracker.totalReads(); reads != 1 {
+		t.Fatalf("plaintext reads = %d, want 1 (authorized send only)", reads)
+	}
+	if status, _ := csReadProbeCommand(t, tenantID, key); status != modelapi.CommandStatusFailed {
+		t.Fatalf("late stale probe command status = %s, want failed", status)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionTestSucceeded); got != 0 {
+		t.Fatalf("late stale probe success audits = %d, want 0", got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='failure'`, tenantID, modelAPIActionTestFailed); got != 1 {
+		t.Fatalf("late stale probe failure audits = %d, want 1", got)
+	}
+	// Seed 2 + bind + enable + dispatch + disable + failed = 7.
+	bsAssertAuditSweep(t, tenantID, startedAt, 7, bsAuditPair(audit.ActorUser, adminID))
 }

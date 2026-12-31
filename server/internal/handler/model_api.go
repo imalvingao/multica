@@ -842,8 +842,25 @@ func resolveModelAPICommand(rec *modelAPICommandRecord, digest string) (modelAPI
 // admin membership under lock. A revocation committed while the request waited
 // for the lock is therefore rejected before any idempotency lookup or write.
 func lockModelAPITenantAdminForWrite(ctx context.Context, tx pgx.Tx, tenantID, userID string) *modelapi.ContractError {
+	return lockModelAPITenantAdmin(ctx, tx, tenantID, userID, true)
+}
+
+// lockModelAPITenantAdminForSend takes the shared side of the same tenant
+// row fence used by writers (FOR SHARE conflicts with the writers' FOR UPDATE)
+// and rechecks authorization under it. A write that started after this lock
+// was granted waits until the caller releases; a write already in progress
+// completes first so the caller observes the committed state.
+func lockModelAPITenantAdminForSend(ctx context.Context, tx pgx.Tx, tenantID, userID string) *modelapi.ContractError {
+	return lockModelAPITenantAdmin(ctx, tx, tenantID, userID, false)
+}
+
+func lockModelAPITenantAdmin(ctx context.Context, tx pgx.Tx, tenantID, userID string, forUpdate bool) *modelapi.ContractError {
+	lockClause := "FOR SHARE"
+	if forUpdate {
+		lockClause = "FOR UPDATE"
+	}
 	var lockedTenantID, lockedTenantStatus string
-	err := tx.QueryRow(ctx, `SELECT id::text, status FROM tenant WHERE id=$1::uuid FOR UPDATE`, tenantID).Scan(&lockedTenantID, &lockedTenantStatus)
+	err := tx.QueryRow(ctx, `SELECT id::text, status FROM tenant WHERE id=$1::uuid `+lockClause, tenantID).Scan(&lockedTenantID, &lockedTenantStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return modelAPINotFound()
 	}

@@ -45,6 +45,7 @@ func newModelAPITenant(t *testing.T) (tenantID, adminID string) {
 	})
 	t.Cleanup(func() {
 		ctx := context.Background()
+		_, _ = testPool.Exec(ctx, `DELETE FROM model_api_rate_limit_window WHERE tenant_id=$1::uuid`, tenantID)
 		_, _ = testPool.Exec(ctx, `DELETE FROM model_command WHERE tenant_id=$1::uuid`, tenantID)
 		_, _ = testPool.Exec(ctx, `DELETE FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID)
 		_, _ = testPool.Exec(ctx, `DELETE FROM workspace_model_choice_item WHERE tenant_id=$1::uuid`, tenantID)

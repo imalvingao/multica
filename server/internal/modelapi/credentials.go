@@ -3,13 +3,17 @@ package modelapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -81,8 +85,10 @@ type SecretVersion struct {
 // SecretCatalog is the validated deployment credential manifest bound to its
 // fixed root.
 type SecretCatalog struct {
-	root     string
-	versions map[uuid.UUID]SecretVersion
+	root                string
+	versions            map[uuid.UUID]SecretVersion
+	manifestFingerprint string
+	secretReads         atomic.Int64
 }
 
 type secretManifestJSON struct {
@@ -126,11 +132,30 @@ func LoadSecretCatalogFromEnv() (*SecretCatalog, error) {
 	if root == "" || manifestPath == "" {
 		return nil, errors.New("modelapi: credential deployment is not configured")
 	}
-	raw, err := os.ReadFile(manifestPath)
+	file, err := os.Open(manifestPath)
 	if err != nil {
 		return nil, errors.New("modelapi: credential manifest is unavailable")
 	}
-	return DecodeSecretManifest(root, raw)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 8<<20 {
+		return nil, errors.New("modelapi: credential manifest is unavailable")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 8<<20+1))
+	if err != nil || len(raw) == 0 || len(raw) > 8<<20 {
+		return nil, errors.New("modelapi: credential manifest is unavailable")
+	}
+	catalog, err := DecodeSecretManifest(root, raw)
+	if err != nil {
+		return nil, err
+	}
+	catalog.manifestFingerprint = manifestFingerprint(raw, info.ModTime(), info.Size())
+	return catalog, nil
+}
+
+func manifestFingerprint(raw []byte, modTime time.Time, size int64) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]) + ":" + modTime.UTC().Format(time.RFC3339Nano) + ":" + strconv.FormatInt(size, 10)
 }
 
 // DecodeSecretManifest strictly parses and validates a credential catalog
@@ -162,7 +187,11 @@ func DecodeSecretManifest(root string, raw []byte) (*SecretCatalog, error) {
 	if manifest.Versions == nil {
 		return nil, errors.New("modelapi: credential manifest is missing versions")
 	}
-	catalog := &SecretCatalog{root: root, versions: make(map[uuid.UUID]SecretVersion, len(manifest.Versions))}
+	catalog := &SecretCatalog{
+		root:                root,
+		versions:            make(map[uuid.UUID]SecretVersion, len(manifest.Versions)),
+		manifestFingerprint: manifestFingerprint(raw, time.Time{}, int64(len(raw))),
+	}
 	for _, entry := range manifest.Versions {
 		versionID, err := uuid.Parse(entry.VersionID)
 		if err != nil || versionID == uuid.Nil || entry.VersionID != versionID.String() {
@@ -233,9 +262,46 @@ func (c *SecretCatalog) SecretRef(tenantID, versionID uuid.UUID) (string, error)
 	return "file:" + filepath.Join(c.root, tenantID.String(), versionID.String()), nil
 }
 
+// Fingerprint identifies the loaded deployment manifest state. It changes when
+// the manifest content, size or modification time changes so an admitted
+// request can detect that the catalog was touched (including a transient
+// revoke followed by restore) before it reaches the send boundary.
+func (c *SecretCatalog) Fingerprint() string {
+	if c == nil {
+		return ""
+	}
+	return c.manifestFingerprint
+}
+
+// ReadCount reports how many times credential plaintext has been read through
+// ResolveSecret for this catalog instance. Management binding and admission
+// checks must not increase it; only the authorized send path reads plaintext.
+func (c *SecretCatalog) ReadCount() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.secretReads.Load()
+}
+
+// ProveReadable verifies the credential file is present and passes the same
+// type, path, permission and size checks as ResolveSecret without reading any
+// credential bytes. Management callers use this as a readability proof.
+func (c *SecretCatalog) ProveReadable(tenantID, versionID uuid.UUID) error {
+	if c == nil || tenantID == uuid.Nil || versionID == uuid.Nil {
+		return errors.New("modelapi: credential identifiers are invalid")
+	}
+	file, err := openControlledSecretFile(c.root, tenantID.String(), versionID.String())
+	if err != nil {
+		return errors.New("modelapi: credential file is unavailable")
+	}
+	return file.Close()
+}
+
 // ResolveSecret reads one credential version through the shared file resolver
 // with hardened open-time checks. The returned value must only be held for the
-// lifetime of the outbound request and never logged or serialized.
+// lifetime of the outbound request and never logged or serialized. This is the
+// only catalog method that reads plaintext and it is reserved for the
+// authorized send boundary.
 func (c *SecretCatalog) ResolveSecret(ctx context.Context, tenantID, versionID uuid.UUID) (string, error) {
 	ref, err := c.SecretRef(tenantID, versionID)
 	if err != nil {
@@ -250,6 +316,7 @@ func (c *SecretCatalog) ResolveSecret(ctx context.Context, tenantID, versionID u
 	if err != nil {
 		return "", errors.New("modelapi: credential file is unavailable")
 	}
+	c.secretReads.Add(1)
 	return value, nil
 }
 
@@ -257,7 +324,7 @@ func (c *SecretCatalog) ResolveSecret(ctx context.Context, tenantID, versionID u
 // the deployment credential file rules: no symlinks in any owned component,
 // regular file only, no group/other permission bits, bounded size and an
 // open-time identity recheck after the file descriptor is obtained.
-func readControlledSecretFile(root, tenantID, versionID string) ([]byte, error) {
+func openControlledSecretFile(root, tenantID, versionID string) (*os.File, error) {
 	unavailable := errors.New("modelapi: credential file is unavailable")
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return nil, unavailable
@@ -301,23 +368,35 @@ func readControlledSecretFile(root, tenantID, versionID string) ([]byte, error) 
 	if err != nil {
 		return nil, unavailable
 	}
-	defer file.Close()
 	openInfo, err := file.Stat()
 	if err != nil {
+		_ = file.Close()
 		return nil, unavailable
 	}
 	if openInfo.Mode()&os.ModeSymlink != 0 || !openInfo.Mode().IsRegular() || !os.SameFile(linkInfo, openInfo) {
+		_ = file.Close()
 		return nil, unavailable
 	}
 	if err := checkSecretFileMode(openInfo.Mode()); err != nil {
+		_ = file.Close()
 		return nil, unavailable
 	}
 	if openInfo.Size() <= 0 || openInfo.Size() > MaxSecretFileBytes {
+		_ = file.Close()
 		return nil, unavailable
 	}
+	return file, nil
+}
+
+func readControlledSecretFile(root, tenantID, versionID string) ([]byte, error) {
+	file, err := openControlledSecretFile(root, tenantID, versionID)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, MaxSecretFileBytes+1))
 	if err != nil || len(data) == 0 || len(data) > MaxSecretFileBytes {
-		return nil, unavailable
+		return nil, errors.New("modelapi: credential file is unavailable")
 	}
 	return data, nil
 }
