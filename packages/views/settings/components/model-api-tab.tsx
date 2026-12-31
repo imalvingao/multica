@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorCode } from "@multica/core/api/errors";
 import {
+  clearModelApiQuery,
+  modelApiKeys,
   tenantModelApiOptions,
   workspaceModelApiOptions,
   type TenantModelApiView,
@@ -338,18 +340,40 @@ function LoadingCard() {
 function EnterpriseProjectionSection({
   userId,
   tenantId,
+  recheckKey,
 }: {
   userId: string;
   tenantId: string;
+  recheckKey: string;
 }) {
   const { t } = useT("settings");
+  const queryClient = useQueryClient();
+  const [denied, setDenied] = useState(false);
   const query = useQuery(
-    tenantModelApiOptions({ userId, tenantId, enabled: true }),
+    tenantModelApiOptions({
+      userId,
+      tenantId,
+      enabled: !denied,
+    }),
   );
   const [retrying, setRetrying] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
   const contentRef = useRef<HTMLDivElement>(null);
   const data = query.data;
+  const deniedError = query.isError && isDeniedError(query.error);
+
+  useEffect(() => {
+    setDenied(false);
+  }, [recheckKey, tenantId, userId]);
+
+  useEffect(() => {
+    if (deniedError && !denied) setDenied(true);
+  }, [denied, deniedError]);
+
+  useEffect(() => {
+    if (!denied) return;
+    clearModelApiQuery(queryClient, modelApiKeys.tenant(userId, tenantId));
+  }, [denied, queryClient, tenantId, userId]);
 
   useEffect(() => {
     if (focusTick === 0) return;
@@ -365,7 +389,7 @@ function EnterpriseProjectionSection({
     });
   };
 
-  if (query.isError && isDeniedError(query.error) && !data) {
+  if (denied || deniedError) {
     return (
       <SettingsSection
         title={t(($) => $.model_api.section_enterprise_title)}
@@ -399,6 +423,14 @@ function EnterpriseProjectionSection({
         data-testid="model-api-enterprise"
         className="scroll-mt-6 space-y-2.5"
       >
+        {data && query.isError ? (
+          <SettingsLoadError
+            message={t(($) => $.model_api.stale_data)}
+            retryLabel={t(($) => $.model_api.retry)}
+            retrying={retrying || query.isFetching}
+            onRetry={onRetry}
+          />
+        ) : null}
         {!data && (query.isError || retrying) ? (
           <SettingsLoadError
             message={t(($) => $.model_api.load_failed)}
@@ -517,24 +549,45 @@ function WorkspaceProjectionSection({
   userId,
   tenantId,
   workspaceId,
+  recheckKey,
 }: {
   userId: string;
   tenantId: string;
   workspaceId: string;
+  recheckKey: string;
 }) {
   const { t } = useT("settings");
+  const queryClient = useQueryClient();
+  const [denied, setDenied] = useState(false);
   const query = useQuery(
     workspaceModelApiOptions({
       userId,
       tenantId,
       workspaceId,
-      enabled: true,
+      enabled: !denied,
     }),
   );
   const [retrying, setRetrying] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
   const contentRef = useRef<HTMLDivElement>(null);
   const data = query.data;
+  const deniedError = query.isError && isDeniedError(query.error);
+
+  useEffect(() => {
+    setDenied(false);
+  }, [recheckKey, tenantId, userId, workspaceId]);
+
+  useEffect(() => {
+    if (deniedError && !denied) setDenied(true);
+  }, [denied, deniedError]);
+
+  useEffect(() => {
+    if (!denied) return;
+    clearModelApiQuery(
+      queryClient,
+      modelApiKeys.workspace(userId, tenantId, workspaceId),
+    );
+  }, [denied, queryClient, tenantId, userId, workspaceId]);
 
   useEffect(() => {
     if (focusTick === 0) return;
@@ -550,7 +603,7 @@ function WorkspaceProjectionSection({
     });
   };
 
-  if (query.isError && isDeniedError(query.error) && !data) {
+  if (denied || deniedError) {
     return (
       <SettingsSection
         title={t(($) => $.model_api.section_workspace_title)}
@@ -587,6 +640,14 @@ function WorkspaceProjectionSection({
         <SettingsInfoNote icon={<LockKeyhole aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}>
           {t(($) => $.model_api.workspace_read_only_notice)}
         </SettingsInfoNote>
+        {data && query.isError ? (
+          <SettingsLoadError
+            message={t(($) => $.model_api.stale_data)}
+            retryLabel={t(($) => $.model_api.retry)}
+            retrying={retrying || query.isFetching}
+            onRetry={onRetry}
+          />
+        ) : null}
         {!data && (query.isError || retrying) ? (
           <SettingsLoadError
             message={t(($) => $.model_api.load_failed)}
@@ -646,6 +707,14 @@ export function ModelApiTab() {
   const { t } = useT("settings");
   const scope = useModelApiScope();
   const { access } = scope;
+  // Only a real identity or capability change re-opens a denied projection.
+  const recheckKey = [
+    access.userId ?? "",
+    access.tenantId ?? "",
+    access.workspaceId ?? "",
+    access.canViewTenant ? "t" : "-",
+    access.canViewWorkspace ? "w" : "-",
+  ].join("|");
 
   const shell = (children: React.ReactNode) => (
     <SettingsTab
@@ -671,6 +740,7 @@ export function ModelApiTab() {
       <EnterpriseProjectionSection
         userId={access.userId}
         tenantId={scope.tenantId}
+        recheckKey={recheckKey}
       />,
     );
   }
@@ -687,6 +757,7 @@ export function ModelApiTab() {
         <EnterpriseProjectionSection
           userId={access.userId}
           tenantId={access.tenantId}
+          recheckKey={recheckKey}
         />
       ) : null}
       {access.canViewWorkspace && access.workspaceId ? (
@@ -694,6 +765,7 @@ export function ModelApiTab() {
           userId={access.userId}
           tenantId={access.tenantId}
           workspaceId={access.workspaceId}
+          recheckKey={recheckKey}
         />
       ) : null}
     </>,

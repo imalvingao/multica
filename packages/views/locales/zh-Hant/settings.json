@@ -2873,6 +2873,7 @@
     "description": "檢視租戶層級模型 API 設定與工作區投影。",
     "loading": "正在載入模型 API 設定",
     "load_failed": "無法載入模型 API 設定。",
+    "stale_data": "無法重新整理模型 API 設定，目前顯示的是上次載入的內容。",
     "retry": "重試",
     "forbidden_title": "你沒有檢視模型 API 設定的權限",
     "forbidden_description": "僅租戶管理員與工作區擁有者或管理員可以檢視此設定。",

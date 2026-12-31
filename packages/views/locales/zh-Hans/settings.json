@@ -2873,6 +2873,7 @@
     "description": "查看租户级模型 API 配置与工作区投影。",
     "loading": "正在加载模型 API 配置",
     "load_failed": "无法加载模型 API 配置。",
+    "stale_data": "无法刷新模型 API 配置，当前显示的是上次加载的内容。",
     "retry": "重试",
     "forbidden_title": "你没有查看模型 API 设置的权限",
     "forbidden_description": "仅租户管理员和工作区所有者或管理员可以查看此配置。",

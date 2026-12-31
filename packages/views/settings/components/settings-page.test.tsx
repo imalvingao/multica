@@ -15,16 +15,19 @@ const stub = vi.hoisted(() => (name: string) => () => ({
   [name]: () => <div>{name}</div>,
 }));
 const tabs = vi.hoisted(() => ({ channelDetail: false }));
-vi.mock("./model-api-access", () => ({
-  useModelApiAccess: () => ({
-    status: "resolved",
-    userId: "user-1",
-    tenantId: null,
-    workspaceId: "ws-1",
+const modelApiAccess = vi.hoisted(() => ({
+  current: {
+    status: "resolved" as "loading" | "resolved",
+    userId: "user-1" as string | null,
+    tenantId: null as string | null,
+    workspaceId: "ws-1" as string | null,
     canViewTenant: false,
     canViewWorkspace: false,
     canViewAny: false,
-  }),
+  },
+}));
+vi.mock("./model-api-access", () => ({
+  useModelApiAccess: () => modelApiAccess.current,
 }));
 vi.mock("./account-tab", async () => {
   const { SettingsTab } = await import("./settings-layout");
@@ -171,6 +174,15 @@ beforeEach(() => {
   refetchRole.mockClear();
   shell.v1Enabled = false;
   tabs.channelDetail = false;
+  modelApiAccess.current = {
+    status: "resolved",
+    userId: "user-1",
+    tenantId: null,
+    workspaceId: "ws-1",
+    canViewTenant: false,
+    canViewWorkspace: false,
+    canViewAny: false,
+  };
   configStore.getState().setFeatureFlags({});
   replace.mockClear();
   push.mockClear();
@@ -641,6 +653,35 @@ describe("SettingsPage search", () => {
       expect(push).toHaveBeenCalledWith("/acme/init");
     },
   );
+
+  it("hides the model API search entry when access is denied and finds it for an admitted administrator", () => {
+    const first = renderWithI18n(<SettingsPage />);
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search settings" }),
+      { target: { value: "model API" } },
+    );
+    expect(screen.getByText("No matching settings")).toBeInTheDocument();
+    first.unmount();
+
+    modelApiAccess.current = {
+      status: "resolved",
+      userId: "user-1",
+      tenantId: "t1",
+      workspaceId: "ws-1",
+      canViewTenant: true,
+      canViewWorkspace: true,
+      canViewAny: true,
+    };
+    renderWithI18n(<SettingsPage />);
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search settings" }),
+      { target: { value: "model API" } },
+    );
+    const results = screen.getByRole("listbox", { name: "Search settings" });
+    const option = within(results).getByRole("option", { name: /Model API/ });
+    fireEvent.click(option);
+    expect(push).toHaveBeenCalledWith("/acme/init?tab=model-api");
+  });
 
   it("keeps opening migrated Setup tabs from Chinese search", () => {
     renderWithI18n(<SettingsPage />, { locale: "zh-Hans" });

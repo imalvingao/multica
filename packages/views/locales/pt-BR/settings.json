@@ -2897,6 +2897,7 @@
     "description": "Consulte a configuração da API de modelos da empresa e a projeção do espaço de trabalho.",
     "loading": "Carregando a configuração da API de modelos",
     "load_failed": "Não foi possível carregar a configuração da API de modelos.",
+    "stale_data": "Não foi possível atualizar a configuração da API de modelos. Exibindo os últimos valores carregados.",
     "retry": "Tentar novamente",
     "forbidden_title": "Você não tem acesso às configurações da API de modelos",
     "forbidden_description": "Somente administradores da empresa e proprietários ou administradores do espaço de trabalho podem ver esta configuração.",

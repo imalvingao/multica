@@ -104,18 +104,23 @@ export function useModelApiAccess(): ModelApiAccess {
     }
 
     const tenants = mineQuery.data ?? [];
-    const tenant =
-      (workspaceTenantId
-        ? tenants.find((item) => item.id === workspaceTenantId)
-        : undefined) ??
-      tenants.find((item) => item.workspace_ids.includes(workspaceId)) ??
-      null;
+    // An explicit workspace tenant id is authoritative: if that tenant is not
+    // in the viewer's memberships, do not fall back to workspace_ids.
+    const tenant = workspaceTenantId
+      ? (tenants.find((item) => item.id === workspaceTenantId) ?? null)
+      : (tenants.find((item) => item.workspace_ids.includes(workspaceId)) ??
+        null);
     const tenantActive = !!tenant && tenant.status === "active" && !tenant.pending;
     const role =
       memberQuery.data?.find((member) => member.user_id === userId)?.role ?? null;
-    const canViewTenant = tenantActive && tenant?.role === "admin";
+    // Guests and unknown tenant roles parse to null and must not read W.
+    const tenantRole =
+      tenant?.role === "admin" || tenant?.role === "member" ? tenant.role : null;
+    const canViewTenant = tenantActive && tenantRole === "admin";
     const canViewWorkspace =
-      tenantActive && (role === "owner" || role === "admin");
+      tenantActive &&
+      tenantRole !== null &&
+      (role === "owner" || role === "admin");
     return {
       status: "resolved",
       userId,

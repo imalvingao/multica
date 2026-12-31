@@ -2897,6 +2897,7 @@
     "description": "Read the enterprise model API configuration for the tenant and the workspace projection.",
     "loading": "Loading model API configuration",
     "load_failed": "Could not load the model API configuration.",
+    "stale_data": "Could not refresh the model API configuration. Showing the last loaded values.",
     "retry": "Retry",
     "forbidden_title": "You do not have access to model API settings",
     "forbidden_description": "Only tenant administrators and workspace owners or admins can view this configuration.",

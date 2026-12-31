@@ -2873,6 +2873,7 @@
     "description": "테넌트의 모델 API 설정과 워크스페이스 프로젝션을 확인합니다.",
     "loading": "모델 API 설정을 불러오는 중",
     "load_failed": "모델 API 설정을 불러오지 못했습니다.",
+    "stale_data": "모델 API 설정을 새로 고치지 못했습니다. 마지막으로 불러온 값을 표시합니다.",
     "retry": "다시 시도",
     "forbidden_title": "모델 API 설정을 볼 권한이 없습니다",
     "forbidden_description": "테넌트 관리자와 워크스페이스 소유자 또는 관리자만 이 설정을 볼 수 있습니다.",

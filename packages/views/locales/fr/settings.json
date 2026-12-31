@@ -2897,6 +2897,7 @@
     "description": "Consultez la configuration de l’API de modèles de l’entreprise et la projection de l’espace de travail.",
     "loading": "Chargement de la configuration de l’API de modèles",
     "load_failed": "Impossible de charger la configuration de l’API de modèles.",
+    "stale_data": "Impossible d’actualiser la configuration de l’API de modèles. Affichage des dernières valeurs chargées.",
     "retry": "Réessayer",
     "forbidden_title": "Vous n’avez pas accès aux paramètres de l’API de modèles",
     "forbidden_description": "Seuls les administrateurs de l’entreprise et les propriétaires ou administrateurs de l’espace de travail peuvent consulter cette configuration.",

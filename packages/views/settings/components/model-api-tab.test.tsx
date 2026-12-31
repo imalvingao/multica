@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "@multica/core/api/client";
 import { setApiInstance } from "@multica/core/api";
+import { modelApiKeys } from "@multica/core/model-api";
 import { renderWithI18n } from "../../test/i18n";
 import { ModelApiScopeProvider, type ModelApiScopeValue } from "./model-api-scope";
 import type { ModelApiAccess } from "./model-api-access";
@@ -313,6 +314,163 @@ describe("ModelApiTab workspace surface", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
+  it("hides and clears the tenant projection when a focus refetch is denied while keeping the workspace projection", async () => {
+    let tenantAttempts = 0;
+    const { requests } = installFetch((pathname) => {
+      if (pathname === "/api/tenants/t1/model-api") {
+        tenantAttempts += 1;
+        if (tenantAttempts === 1) {
+          return Response.json({
+            ...TENANT_VIEW,
+            base_url: "https://tenant.models.example.test",
+          });
+        }
+        return Response.json(
+          { code: "FORBIDDEN", reason: "NOT_TENANT_ADMIN", request_id: "r-t" },
+          { status: 403 },
+        );
+      }
+      if (pathname === "/api/workspaces/ws1/model-api") {
+        return Response.json({
+          ...WORKSPACE_VIEW,
+          base_url: "https://workspace.models.example.test",
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    renderTab({
+      surface: "workspace",
+      tenantId: null,
+      access: ADMIN_ACCESS,
+    });
+
+    expect(
+      await screen.findByText("https://tenant.models.example.test"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("https://workspace.models.example.test"),
+    ).toBeInTheDocument();
+    const tenantKey = modelApiKeys.tenant("u1", "t1");
+    const workspaceKey = modelApiKeys.workspace("u1", "t1", "ws1");
+    expect(qc.getQueryData(tenantKey)).toBeDefined();
+
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    await waitFor(() => expect(tenantAttempts).toBe(2));
+    const enterprise = screen.getByTestId("model-api-enterprise");
+    expect(
+      await within(enterprise).findByText(
+        "You do not have access to model API settings",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("https://tenant.models.example.test"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("https://workspace.models.example.test"),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(qc.getQueryData(tenantKey)).toBeUndefined());
+    expect(qc.getQueryData(workspaceKey)).toBeDefined();
+
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(tenantAttempts).toBe(2);
+    expect(
+      requests.filter((request) => request.pathname === "/api/tenants/t1/model-api"),
+    ).toHaveLength(2);
+    expect(
+      screen.getByText("https://workspace.models.example.test"),
+    ).toBeInTheDocument();
+  });
+
+  it("hides and clears the workspace projection when a focus refetch is denied while keeping the tenant projection", async () => {
+    let workspaceAttempts = 0;
+    const { requests } = installFetch((pathname) => {
+      if (pathname === "/api/tenants/t1/model-api") {
+        return Response.json({
+          ...TENANT_VIEW,
+          base_url: "https://tenant.models.example.test",
+        });
+      }
+      if (pathname === "/api/workspaces/ws1/model-api") {
+        workspaceAttempts += 1;
+        if (workspaceAttempts === 1) {
+          return Response.json({
+            ...WORKSPACE_VIEW,
+            base_url: "https://workspace.models.example.test",
+          });
+        }
+        return Response.json(
+          {
+            code: "FORBIDDEN",
+            reason: "NOT_WORKSPACE_ADMIN",
+            request_id: "r-w",
+          },
+          { status: 403 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    renderTab({
+      surface: "workspace",
+      tenantId: null,
+      access: ADMIN_ACCESS,
+    });
+
+    expect(
+      await screen.findByText("https://tenant.models.example.test"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("https://workspace.models.example.test"),
+    ).toBeInTheDocument();
+    const tenantKey = modelApiKeys.tenant("u1", "t1");
+    const workspaceKey = modelApiKeys.workspace("u1", "t1", "ws1");
+    expect(qc.getQueryData(workspaceKey)).toBeDefined();
+
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    await waitFor(() => expect(workspaceAttempts).toBe(2));
+    const workspace = screen.getByTestId("model-api-workspace");
+    expect(
+      await within(workspace).findByText(
+        "You do not have access to model API settings",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("https://workspace.models.example.test"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Inherit enterprise default")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("https://tenant.models.example.test"),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(qc.getQueryData(workspaceKey)).toBeUndefined());
+    expect(qc.getQueryData(tenantKey)).toBeDefined();
+
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(workspaceAttempts).toBe(2);
+    expect(
+      requests.filter(
+        (request) => request.pathname === "/api/workspaces/ws1/model-api",
+      ),
+    ).toHaveLength(2);
+    expect(
+      screen.getByText("https://tenant.models.example.test"),
+    ).toBeInTheDocument();
+  });
+
   it("shows the empty enterprise card from GET T when no row exists", async () => {
     const { requests } = installFetch((pathname) => {
       if (pathname === "/api/tenants/t1/model-api") {
@@ -431,4 +589,80 @@ describe("ModelApiTab workspace surface", () => {
       screen.getByText("Model API configuration loaded"),
     ).toBeInTheDocument();
   });
+
+  it.each([
+    [
+      "tenant",
+      "/api/tenants/t1/model-api",
+      "https://tenant.models.example.test",
+      "https://tenant-updated.models.example.test",
+    ],
+    [
+      "workspace",
+      "/api/workspaces/ws1/model-api",
+      "https://workspace.models.example.test",
+      "https://workspace-updated.models.example.test",
+    ],
+  ] as const)(
+    "shows a visible stale warning with retry when a focus refetch fails after load (%s)",
+    async (surface, path, initialUrl, updatedUrl) => {
+      const baseView = surface === "tenant" ? TENANT_VIEW : WORKSPACE_VIEW;
+      let attempts = 0;
+      installFetch((pathname) => {
+        if (pathname !== path) return new Response("unexpected", { status: 500 });
+        attempts += 1;
+        if (attempts === 1) {
+          return Response.json({ ...baseView, base_url: initialUrl });
+        }
+        if (attempts === 2) {
+          return new Response("boom", { status: 500 });
+        }
+        return Response.json({ ...baseView, base_url: updatedUrl, rev: 99 });
+      });
+      renderTab({
+        surface,
+        tenantId: surface === "tenant" ? "t1" : null,
+        access:
+          surface === "tenant"
+            ? {
+                ...ADMIN_ACCESS,
+                workspaceId: null,
+                canViewTenant: true,
+                canViewWorkspace: false,
+                canViewAny: false,
+              }
+            : {
+                ...ADMIN_ACCESS,
+                canViewTenant: false,
+                canViewWorkspace: true,
+                canViewAny: true,
+              },
+      });
+
+      expect(await screen.findByText(initialUrl)).toBeInTheDocument();
+      act(() => {
+        window.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      await waitFor(() => expect(attempts).toBe(2));
+      const staleNotice = await screen.findByText(
+        "Could not refresh the model API configuration. Showing the last loaded values.",
+      );
+      expect(staleNotice.closest('[role="alert"]')).not.toBeNull();
+      expect(screen.getByText(initialUrl)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+      await waitFor(() => expect(attempts).toBe(3));
+      expect(await screen.findByText(updatedUrl)).toBeInTheDocument();
+      await waitFor(() => {
+        expect(
+          screen.queryByText(
+            "Could not refresh the model API configuration. Showing the last loaded values.",
+          ),
+        ).not.toBeInTheDocument();
+      });
+      expect(screen.queryByText(initialUrl)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    },
+  );
 });

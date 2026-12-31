@@ -821,6 +821,46 @@ describe("InitPage enterprise model API entry", () => {
     await waitFor(() => expect(requests).toEqual([]));
   });
 
+  it.each([
+    ["classic", "guest/null tenant role", null],
+    ["classic", "conflicting tenant id", "t1"],
+    ["multica_v1", "guest/null tenant role", null],
+    ["multica_v1", "conflicting tenant id", "t1"],
+  ] as const)(
+    "hides the model API entry and sends no request for a denied deep link (%s, %s)",
+    async (layout, _scenario, tenantId) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess({
+        tenantId,
+        canViewTenant: false,
+        canViewWorkspace: false,
+        canViewAny: false,
+      });
+      const requests = installModelApiFetch(() =>
+        Response.json(MODEL_API_TENANT_VIEW),
+      );
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      if (layout === "classic") {
+        renderClassicInit(qc);
+      } else {
+        renderV1Init(qc);
+      }
+
+      expect(screen.getAllByText("CodeTab").length).toBeGreaterThan(0);
+      expect(
+        screen.getByRole("navigation", { name: "Setup" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Model API" })).toBeNull();
+      expect(
+        screen.queryByRole("heading", { name: "Enterprise configuration" }),
+      ).toBeNull();
+      await waitFor(() => expect(requests).toEqual([]));
+    },
+  );
+
   it("hides the entry while access is undetermined and shows a loading card for the pending deep link", () => {
     navigationState.search = "tab=model-api";
     modelApiAccess.current = {

@@ -202,6 +202,80 @@ describe("useModelApiAccess", () => {
     });
   });
 
+  it("keeps workspace access for a tenant member who owns the workspace", async () => {
+    state.members = [{ user_id: "u1", role: "owner" }];
+    state.tenants = [
+      {
+        id: "t1",
+        name: "Acme",
+        status: "active",
+        role: "member",
+        workspace_ids: ["ws1"],
+        pending: false,
+      },
+    ];
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderProbe(qc);
+    await waitFor(() => expect(latest?.status).toBe("resolved"));
+    expect(latest).toMatchObject({
+      tenantId: "t1",
+      canViewTenant: false,
+      canViewWorkspace: true,
+      canViewAny: true,
+    });
+  });
+
+  it("denies a tenant guest parsed as null even when the workspace role is owner or admin", async () => {
+    state.members = [{ user_id: "u1", role: "admin" }];
+    state.tenants = [
+      {
+        id: "t1",
+        name: "Acme",
+        status: "active",
+        role: null,
+        workspace_ids: ["ws1"],
+        pending: false,
+      },
+    ];
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderProbe(qc);
+    await waitFor(() => expect(latest?.status).toBe("resolved"));
+    expect(latest).toMatchObject({
+      canViewTenant: false,
+      canViewWorkspace: false,
+      canViewAny: false,
+    });
+  });
+
+  it("does not fall back to workspace_ids when workspace.tenant_id has no matching tenant", async () => {
+    state.members = [{ user_id: "u1", role: "owner" }];
+    state.workspace = {
+      id: "ws1",
+      name: "Acme",
+      tenant_id: "t-missing",
+      feature_flags: {},
+    };
+    state.tenants = [
+      {
+        id: "t1",
+        name: "Acme",
+        status: "active",
+        role: "admin",
+        workspace_ids: ["ws1"],
+        pending: false,
+      },
+    ];
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderProbe(qc);
+    await waitFor(() => expect(latest?.status).toBe("resolved"));
+    expect(latest).toMatchObject({
+      tenantId: null,
+      canViewTenant: false,
+      canViewWorkspace: false,
+      canViewAny: false,
+    });
+  });
+
   it("matches the tenant through workspace_ids when the workspace has no tenant_id", async () => {
     state.workspace = {
       id: "ws1",
