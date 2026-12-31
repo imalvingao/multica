@@ -5,6 +5,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import { Checkbox } from "@multica/ui/components/ui/checkbox";
+import { Label } from "@multica/ui/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@multica/ui/components/ui/select";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import {
   Sheet,
@@ -12,13 +20,17 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@multica/ui/components/ui/sheet";
+import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import {
   buildSplitSolutionLock,
+  canStartWithAgents,
   clearSplitCache,
   clearSplitOfflineDraft,
   collabSplitApi,
   createSplitTreeState,
+  defaultSplitSteps,
   detectSplitSolutionConflict,
+  effectiveSplitSteps,
   hashSplitTree,
   isSplitConflictError,
   isSplitOfflineError,
@@ -26,9 +38,13 @@ import {
   mergeSplitViolations,
   newSplitIdempotencyKey,
   remapSplitSolutionNodes,
+  setSplitStepAgent,
+  splitAttemptRun,
   splitContextKey,
   splitErrorCode,
   splitKeys,
+  splitLatestFailedAttempt,
+  splitStepsPausedAt,
   toEditableNodes,
   toWireNodes,
   useCancelSplit,
@@ -39,6 +55,7 @@ import {
   useSplitBatch,
   useSplitOptions,
   validateSplitTree,
+  type SplitAttempt,
   type SplitBatch,
   type SplitBatchCreateInput,
   type SplitEditableNode,
@@ -52,6 +69,7 @@ import {
   type SplitStep,
   type SplitTreeEditState,
 } from "@multica/core/collab/split";
+import { CollabLink } from "../t10/shared";
 import { useCollabActorDirectory } from "../t07/actor-picker";
 import {
   SplitConflictCompare,
@@ -64,11 +82,12 @@ import {
   SplitOfflineRestoredNotice,
 } from "./offline-recovery";
 import {
+  kindLabel,
   sourceLabel,
   SplitErrorAlert,
   SplitSection,
   splitErrorMessage,
-  stepLabel,
+  splitGenerationErrorMessage,
   useSplitT,
   type SplitT,
 } from "./shared";
@@ -113,6 +132,8 @@ export interface SplitSidebarProps {
   draftBaselineId?: string | null;
   onOpenTarget?: (item: SplitResultItem) => void;
   resolveTargetHref?: (item: SplitResultItem) => string | undefined;
+  /** Host-provided run deep link; falls back to the step agent's page. */
+  resolveRunHref?: (attempt: SplitAttempt, step: SplitStep | undefined) => string | undefined;
   onClose?: () => void;
   onCommitted?: (batch: SplitBatch) => void;
   onOpenReview?: () => void;
@@ -205,6 +226,7 @@ export function SplitSidebarPanel({
   draftBaselineId = null,
   onOpenTarget,
   resolveTargetHref,
+  resolveRunHref,
   onCommitted,
   onOpenReview,
   onOpenHandover,
@@ -213,6 +235,7 @@ export function SplitSidebarPanel({
   const t = useSplitT();
   const queryClient = useQueryClient();
   const { agents } = useCollabActorDirectory();
+  const slug = useWorkspaceSlug();
   const ctxKey = splitContextKey(context);
 
   const [batchId, setBatchId] = React.useState<string | null>(batchIdProp);
@@ -243,6 +266,9 @@ export function SplitSidebarPanel({
   const startedManifestRef = React.useRef<
     Map<string, { refs: string[]; baselineId: string | null; snapshotHash: string }>
   >(new Map());
+  const [switchingManual, setSwitchingManual] = React.useState(false);
+  const [stepChoices, setStepChoices] = React.useState<SplitStep[]>([]);
+  const stepChoicesKeyRef = React.useRef("");
   const confirmKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
   const contextRef = React.useRef(context);
   contextRef.current = context;
@@ -259,7 +285,7 @@ export function SplitSidebarPanel({
     setOldDraftKept(null);
   }, [batchIdProp]);
 
-  const optionsQuery = useSplitOptions(context, source.kind, source.id, existingPrimaryId);
+  const optionsQuery = useSplitOptions(context, source.kind, source.id, { existingPrimaryId });
   const options = optionsQuery.data;
   const batchQuery = useSplitBatch(context, batchId ?? "", { enabled: !!batchId });
   const batch = batchQuery.data ?? createdBatch;
@@ -440,34 +466,57 @@ export function SplitSidebarPanel({
     );
   }
 
-  const agentSteps = React.useMemo<SplitStep[]>(
-    () =>
-      startSteps ??
-      (options?.steps ?? []).map((step) => ({
-        kind: step.kind,
-        agent_id: step.default_agent_id,
-      })),
-    [startSteps, options?.steps],
+  // Per-step agent choices live in local state so switching one layer keeps
+  // the other choices; `effectiveSplitSteps` pauses at the first manual layer.
+  const stepChoicesKey = `${source.kind}:${source.id}:${options?.source_rev ?? ""}:${options?.snapshot_hash ?? ""}:${startSteps ? startSteps.map((s) => `${s.kind}=${s.agent_id ?? ""}`).join(",") : ""}`;
+  React.useEffect(() => {
+    if (stepChoicesKeyRef.current === stepChoicesKey && stepChoices.length > 0) return;
+    stepChoicesKeyRef.current = stepChoicesKey;
+    setStepChoices(startSteps ? startSteps.map((step) => ({ ...step })) : defaultSplitSteps(options));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepChoicesKey]);
+  const chosenSteps = React.useMemo<SplitStep[]>(
+    () => (stepChoices.length > 0 ? stepChoices : startSteps ?? defaultSplitSteps(options)),
+    [stepChoices, startSteps, options],
   );
+  const effectiveStepChoices = React.useMemo(() => effectiveSplitSteps(chosenSteps), [chosenSteps]);
+  const pausedLayer = splitStepsPausedAt(chosenSteps);
   const manualSteps = React.useMemo<SplitStep[]>(
-    () => (startSteps ?? options?.steps.map((step) => ({ kind: step.kind, agent_id: null })) ?? []).map((step) => ({
-      kind: step.kind,
-      agent_id: null,
-    })),
-    [startSteps, options?.steps],
+    () => effectiveStepChoices.map((step) => ({ kind: step.kind, agent_id: null })),
+    [effectiveStepChoices],
   );
-  const optionsManualAllowed = startSteps
-    ? true
-    : (options?.steps ?? []).every((step) => step.manual_allowed);
-  const canStartAgent = agentSteps.length > 0 && agentSteps.every((step) => !!step.agent_id);
+  const manualAllowedFor = (kind: SplitKind): boolean =>
+    startSteps ? true : options?.steps.find((step) => step.kind === kind)?.manual_allowed ?? true;
+  const optionsManualAllowed =
+    startSteps ? true : (options?.steps ?? []).every((step) => step.manual_allowed);
+  const canStartAgent = canStartWithAgents(chosenSteps);
   const agentName = (agentId: string | null) => {
     if (!agentId) return t(($) => $.step_unknown);
     return agents.find((agent) => agent.id === agentId)?.name ?? t(($) => $.step_unknown);
   };
+  const agentKnown = (agentId: string | null) =>
+    !!agentId && agents.some((agent) => agent.id === agentId);
+
+  function chooseStepAgent(kind: SplitKind, agentId: string | null) {
+    setStepChoices((current) => {
+      const base = current.length > 0 ? current : startSteps ?? defaultSplitSteps(options);
+      return setSplitStepAgent(base, kind, agentId);
+    });
+  }
+
+  function runHrefFor(attempt: SplitAttempt): string | undefined {
+    const step = steps.find((item) => item.kind === attempt.step);
+    const custom = resolveRunHref?.(attempt, step);
+    if (custom) return custom;
+    const run = splitAttemptRun(attempt, steps);
+    if (!run || !slug || !run.agentId) return undefined;
+    return paths.workspace(slug).agentDetail(run.agentId);
+  }
 
   async function handleStart(useAgents: boolean) {
     if (!options) return;
-    const startStepsInput = useAgents ? agentSteps : manualSteps;
+    const startStepsInput = useAgents ? effectiveStepChoices : manualSteps;
+    if (useAgents && !canStartAgent) return;
     const input: SplitBatchCreateInput = {
       source: {
         kind: source.kind,
@@ -580,6 +629,17 @@ export function SplitSidebarPanel({
     setActionError(null);
     setConflictError(null);
     try {
+      // Retrying or regenerating must keep reviewed and edited content: save
+      // the local edits first so the server only fills the missing layer.
+      if (dirty && editableStatus) {
+        await saveMutation.mutateAsync({
+          rev: batch.rev,
+          nodes: treeState.nodes,
+          steps: batch.steps,
+          includeChildren,
+          treeHash: batch.tree_hash,
+        });
+      }
       await generateMutation.mutateAsync({
         step: step.kind,
         ...(retryOf !== undefined ? { retry_of: retryOf } : {}),
@@ -587,6 +647,38 @@ export function SplitSidebarPanel({
     } catch (error) {
       setActionError(error);
       captureConflict(error);
+      refreshDraft();
+    }
+  }
+
+  /**
+   * Switch a failed (or agent-backed) layer to manual prefill: keep the local
+   * candidate tree (including edits), stop generation from that layer onward
+   * and save the tree so the batch returns to review.
+   */
+  async function handleSwitchToManual(stepKind: SplitKind) {
+    if (!batch) return;
+    setSwitchingManual(true);
+    setActionError(null);
+    setConflictError(null);
+    const nextSteps = effectiveSplitSteps(setSplitStepAgent(batch.steps, stepKind, null));
+    try {
+      await saveMutation.mutateAsync({
+        rev: batch.rev,
+        nodes: treeState.nodes,
+        steps: nextSteps,
+        includeChildren,
+        treeHash: batch.tree_hash,
+      });
+      setConflictLocal(null);
+      setConflictRefreshed(false);
+      refreshDraft();
+    } catch (error) {
+      setActionError(error);
+      captureConflict(error);
+      refreshDraft();
+    } finally {
+      setSwitchingManual(false);
     }
   }
 
@@ -772,12 +864,7 @@ export function SplitSidebarPanel({
   const baselineText = baselineLabel ?? options?.baseline_id ?? t(($) => $.baseline_none);
 
   const totalSteps = batch?.steps ?? [];
-  const failedAttemptByStep = new Map<SplitKind, number>();
-  for (const attempt of batch?.attempts ?? []) {
-    if (attempt.status === "failed") {
-      failedAttemptByStep.set(attempt.step, attempt.attempt);
-    }
-  }
+  const failedAttempt = splitLatestFailedAttempt(batch?.attempts);
   const agentBatchSteps = totalSteps.filter((step) => !!step.agent_id);
   const firstRegenerateStep = agentBatchSteps[0];
   const lastAttemptForFirstStep = firstRegenerateStep
@@ -785,6 +872,7 @@ export function SplitSidebarPanel({
         .reverse()
         .find((attempt) => attempt.step === firstRegenerateStep.kind)
     : undefined;
+  const batchPausedLayer = splitStepsPausedAt(totalSteps);
 
   const body = (
     <div className="flex flex-col gap-4" data-testid="split-sidebar-panel">
@@ -890,13 +978,86 @@ export function SplitSidebarPanel({
           ) : (
             <>
               <SplitSection title={t(($) => $.steps_title)}>
-                <ul className="flex flex-col gap-1">
-                  {(options.steps ?? []).map((step) => (
-                    <li key={step.kind} className="text-caption">
-                      {stepLabel(t, { kind: step.kind, agent_id: step.default_agent_id }, agentName(step.default_agent_id))}
-                    </li>
-                  ))}
+                <p className="text-caption text-muted-foreground">{t(($) => $.step_switch)}</p>
+                <ul className="flex flex-col gap-2" data-testid="split-step-list">
+                  {chosenSteps.map((step, index) => {
+                    const pausedIndex = pausedLayer
+                      ? chosenSteps.findIndex((item) => item.kind === pausedLayer)
+                      : -1;
+                    const forcedManual = pausedIndex >= 0 && index > pausedIndex;
+                    const currentAgent = forcedManual
+                      ? null
+                      : effectiveStepChoices.find((item) => item.kind === step.kind)?.agent_id ?? null;
+                    const value = currentAgent ?? "__manual__";
+                    const agentIds = agents.map((agent) => agent.id);
+                    const selectItems = [
+                      ...(manualAllowedFor(step.kind)
+                        ? [{ value: "__manual__", label: t(($) => $.step_manual) }]
+                        : []),
+                      ...agents.map((agent) => ({
+                        value: agent.id,
+                        label: t(($) => $.step_agent, { name: agent.name }),
+                      })),
+                      ...(currentAgent && !agentIds.includes(currentAgent)
+                        ? [{ value: currentAgent, label: t(($) => $.step_agent, { name: agentName(currentAgent) }) }]
+                        : []),
+                    ];
+                    return (
+                      <li key={step.kind} className="flex flex-col gap-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label htmlFor={`split-step-agent-${step.kind}`} className="text-caption">
+                            {kindLabel(t, step.kind)}
+                          </Label>
+                          <Select
+                            items={selectItems}
+                            value={value}
+                            disabled={createMutation.isPending || forcedManual}
+                            onValueChange={(next) =>
+                              chooseStepAgent(step.kind, next === "__manual__" ? null : next)
+                            }
+                          >
+                            <SelectTrigger
+                              id={`split-step-agent-${step.kind}`}
+                              className="w-56"
+                              data-testid={`split-step-agent-${step.kind}`}
+                              aria-label={t(($) => $.step_choose, { kind: kindLabel(t, step.kind) })}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {manualAllowedFor(step.kind) ? (
+                                <SelectItem value="__manual__">{t(($) => $.step_manual)}</SelectItem>
+                              ) : null}
+                              {agents.map((agent) => (
+                                <SelectItem key={agent.id} value={agent.id}>
+                                  {t(($) => $.step_agent, { name: agent.name })}
+                                </SelectItem>
+                              ))}
+                              {currentAgent && !agentIds.includes(currentAgent) ? (
+                                <SelectItem value={currentAgent}>
+                                  {t(($) => $.step_agent, { name: agentName(currentAgent) })}
+                                </SelectItem>
+                              ) : null}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {currentAgent && !agentKnown(currentAgent) ? (
+                          <p
+                            className="text-caption text-muted-foreground"
+                            data-testid={`split-step-unavailable-${step.kind}`}
+                          >
+                            {t(($) => $.step_unavailable)}
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ul>
+                {pausedLayer ? (
+                  <p className="text-caption text-muted-foreground" data-testid="split-step-paused-hint">
+                    {t(($) => $.step_paused_hint)}
+                  </p>
+                ) : null}
               </SplitSection>
 
               <SplitSection title={t(($) => $.existing_title)}>
@@ -1015,54 +1176,140 @@ export function SplitSidebarPanel({
 
           {(batch.status === "draft" || batch.status === "failed") && agentBatchSteps.length > 0 ? (
             <SplitSection title={t(($) => $.generate.title)}>
-              <p className="text-caption text-muted-foreground">{t(($) => $.generate.timeout_hint)}</p>
+              {batch.status === "failed" ? (
+                <div
+                  className="flex flex-col gap-2 rounded-md border border-destructive/40 px-3 py-2"
+                  data-testid="split-generate-failed"
+                >
+                  <p className="text-caption text-destructive">
+                    {t(($) => $.generate.failed, {
+                      code: failedAttempt?.error_code || "-",
+                    })}
+                  </p>
+                  <p className="text-caption text-muted-foreground">
+                    {splitGenerationErrorMessage(t, failedAttempt?.error_code)}
+                  </p>
+                  {failedAttempt && runHrefFor(failedAttempt) ? (
+                    <CollabLink
+                      href={runHrefFor(failedAttempt)!}
+                      className="text-caption underline underline-offset-2"
+                      data-testid="split-failed-run-link"
+                    >
+                      {t(($) => $.generate.run_link)}
+                    </CollabLink>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-caption text-muted-foreground">{t(($) => $.generate.timeout_hint)}</p>
+              )}
               <div className="flex flex-wrap gap-2">
-                {agentBatchSteps.map((step) => {
-                  const failedAttempt = failedAttemptByStep.get(step.kind);
-                  return (
+                {batch.status === "failed" && failedAttempt ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        generateMutation.isPending ||
+                        saveMutation.isPending ||
+                        switchingManual ||
+                        confirmMutation.isPending
+                      }
+                      onClick={() => void handleGenerate(
+                        agentBatchSteps.find((step) => step.kind === failedAttempt.step) ??
+                          agentBatchSteps[0]!,
+                        failedAttempt.attempt,
+                      )}
+                      data-testid={`split-generate-${failedAttempt.step}`}
+                    >
+                      {generateMutation.isPending
+                        ? t(($) => $.generate.starting)
+                        : t(($) => $.generate.retry)}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        generateMutation.isPending ||
+                        saveMutation.isPending ||
+                        switchingManual ||
+                        confirmMutation.isPending
+                      }
+                      onClick={() => void handleSwitchToManual(failedAttempt.step)}
+                      data-testid="split-switch-manual"
+                    >
+                      {switchingManual ? t(($) => $.generate.switching_manual) : t(($) => $.generate.manual)}
+                    </Button>
+                  </>
+                ) : (
+                  agentBatchSteps.map((step) => (
                     <Button
                       key={step.kind}
                       type="button"
                       size="sm"
-                      disabled={generateMutation.isPending}
-                      onClick={() => void handleGenerate(step, failedAttempt)}
+                      disabled={generateMutation.isPending || saveMutation.isPending}
+                      onClick={() => void handleGenerate(step)}
                       data-testid={`split-generate-${step.kind}`}
                     >
-                      {failedAttempt !== undefined
-                        ? t(($) => $.generate.retry)
+                      {generateMutation.isPending
+                        ? t(($) => $.generate.starting)
                         : t(($) => $.generate.start)}
                     </Button>
-                  );
-                })}
+                  ))
+                )}
               </div>
             </SplitSection>
+          ) : null}
+
+          {batchPausedLayer && (batch.status === "review" || batch.status === "generating") ? (
+            <p className="text-caption text-muted-foreground" data-testid="split-paused-notice">
+              {t(($) => $.generate.paused_notice, { step: kindLabel(t, batchPausedLayer) })}
+            </p>
           ) : null}
 
           {(batch.attempts.length > 0) && batch.status !== "committed" ? (
             <SplitSection title={t(($) => $.steps_title)}>
               <ul className="flex flex-col gap-1" data-testid="split-attempts">
-                {batch.attempts.map((attempt) => (
-                  <li
-                    key={`${attempt.step}:${attempt.attempt}:${attempt.run_id ?? ""}`}
-                    className="flex flex-wrap items-center gap-2 text-caption"
-                  >
-                    <span>
-                      {t(($) => $.generate.attempt, {
-                        step: attempt.step,
-                        attempt: attempt.attempt,
-                      })}
-                    </span>
-                    <span className="text-muted-foreground">
-                      {attempt.status === "running"
-                        ? t(($) => $.generate.attempt_running)
-                        : attempt.status === "succeeded"
-                          ? t(($) => $.generate.attempt_succeeded)
-                          : t(($) => $.generate.attempt_failed, {
-                              code: attempt.error_code || "-",
-                            })}
-                    </span>
-                  </li>
-                ))}
+                {batch.attempts.map((attempt) => {
+                  const runHref = runHrefFor(attempt);
+                  return (
+                    <li
+                      key={`${attempt.step}:${attempt.attempt}:${attempt.run_id ?? ""}`}
+                      className="flex flex-wrap items-center gap-2 text-caption"
+                    >
+                      <span>
+                        {t(($) => $.generate.attempt, {
+                          step: attempt.step,
+                          attempt: attempt.attempt,
+                        })}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {attempt.status === "running"
+                          ? t(($) => $.generate.attempt_running)
+                          : attempt.status === "succeeded"
+                            ? t(($) => $.generate.attempt_succeeded)
+                            : t(($) => $.generate.attempt_failed, {
+                                code: attempt.error_code || "-",
+                              })}
+                      </span>
+                      {attempt.run_id ? (
+                        runHref ? (
+                          <CollabLink
+                            href={runHref}
+                            className="underline underline-offset-2"
+                            data-testid={`split-run-link-${attempt.step}-${attempt.attempt}`}
+                          >
+                            {t(($) => $.generate.run_link)}
+                          </CollabLink>
+                        ) : (
+                          <span className="font-mono text-muted-foreground" data-testid={`split-run-id-${attempt.step}-${attempt.attempt}`}>
+                            {attempt.run_id}
+                          </span>
+                        )
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
             </SplitSection>
           ) : null}

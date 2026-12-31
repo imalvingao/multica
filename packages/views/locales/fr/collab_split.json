@@ -211,7 +211,17 @@
     "failed": "La génération a échoué ({{code}}). Réessayez ce niveau ou continuez manuellement.",
     "retry": "Réessayer le niveau",
     "manual": "Continuer manuellement",
-    "timeout_hint": "Cela prend plus de temps que prévu ? Vérifiez le résultat avant de réessayer."
+    "timeout_hint": "Cela prend plus de temps que prévu ? Vérifiez le résultat avant de réessayer.",
+    "run_link": "Voir l'exécution",
+    "switching_manual": "Passage en manuel...",
+    "paused_notice": "La génération est en pause à la couche {{step}} ; complétez les couches restantes manuellement.",
+    "error": {
+      "AGENT_INVALID_OUTPUT": "L'agent a renvoyé une sortie invalide. Réessayez cette couche ou continuez manuellement.",
+      "AGENT_TIMEOUT": "L'agent a expiré. Réessayez cette couche ou continuez manuellement.",
+      "AGENT_FAILED": "L'agent a échoué. Réessayez cette couche ou continuez manuellement.",
+      "CANCELLED": "La génération a été annulée.",
+      "GENERIC": "La génération a échoué ({{code}}). Réessayez cette couche ou continuez manuellement."
+    }
   },
   "offline": {
     "title": "Vous êtes hors ligne",
@@ -291,5 +301,9 @@
     "rereviewing": "Nouvelle revue...",
     "discard_restart": "Abandonner l'ancien brouillon et recommencer",
     "old_draft_kept": "L'ancien brouillon {{id}} est conservé pour traçabilité ; ses références restent lisibles."
-  }
+  },
+  "step_choose": "Choisissez un agent pour la couche {{kind}}",
+  "step_switch": "Choisissez un agent pour chaque couche, ou passez une couche en saisie manuelle pour y suspendre la génération.",
+  "step_paused_hint": "La génération s'interrompt à la première couche manuelle ; les couches suivantes restent manuelles jusqu'à ce que vous choisissiez un agent au-dessus.",
+  "step_unavailable": "Cet agent n'est plus disponible. Choisissez un autre agent ou continuez manuellement."
 }

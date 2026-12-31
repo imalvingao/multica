@@ -108,6 +108,30 @@ export function stepLabel(t: SplitT, step: SplitStep, name?: string | null): str
   return t(($) => $.step_agent, { name: name || step.agent_id });
 }
 
+/**
+ * Localized copy for a candidate generation failure (§3.4: AGENT_INVALID_OUTPUT,
+ * AGENT_TIMEOUT, AGENT_FAILED). Unknown codes keep the raw code in the generic
+ * message so the failure stays diagnosable.
+ */
+export function splitGenerationErrorMessage(
+  t: SplitT,
+  code: string | null | undefined,
+): string {
+  const normalized = (code ?? "").trim().toUpperCase();
+  switch (normalized) {
+    case "AGENT_INVALID_OUTPUT":
+      return t(($) => $.generate.error.AGENT_INVALID_OUTPUT);
+    case "AGENT_TIMEOUT":
+      return t(($) => $.generate.error.AGENT_TIMEOUT);
+    case "AGENT_FAILED":
+      return t(($) => $.generate.error.AGENT_FAILED);
+    case "CANCELLED":
+      return t(($) => $.generate.error.CANCELLED);
+    default:
+      return t(($) => $.generate.error.GENERIC, { code: code || "-" });
+  }
+}
+
 export function SplitErrorAlert({
   error,
   onRetry,

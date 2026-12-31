@@ -211,7 +211,17 @@
     "failed": "產生失敗（{{code}}），可重試本層或轉手工。",
     "retry": "重試本層",
     "manual": "轉手工繼續",
-    "timeout_hint": "耗時較長？請先查看結果再重試。"
+    "timeout_hint": "耗時較長？請先查看結果再重試。",
+    "run_link": "檢視執行",
+    "switching_manual": "正在切換為手動...",
+    "paused_notice": "生成已在{{step}}層暫停，請手動補全後續層。",
+    "error": {
+      "AGENT_INVALID_OUTPUT": "智慧代理輸出不合法。請重試本層或改用手動繼續。",
+      "AGENT_TIMEOUT": "智慧代理執行逾時。請重試本層或改用手動繼續。",
+      "AGENT_FAILED": "智慧代理執行失敗。請重試本層或改用手動繼續。",
+      "CANCELLED": "生成已取消。",
+      "GENERIC": "生成失敗（{{code}}）。請重試本層或改用手動繼續。"
+    }
   },
   "offline": {
     "title": "目前處於離線狀態",
@@ -291,5 +301,9 @@
     "rereviewing": "重審中...",
     "discard_restart": "放棄舊草稿並重新開始",
     "old_draft_kept": "舊草稿 {{id}} 已保留以便追溯，其引用仍可讀。"
-  }
+  },
+  "step_choose": "為{{kind}}層選擇智慧代理",
+  "step_switch": "為每一層選擇智慧代理，或將某層切換為手動預填以在該層暫停生成。",
+  "step_paused_hint": "生成會在首個手動預填層暫停；在選擇上方某層的智慧代理之前，後續層維持手動。",
+  "step_unavailable": "該智慧代理已不可用。請選擇其他智慧代理或改用手動繼續。"
 }
