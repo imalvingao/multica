@@ -107,6 +107,7 @@ import {
   pickerScopeFromIds,
   singleValue,
 } from "./pickers";
+import { pickerSourceFingerprint } from "./pickers/fingerprint";
 import type { PickerLoadInput, PickerOption, PickerPage, PickerScope } from "@multica/core/collab/pickers";
 
 type LooseText = (key: string, options?: Record<string, unknown>) => string;
@@ -552,7 +553,7 @@ export function CollabAcceptancesPage({
                 onChange={(next) => onProjectChange(pickedId(next) || null)}
                 load={loadProjects}
                 resolve={resolveProject}
-                cacheKey={`projects:${projectOptions?.length ?? 0}:${projectListLoading ? "loading" : "ready"}`}
+                cacheKey={pickerSourceFingerprint(`projects:${projectListLoading ? "loading" : "ready"}`, projectPickerOptions)}
                 placeholder={t(($) => $.projectContextWorkspaceOnly)}
                 aria-label={t(($) => $.projectContext)}
                 disabled={projectListLoading}

@@ -792,6 +792,8 @@ export interface PickerQueryKeyContext {
   filters?: PickerFilters;
   q?: string | null;
   limit?: number;
+  /** Fingerprint of an override data source; changing contents must invalidate. */
+  cacheKey?: string | null;
 }
 
 function stableFilters(filters?: PickerFilters): Record<string, unknown> | undefined {
@@ -824,6 +826,7 @@ export function pickerQueryKey(ctx: PickerQueryKeyContext): readonly unknown[] {
     stableFilters(ctx.filters) ?? null,
     normalizePickerQuery(ctx.q),
     ctx.limit ?? PICKER_DEFAULT_LIMIT,
+    ctx.cacheKey ?? "",
   ] as const;
 }
 

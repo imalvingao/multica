@@ -152,6 +152,49 @@ export function RequirementWorkbenchPage({ requirementId }: { requirementId: str
   return <RequirementWorkbench requirementId={requirementId} />;
 }
 
+function RequirementAssociation({
+  requirementId,
+  title,
+  className = "underline underline-offset-4",
+}: {
+  requirementId: string;
+  title?: string | null;
+  className?: string;
+}) {
+  const { t } = useT("collab_t03");
+  const client = useCollabClient();
+  const ctx = useCollabQueryContext();
+  const wsPaths = useCollabPaths();
+  const knownTitle = title?.trim() ?? "";
+  const requirementQuery = useQuery({
+    ...collabRequirementOptions(client, ctx, requirementId),
+    enabled: !!requirementId && !knownTitle,
+  });
+  const resolved = knownTitle || requirementQuery.data?.title?.trim() || "";
+  const label =
+    resolved ||
+    (requirementQuery.isLoading
+      ? t(($) => $.common.loading)
+      : t(($) => $.common.unavailable));
+  if (wsPaths) {
+    return (
+      <AppLink
+        href={wsPaths.collabRequirement(requirementId)}
+        className={className}
+        title={requirementId}
+        data-requirement-id={requirementId}
+      >
+        {label}
+      </AppLink>
+    );
+  }
+  return (
+    <span title={requirementId} data-requirement-id={requirementId}>
+      {label}
+    </span>
+  );
+}
+
 function RequirementFilterBanner({
   requirementId,
   clearHref,
@@ -164,23 +207,12 @@ function RequirementFilterBanner({
   return (
     <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
       <span>{t(($) => $.common.filter_by_requirement)}</span>
-      {wsPaths ? (
-        <>
-          <AppLink
-            href={wsPaths.collabRequirement(requirementId)}
-            className="underline underline-offset-4"
-          >
-            {requirementId}
-          </AppLink>
-          {clearHref ? (
-            <AppLink href={clearHref} className="underline underline-offset-4">
-              {t(($) => $.common.clear_filter)}
-            </AppLink>
-          ) : null}
-        </>
-      ) : (
-        <span>{requirementId}</span>
-      )}
+      <RequirementAssociation requirementId={requirementId} />
+      {wsPaths && clearHref ? (
+        <AppLink href={clearHref} className="underline underline-offset-4">
+          {t(($) => $.common.clear_filter)}
+        </AppLink>
+      ) : null}
     </div>
   );
 }
@@ -406,16 +438,10 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
               : baseline.title || t(($) => $.baselines.draft_unversioned)}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
-            {wsPaths ? (
-              <AppLink
-                href={wsPaths.collabRequirement(baseline.requirement_id)}
-                className="underline underline-offset-4"
-              >
-                {baseline.requirement_title || baseline.requirement_id}
-              </AppLink>
-            ) : (
-              <span>{baseline.requirement_title || baseline.requirement_id}</span>
-            )}
+            <RequirementAssociation
+              requirementId={baseline.requirement_id}
+              title={baseline.requirement_title}
+            />
             {wsPaths ? (
               <AppLink
                 href={wsPaths.collabBaselines(baseline.requirement_id)}
@@ -780,7 +806,7 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
   const sourceBaseline = sourceQuery.data;
   const requirementQuery = useQuery({
     ...collabRequirementOptions(client, ctx, change?.requirement_id ?? ""),
-    enabled: !!change?.requirement_id && !change?.scope,
+    enabled: !!change?.requirement_id,
   });
   const listScope = change?.scope ?? sourceBaseline?.scope ?? requirementQuery.data?.scope;
   const versionsQuery = useQuery({
@@ -841,16 +867,10 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
             <ChangeStatusBadge status={change.state} />
           </div>
           <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
-            {wsPaths ? (
-              <AppLink
-                href={wsPaths.collabRequirement(change.requirement_id)}
-                className="underline underline-offset-4"
-              >
-                {change.requirement_id}
-              </AppLink>
-            ) : (
-              <span>{change.requirement_id}</span>
-            )}
+            <RequirementAssociation
+              requirementId={change.requirement_id}
+              title={requirementQuery.data?.title}
+            />
             {wsPaths ? (
               <AppLink
                 href={wsPaths.collabChanges(change.requirement_id)}

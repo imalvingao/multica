@@ -10,6 +10,7 @@
   },
   "common": {
     "loading": "加載中",
+    "unavailable": "不可用",
     "error_title": "無法加載數據",
     "retry": "重試",
     "reload": "重新加載",

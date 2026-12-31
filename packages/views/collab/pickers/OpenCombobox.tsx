@@ -95,10 +95,28 @@ export function OpenCombobox(props: OpenComboboxProps) {
 
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState("");
+  // Fixed single-value mode (allowCustom=false) needs a search draft so typing
+  // filters the options without committing a value outside the closed set.
+  const [singleDraft, setSingleDraft] = React.useState<string | null>(null);
   const [activeIndex, setActiveIndex] = React.useState(-1);
 
+  const singleFixed = !multiple && !allowCustom;
   const singleValue = multiple ? "" : selections[0] ?? "";
-  const filterText = multiple ? draft : singleValue;
+  const filterText = multiple
+    ? draft
+    : singleFixed
+      ? (singleDraft ?? singleValue)
+      : singleValue;
+
+  const lastSingleValueRef = React.useRef(singleValue);
+  React.useEffect(() => {
+    if (!singleFixed) return;
+    if (lastSingleValueRef.current === singleValue) return;
+    lastSingleValueRef.current = singleValue;
+    // Only an external non-empty value change discards the search draft; a
+    // draft that no longer matches clears the committed value to empty.
+    if (singleValue !== "") setSingleDraft(null);
+  }, [singleFixed, singleValue]);
   const normalizedFilter = filterText.trim().toLowerCase();
   const suggestions = React.useMemo(
     () =>
@@ -149,6 +167,7 @@ export function OpenCombobox(props: OpenComboboxProps) {
       if (!multiple) {
         props.onChange(item.value);
         setDraft("");
+        setSingleDraft(null);
         setOpen(false);
         return;
       }
@@ -166,6 +185,7 @@ export function OpenCombobox(props: OpenComboboxProps) {
     (target: string) => {
       if (!multiple) {
         props.onChange("");
+        setSingleDraft(null);
         return;
       }
       props.onChange(selections.filter((value) => value !== target));
@@ -209,6 +229,14 @@ export function OpenCombobox(props: OpenComboboxProps) {
           } else if (multiple && draft.trim()) {
             event.preventDefault();
             commitDraft(draft);
+          } else if (!multiple && singleFixed && singleDraft !== null) {
+            const exact = optionList.find(
+              (item) => !item.disabled && item.value === singleDraft.trim(),
+            );
+            if (exact) {
+              event.preventDefault();
+              chooseOption(exact);
+            }
           } else if (!multiple && allowCustom && singleValue.trim()) {
             event.preventDefault();
             props.onChange(singleValue.trim());
@@ -219,6 +247,8 @@ export function OpenCombobox(props: OpenComboboxProps) {
         case "Escape":
           if (open) {
             event.preventDefault();
+            event.stopPropagation();
+            if (singleFixed) setSingleDraft(null);
             setOpen(false);
           }
           break;
@@ -249,9 +279,12 @@ export function OpenCombobox(props: OpenComboboxProps) {
       draft,
       multiple,
       open,
+      optionList,
       props,
       removeValue,
       selections,
+      singleDraft,
+      singleFixed,
       singleValue,
       suggestions,
     ],
@@ -292,7 +325,7 @@ export function OpenCombobox(props: OpenComboboxProps) {
           : null}
         <Input
           id={id}
-          value={multiple ? draft : singleValue}
+          value={multiple ? draft : singleFixed ? (singleDraft ?? singleValue) : singleValue}
           disabled={disabled}
           role="combobox"
           aria-expanded={open && !disabled}
@@ -312,8 +345,14 @@ export function OpenCombobox(props: OpenComboboxProps) {
               setDraft(next);
               setActiveIndex(-1);
               if (!open) setOpen(true);
+            } else if (singleFixed) {
+              setSingleDraft(next);
+              setActiveIndex(-1);
+              setOpen(true);
+              if (next !== singleValue && singleValue) {
+                props.onChange("");
+              }
             } else {
-              if (!allowCustom && next && !optionValues.has(next)) return;
               props.onChange(next);
               setActiveIndex(-1);
               setOpen(true);
@@ -321,6 +360,10 @@ export function OpenCombobox(props: OpenComboboxProps) {
           }}
           onFocus={() => {
             if (!disabled) setOpen(true);
+          }}
+          onBlur={() => {
+            if (singleFixed) setSingleDraft(null);
+            setOpen(false);
           }}
           onKeyDown={handleKeyDown}
           className="h-6 min-w-24 flex-1 border-0 bg-transparent p-0 text-title-sm shadow-none focus-visible:ring-0 md:text-body dark:bg-transparent"
@@ -336,6 +379,7 @@ export function OpenCombobox(props: OpenComboboxProps) {
                 setDraft("");
               } else {
                 props.onChange("");
+                setSingleDraft(null);
               }
             }}
           >

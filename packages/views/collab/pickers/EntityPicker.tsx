@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check, ChevronDown, Loader2, X as XIcon } from "@multica/ui/icons";
 import { Input } from "@multica/ui/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@multica/ui/components/ui/popover";
@@ -13,6 +13,7 @@ import {
   PICKER_DEFAULT_LIMIT,
   PICKER_KINDS,
   exactPickerId,
+  isPickerAbortError,
   loadPickerPage,
   normalizePickerQuery,
   pickerErrorInfo,
@@ -26,6 +27,7 @@ import {
   type PickerScope,
 } from "@multica/core/collab/pickers";
 import { useT } from "../../i18n";
+import { schedulePickerResolve } from "./resolveQueue";
 
 export interface EntityPickerValue {
   kind: string;
@@ -146,6 +148,7 @@ export function EntityPicker(props: EntityPickerProps) {
     return list.filter((item): item is EntityPickerValue => !!item && !!item.id);
   }, [props.value]);
 
+  const queryClient = useQueryClient();
   const accountId = usePickerAccountId();
   const tenantId = scope?.tenantId ?? null;
   const wsId = scope?.workspaceId ?? workspaceId ?? null;
@@ -210,13 +213,23 @@ export function EntityPicker(props: EntityPickerProps) {
 
   // Resolve saved values that are not in the currently loaded page. Domain
   // cache first: the page map above wins; only missing ids hit the resolver.
-  const missingSelections = React.useMemo(
-    () => selections.filter((item) => !optionsById.has(item.id.toLowerCase())),
-    [selections, optionsById],
-  );
-  const resolvedQueries = useQueries({
-    queries: missingSelections.map((selection) => ({
-      queryKey: [
+  // Duplicate ids are resolved once through a shared four-slot queue, and a
+  // scope/source switch aborts or discards late results from the old domain.
+  const missingSelections = React.useMemo(() => {
+    const seen = new Set<string>();
+    const out: EntityPickerValue[] = [];
+    for (const item of selections) {
+      if (optionsById.has(item.id.toLowerCase())) continue;
+      const key = optionKey(item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  }, [selections, optionsById]);
+  const resolveKeyFor = React.useCallback(
+    (selection: EntityPickerValue) =>
+      [
         ...pickerQueryKey({
           accountId,
           tenantId,
@@ -230,38 +243,141 @@ export function EntityPicker(props: EntityPickerProps) {
         }),
         "resolve",
         selection.id.toLowerCase(),
-      ],
-      queryFn: () => {
-        if (resolve) {
-          return resolve(selection.id, { scope, workspaceId, filters }, selection);
-        }
-        const selectionKind = (selection.kind || kind) as PickerKind;
-        if (!PICKER_KINDS.includes(selectionKind)) return Promise.resolve(null);
-        return resolvePickerOption(selectionKind, selection.id, {
-          scope,
-          workspaceId,
-          filters,
-        });
-      },
-      staleTime: 30_000,
-      retry: false,
-    })),
-  });
-  const resolvedByKey = React.useMemo(() => {
-    const map = new Map<
-      string,
-      { option: PickerOption | null; pending: boolean; error: unknown }
-    >();
-    missingSelections.forEach((selection, index) => {
-      const result = resolvedQueries[index];
-      map.set(optionKey(selection), {
-        option: result?.data ?? null,
-        pending: result?.isLoading ?? true,
-        error: result?.error ?? null,
+      ] as const,
+    [accountId, tenantId, wsId, kind, scope, filters, cacheKey],
+  );
+  const resolveSelection = React.useCallback(
+    (selection: EntityPickerValue, signal: AbortSignal): Promise<PickerOption | null> => {
+      if (resolve) {
+        return resolve(
+          selection.id,
+          { scope, workspaceId, filters, signal },
+          selection,
+        );
+      }
+      const selectionKind = (selection.kind || kind) as PickerKind;
+      if (!PICKER_KINDS.includes(selectionKind)) return Promise.resolve(null);
+      return resolvePickerOption(selectionKind, selection.id, {
+        scope,
+        workspaceId,
+        filters,
+        signal,
       });
-    });
-    return map;
-  }, [missingSelections, resolvedQueries]);
+    },
+    [filters, kind, resolve, scope, workspaceId],
+  );
+  type ResolvedState = { option: PickerOption | null; pending: boolean; error: unknown };
+  const [resolvedState, setResolvedState] = React.useState<{
+    signature: string;
+    entries: Record<string, ResolvedState>;
+  }>({ signature: "", entries: {} });
+  const missingSelectionsRef = React.useRef(missingSelections);
+  missingSelectionsRef.current = missingSelections;
+  const resolveKeyForRef = React.useRef(resolveKeyFor);
+  resolveKeyForRef.current = resolveKeyFor;
+  const resolveSelectionRef = React.useRef(resolveSelection);
+  resolveSelectionRef.current = resolveSelection;
+  const missingSignature = missingSelections.map((item) => optionKey(item)).join("|");
+  const resolveContextSignature = JSON.stringify({
+    scope: scope ?? null,
+    workspaceId: workspaceId ?? null,
+    kind,
+    filters: filters ?? null,
+    cacheKey: cacheKey ?? null,
+    accountId,
+    tenantId,
+    wsId,
+  });
+  const resolveSignature = `${resolveContextSignature}\u0000${missingSignature}`;
+  const resolvedByKey =
+    resolvedState.signature === resolveSignature ? resolvedState.entries : {};
+  React.useEffect(() => {
+    if (missingSignature.length === 0) {
+      setResolvedState({ signature: resolveSignature, entries: {} });
+      return;
+    }
+    let cancelled = false;
+    const cleanups: Array<() => void> = [];
+    const initial: Record<string, ResolvedState> = {};
+    const tasks: Array<{
+      key: string;
+      selection: EntityPickerValue;
+      cacheKey: readonly unknown[];
+      controller: AbortController;
+    }> = [];
+    for (const selection of missingSelectionsRef.current) {
+      const key = optionKey(selection);
+      const cacheKeyValue = resolveKeyForRef.current(selection);
+      const state = queryClient.getQueryState(cacheKeyValue);
+      const cached = queryClient.getQueryData<PickerOption | null>(cacheKeyValue);
+      const fresh =
+        cached !== undefined &&
+        !!state &&
+        Date.now() - state.dataUpdatedAt < 30_000;
+      if (fresh) {
+        initial[key] = { option: cached, pending: false, error: null };
+      } else {
+        initial[key] = { option: null, pending: true, error: null };
+        tasks.push({
+          key,
+          selection,
+          cacheKey: cacheKeyValue,
+          controller: new AbortController(),
+        });
+      }
+    }
+    setResolvedState({ signature: resolveSignature, entries: initial });
+    for (const task of tasks) {
+      const cancelQueued = schedulePickerResolve(task.controller.signal, async () => {
+        try {
+          const option = await resolveSelectionRef.current(
+            task.selection,
+            task.controller.signal,
+          );
+          if (cancelled || task.controller.signal.aborted) return;
+          queryClient.setQueryData(task.cacheKey, option);
+          setResolvedState((previous) =>
+            previous.signature !== resolveSignature
+              ? previous
+              : {
+                  signature: resolveSignature,
+                  entries: {
+                    ...previous.entries,
+                    [task.key]: { option, pending: false, error: null },
+                  },
+                },
+          );
+        } catch (error) {
+          if (
+            cancelled ||
+            task.controller.signal.aborted ||
+            isPickerAbortError(error)
+          ) {
+            return;
+          }
+          setResolvedState((previous) =>
+            previous.signature !== resolveSignature
+              ? previous
+              : {
+                  signature: resolveSignature,
+                  entries: {
+                    ...previous.entries,
+                    [task.key]: { option: null, pending: false, error },
+                  },
+                },
+          );
+        }
+      });
+      cleanups.push(() => {
+        task.controller.abort();
+        cancelQueued();
+      });
+    }
+    return () => {
+      cancelled = true;
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [missingSignature, resolveContextSignature, resolveSignature, queryClient]);
 
   const selectedKeySet = React.useMemo(
     () => new Set(selections.map((item) => optionKey({ kind: item.kind || kind, id: item.id }))),
@@ -308,7 +424,9 @@ export function EntityPicker(props: EntityPickerProps) {
     (option: PickerOption) => {
       if (option.disabled) return;
       if (!multiple) {
-        props.onChange(selectionValue(option));
+        const selected = selectionValue(option);
+        queryClient.setQueryData(resolveKeyFor(selected), option);
+        props.onChange(selected);
         close(true);
         return;
       }
@@ -316,14 +434,16 @@ export function EntityPicker(props: EntityPickerProps) {
       const exists = selections.some(
         (item) => optionKey({ kind: item.kind || kind, id: item.id }) === key,
       );
+      const selected = selectionValue(option);
+      if (!exists) queryClient.setQueryData(resolveKeyFor(selected), option);
       const next = exists
         ? selections.filter(
             (item) => optionKey({ kind: item.kind || kind, id: item.id }) !== key,
           )
-        : [...selections, selectionValue(option)];
+        : [...selections, selected];
       props.onChange(next.map((item) => ({ kind: item.kind, id: item.id })));
     },
-    [close, kind, multiple, props, selectionValue, selections],
+    [close, kind, multiple, props, queryClient, resolveKeyFor, selectionValue, selections],
   );
 
   const removeSelection = React.useCallback(
@@ -458,15 +578,14 @@ export function EntityPicker(props: EntityPickerProps) {
   const renderSelection = (selection: EntityPickerValue) => {
     const key = optionKey(selection);
     const known = optionsById.get(selection.id.toLowerCase());
-    const resolved = resolvedByKey.get(key);
+    const resolved = resolvedByKey[key];
     const option = known ?? resolved?.option ?? null;
     const pending = !known && (resolved?.pending ?? true);
     const unavailable = !known && !pending && !option;
     const label =
       option?.label ||
-      selection.label ||
       (pending ? selection.id.slice(0, 8) : t(($) => $.pickers.unavailable));
-    const hint = option?.hint ?? selection.hint;
+    const hint = option?.hint;
     return (
       <span
         key={key}

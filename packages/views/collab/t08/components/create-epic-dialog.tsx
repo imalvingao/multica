@@ -33,6 +33,7 @@ import {
   pickerScopeFromIds,
   singleValue,
 } from "../../pickers";
+import { pickerSourceFingerprint } from "../../pickers/fingerprint";
 import {
   isCompleteCollabWriteScope,
   useCollabClient,
@@ -271,7 +272,7 @@ export function CreateEpicDialog({
                 onChange={(next) => setBaselineId(pickedId(next))}
                 load={loadBaselines}
                 resolve={resolveBaseline}
-                cacheKey={`baselines:${confirmedBaselines.length}:${baselinesQuery.dataUpdatedAt}`}
+                cacheKey={pickerSourceFingerprint("baselines", baselineOptions)}
                 placeholder={t(($) => $.create.baseline_placeholder)}
                 aria-label={t(($) => $.create.baseline_label)}
                 disabled={submitting}
@@ -293,7 +294,7 @@ export function CreateEpicDialog({
               onChange={(next) => setOwnerId(pickedId(next))}
               load={loadMembers}
               resolve={resolveMember}
-              cacheKey={`members:${members.length}:${membersQuery.dataUpdatedAt}`}
+              cacheKey={pickerSourceFingerprint("members", memberOptions)}
               placeholder={t(($) => $.create.owner_none)}
               aria-label={t(($) => $.create.owner_label)}
               disabled={submitting}
@@ -314,7 +315,7 @@ export function CreateEpicDialog({
               onChange={(next) => setFollowers(pickedIds(next))}
               load={loadMembers}
               resolve={resolveMember}
-              cacheKey={`members:${members.length}:${membersQuery.dataUpdatedAt}`}
+              cacheKey={pickerSourceFingerprint("members", memberOptions)}
               placeholder={t(($) => $.create.owner_none)}
               aria-label={t(($) => $.create.followers_label)}
               disabled={submitting}

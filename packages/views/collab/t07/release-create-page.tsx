@@ -43,6 +43,7 @@ import {
 } from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
 import { EntityPicker, pickedId, pickerScopeFromCollab, singleValue } from "../pickers";
+import { pickerSourceFingerprint } from "../pickers/fingerprint";
 
 /**
  * Release create form (REQ P2-IV-02 / P2-IV-05). Creates master data with
@@ -222,7 +223,7 @@ export function ReleaseCreatePage({
                       : loadReleaseParentPage(parentOptions, input)
                   }
                   resolve={(id) => resolveReleaseParentOption(parentOptions, pickerScope, id)}
-                  cacheKey={`parents:${parentsLoading ? "loading" : "ready"}:${parentOptions.map((item) => item.id).join(",")}`}
+                  cacheKey={pickerSourceFingerprint(`parents:${parentsLoading ? "loading" : "ready"}`, parentOptions)}
                   disabled={!scope}
                   clearable
                   placeholder={t(($) => $.releases.parent_none)}

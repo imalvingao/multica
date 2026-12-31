@@ -28,6 +28,7 @@ export interface ResolvedPickerOptionInput {
   scope?: PickerScope | null;
   workspaceId?: string | null;
   filters?: PickerFilters;
+  cacheKey?: string | null;
   enabled?: boolean;
   resolve?: (
     id: string,
@@ -48,6 +49,7 @@ export function useResolvedPickerOption({
   scope,
   workspaceId,
   filters,
+  cacheKey,
   enabled = true,
   resolve,
 }: ResolvedPickerOptionInput) {
@@ -62,14 +64,15 @@ export function useResolvedPickerOption({
         kind,
         scope,
         filters,
+        cacheKey,
         q: cleanId,
         limit: 50,
       }),
       "resolve",
       cleanId.toLowerCase(),
     ],
-    queryFn: () => {
-      const input: PickerLoadInput = { scope, workspaceId, filters };
+    queryFn: ({ signal }) => {
+      const input: PickerLoadInput = { scope, workspaceId, filters, signal };
       if (resolve) {
         return resolve(cleanId, input, { kind, id: cleanId });
       }

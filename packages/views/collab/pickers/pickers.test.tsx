@@ -8,6 +8,7 @@ import { TEST_IDS, installCollabServer } from "../../test/collab-harness";
 import { EntityPicker, type EntityPickerValue } from "./EntityPicker";
 import { EntityRefLabel } from "./EntityRef";
 import { OpenCombobox } from "./OpenCombobox";
+import { pickerSourceFingerprint } from "./fingerprint";
 import { ScopePicker, type ScopePickerValue } from "./ScopePicker";
 import {
   TypedField,
@@ -321,6 +322,243 @@ describe("EntityPicker", () => {
   });
 });
 
+describe("pickerSourceFingerprint", () => {
+  it("changes when a same-size local source swaps entries and is stable for reordered keys", () => {
+    const membersA = [
+      { id: "u1", label: "Ada" },
+      { id: "u2", label: "Bob" },
+    ];
+    const membersB = [
+      { id: "u1", label: "Ada" },
+      { id: "u3", label: "Cy" },
+    ];
+    expect(pickerSourceFingerprint("members", membersA)).toBe(
+      pickerSourceFingerprint("members", [
+        { label: "Ada", id: "u1" },
+        { label: "Bob", id: "u2" },
+      ]),
+    );
+    expect(pickerSourceFingerprint("members", membersA)).not.toBe(
+      pickerSourceFingerprint("members", membersB),
+    );
+    expect(pickerSourceFingerprint("members", membersA)).not.toBe(
+      pickerSourceFingerprint("baselines", membersA),
+    );
+  });
+});
+
+describe("EntityPicker resolution scheduling and source changes", () => {
+  type Deferred<T> = {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (error: unknown) => void;
+  };
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it("resolves each missing id once and caps shared resolution concurrency at four", async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `req-${index}`);
+    const values: EntityPickerValue[] = [
+      ...ids.map((id) => ({ kind: "requirement" as const, id })),
+      { kind: "requirement", id: "req-0" },
+    ];
+    let active = 0;
+    let peak = 0;
+    const calls: string[] = [];
+    const pending: Array<{ id: string; settled: boolean; deferred: Deferred<unknown> }> = [];
+    const resolve = (id: string) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      calls.push(id);
+      const item = { id, settled: false, deferred: deferred<unknown>() };
+      pending.push(item);
+      item.deferred.promise.then(
+        () => {
+          active -= 1;
+        },
+        () => {
+          active -= 1;
+        },
+      );
+      return item.deferred.promise as Promise<never>;
+    };
+    renderWithQuery(
+      <EntityPicker
+        id="many"
+        kind="requirement"
+        multiple
+        scope={pickerScope}
+        value={values}
+        onChange={() => {}}
+        resolve={resolve}
+      />,
+    );
+    const release = (limit: number) => {
+      for (const item of pending.filter((entry) => !entry.settled).slice(0, limit)) {
+        item.settled = true;
+        item.deferred.resolve({
+          kind: "requirement",
+          id: item.id,
+          label: `Resolved ${item.id}`,
+        });
+      }
+    };
+    await waitFor(() => expect(calls.length).toBe(4));
+    expect(peak).toBeLessThanOrEqual(4);
+    release(4);
+    await waitFor(() => expect(calls.length).toBe(8));
+    release(4);
+    await waitFor(() => expect(calls.length).toBe(10));
+    release(2);
+    await waitFor(
+      () => expect(screen.getByRole("combobox")).toHaveTextContent("Resolved req-9"),
+      { timeout: 2000 },
+    );
+    expect(calls).toHaveLength(10);
+    expect(new Set(calls).size).toBe(10);
+    expect(calls.filter((id) => id === "req-0")).toHaveLength(1);
+    expect(peak).toBe(4);
+  });
+
+  it("aborts and discards in-flight resolutions when the visible scope changes", async () => {
+    const user = userEvent.setup();
+    const ids = Array.from({ length: 10 }, (_, index) => `req-${index}`);
+    const values = ids.map((id) => ({ kind: "requirement" as const, id }));
+    const scopeB = { ...pickerScope, workspaceId: "33333333-3333-4333-8333-333333333333" };
+    const oldCalls: Array<{ id: string; signal?: AbortSignal; deferred: Deferred<unknown> }> = [];
+    const newCalls: Array<{ id: string; signal?: AbortSignal }> = [];
+    function Harness() {
+      const [scope, setScope] = React.useState(pickerScope);
+      return (
+        <div>
+          <button type="button" onClick={() => setScope(scopeB)}>
+            switch scope
+          </button>
+          <EntityPicker
+            id="scope-switch"
+            kind="requirement"
+            multiple
+            scope={scope}
+            value={values}
+            onChange={() => {}}
+            resolve={(id, input) => {
+              if ((input.scope?.workspaceId ?? "") === pickerScope.workspaceId) {
+                const pending = deferred<unknown>();
+                oldCalls.push({ id, signal: input.signal, deferred: pending });
+                return pending.promise as Promise<never>;
+              }
+              newCalls.push({ id, signal: input.signal });
+              return Promise.resolve({
+                kind: "requirement" as const,
+                id,
+                label: `New ${id}`,
+              });
+            }}
+          />
+        </div>
+      );
+    }
+    renderWithQuery(<Harness />);
+    await waitFor(() => expect(oldCalls.length).toBe(4));
+    await user.click(screen.getByRole("button", { name: "switch scope" }));
+    await waitFor(() =>
+      expect(oldCalls.every((call) => call.signal?.aborted === true)).toBe(true),
+    );
+    for (const call of oldCalls) {
+      call.deferred.resolve({ kind: "requirement", id: call.id, label: `Old ${call.id}` });
+    }
+    await waitFor(() => expect(newCalls.length).toBe(10));
+    expect(oldCalls.length).toBe(4);
+    expect(new Set(newCalls.map((call) => call.id)).size).toBe(10);
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveTextContent("New req-9"));
+    expect(screen.queryByText(/Old req-/)).toBeNull();
+    expect(newCalls.every((call) => call.signal?.aborted === false)).toBe(true);
+  });
+
+  it("invalidates local candidates and resolved names when the source fingerprint changes", async () => {
+    const user = userEvent.setup();
+    const oldPending = deferred<unknown>();
+    let oldSignal: AbortSignal | undefined;
+    let oldResolved = false;
+    function Harness() {
+      const [directory, setDirectory] = React.useState<"A" | "B">("A");
+      const [value, setValue] = React.useState<EntityPickerValue | null>({
+        kind: "baseline",
+        id: "base-a1",
+      });
+      const options =
+        directory === "A"
+          ? [{ kind: "baseline", id: "base-a1", label: "Baseline A1" }]
+          : [{ kind: "baseline", id: "base-b1", label: "Baseline B1" }];
+      return (
+        <div>
+          <button type="button" onClick={() => setDirectory("B")}>
+            change directory
+          </button>
+          <EntityPicker
+            id="baseline-source"
+            kind="baseline"
+            scope={pickerScope}
+            value={value}
+            onChange={(next) =>
+              setValue(Array.isArray(next) ? next[0] ?? null : next)
+            }
+            cacheKey={pickerSourceFingerprint("baselines", options)}
+            load={async (input) => {
+              const q = (input.q ?? "").trim().toLowerCase();
+              return {
+                items: options.filter(
+                  (item) =>
+                    !q ||
+                    item.label.toLowerCase().includes(q) ||
+                    item.id.toLowerCase().includes(q),
+                ),
+                nextCursor: null,
+              };
+            }}
+            resolve={(id, input) => {
+              if (directory === "A" && id === "base-a1") {
+                oldResolved = true;
+                oldSignal = input.signal;
+                return oldPending.promise as Promise<never>;
+              }
+              return Promise.resolve(options.find((item) => item.id === id) ?? null);
+            }}
+          />
+        </div>
+      );
+    }
+    renderWithQuery(<Harness />);
+    await waitFor(() => expect(oldResolved).toBe(true));
+    await user.click(screen.getByRole("combobox"));
+    expect(await screen.findByRole("option", { name: /Baseline A1/ })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "change directory" }));
+    await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+    oldPending.resolve({ kind: "baseline", id: "base-a1", label: "Stale baseline" });
+    await waitFor(() =>
+      expect(screen.getByRole("combobox")).toHaveTextContent("Unavailable"),
+    );
+    expect(screen.queryByText(/Stale baseline/)).toBeNull();
+    if (!screen.queryByRole("listbox")) {
+      await user.click(screen.getByRole("combobox"));
+    }
+    const listbox = await screen.findByRole("listbox");
+    expect(
+      await within(listbox).findByRole("option", { name: /Baseline B1/ }),
+    ).toBeVisible();
+    expect(within(listbox).queryByRole("option", { name: /Baseline A1/ })).toBeNull();
+    await user.click(within(listbox).getByRole("option", { name: /Baseline B1/ }));
+    expect(screen.getByRole("combobox")).toHaveTextContent("Baseline B1");
+  });
+});
+
 describe("OpenCombobox", () => {
   it("accepts a free custom value and marks it as custom", async () => {
     const user = userEvent.setup();
@@ -395,6 +633,54 @@ describe("OpenCombobox", () => {
     await user.keyboard("{Backspace}");
     expect(screen.queryByRole("button", { name: "Remove custom-role" })).toBeNull();
     expect(screen.getByRole("button", { name: "Remove pm" })).toBeVisible();
+  });
+});
+
+describe("OpenCombobox fixed single-value mode", () => {
+  it("rejects arbitrary input and commits only a listed option", async () => {
+    const user = userEvent.setup();
+    const changes: string[] = [];
+    function Harness() {
+      const [value, setValue] = React.useState("");
+      return (
+        <OpenCombobox
+          id="stage"
+          value={value}
+          allowCustom={false}
+          options={["arch_review", "design_review"]}
+          onChange={(next) => {
+            const text = String(next);
+            changes.push(text);
+            setValue(text);
+          }}
+        />
+      );
+    }
+    renderWithQuery(<Harness />);
+    const input = screen.getByRole("combobox") as HTMLInputElement;
+    await user.click(input);
+    await user.type(input, "bogus_stage");
+    expect(input).toHaveValue("bogus_stage");
+    expect(changes).toEqual([]);
+    await user.keyboard("{Enter}");
+    expect(changes).toEqual([]);
+    await user.click(input);
+    await user.clear(input);
+    await user.type(input, "des");
+    expect(await screen.findByRole("option", { name: "design_review" })).toBeVisible();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(changes).toEqual(["design_review"]);
+    expect(input).toHaveValue("design_review");
+
+    // Editing a committed value revokes it until a listed option is chosen again.
+    await user.click(input);
+    await user.clear(input);
+    await user.type(input, "arch");
+    expect(changes[changes.length - 1]).toBe("");
+    expect(input).toHaveValue("arch");
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(changes).toEqual(["design_review", "", "arch_review"]);
+    expect(input).toHaveValue("arch_review");
   });
 });
 
@@ -500,8 +786,10 @@ describe("ScopePicker", () => {
         onChange={() => {}}
       />,
     );
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Tenant" })).toBeNull(),
+    );
     expect(await screen.findByText("Acme")).toBeVisible();
-    expect(screen.queryByRole("combobox", { name: "Tenant" })).toBeNull();
   });
 });
 

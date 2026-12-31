@@ -98,6 +98,7 @@ import {
   pickerScopeFromIds,
   singleValue,
 } from "./pickers";
+import { pickerSourceFingerprint } from "./pickers/fingerprint";
 import type { PickerLoadInput, PickerOption, PickerPage } from "@multica/core/collab/pickers";
 
 export interface CollabTemplatesPageProps {
@@ -761,7 +762,7 @@ export function CollabTemplatesPage({
                 }
                 load={loadProjects}
                 resolve={resolveProject}
-                cacheKey={`projects:${projectOptions?.length ?? 0}:${projectListLoading ? "loading" : "ready"}`}
+                cacheKey={pickerSourceFingerprint(`projects:${projectListLoading ? "loading" : "ready"}`, projectPickerOptions)}
                 placeholder={t(($) => $.projectContextWorkspaceOnly)}
                 aria-label={t(($) => $.projectContext)}
                 disabled={projectListLoading}

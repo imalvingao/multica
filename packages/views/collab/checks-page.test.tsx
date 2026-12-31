@@ -24,6 +24,7 @@ import type { Workspace } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
 import { NavigationProvider, type NavigationAdapter } from "../navigation";
 import { ReviewsPage } from "./t03";
+import { installCollabServer, makeRequirement } from "../test/collab-harness";
 
 const QA_USER_ID = "00000000-0000-4000-8000-000000000001";
 const OTHER_USER_ID = "00000000-0000-4000-8000-000000000002";
@@ -40,6 +41,12 @@ const pickerFixtures = vi.hoisted(() => ({
       kind: "requirement",
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       label: "Architecture requirement",
+      hint: "feature · draft",
+    },
+    {
+      kind: "requirement",
+      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      label: "Backend requirement",
       hint: "feature · draft",
     },
     { kind: "user", id: "00000000-0000-4000-8000-000000000001", label: "QA User" },
@@ -150,6 +157,42 @@ function vote(overrides: Partial<GateVote> = {}): GateVote {
   };
 }
 
+function installGateBindingServer(options: {
+  requirements: Record<string, Record<string, unknown>>;
+  templates: Record<string, Record<string, unknown>>;
+}) {
+  return installCollabServer((request) => {
+    if (request.method !== "GET") return undefined;
+    const requirement = request.url.pathname.match(
+      /^\/api\/collab\/v1\/requirements\/([^/]+)$/,
+    );
+    if (requirement) {
+      const id = decodeURIComponent(requirement[1]!);
+      const data = options.requirements[id];
+      return data
+        ? { body: { data, allowed_actions: [], trace_id: "t-req" } }
+        : {
+            status: 404,
+            body: { code: "NOT_FOUND", message: "missing", trace_id: "t" },
+          };
+    }
+    const template = request.url.pathname.match(
+      /^\/api\/collab\/v1\/templates\/([^/]+)$/,
+    );
+    if (template) {
+      const id = decodeURIComponent(template[1]!);
+      const data = options.templates[id];
+      return data
+        ? { body: { data, allowed_actions: [], trace_id: "t-tpl" } }
+        : {
+            status: 404,
+            body: { code: "NOT_FOUND", message: "missing", trace_id: "t" },
+          };
+    }
+    return undefined;
+  });
+}
+
 function makeMock(options?: Parameters<typeof createMockCollabGateApi>[0]) {
   const actor: GateActor = { kind: "user", id: QA_USER_ID, name: "QA User" };
   mockHolder.current = createMockCollabGateApi({ actor, ...options });
@@ -188,6 +231,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   mockHolder.current = null;
+  vi.unstubAllGlobals();
 });
 
 describe("CollabChecksPage pending workbench and list views", () => {
@@ -715,6 +759,16 @@ describe("CollabChecksPage submit deliverables", () => {
       version: 1,
       rev: 2,
     });
+    installGateBindingServer({
+      requirements: {
+        [reqId]: {
+          ...makeRequirement({ id: reqId, template_id: "tpl-gate" }),
+          template_version: 1,
+          template_rev: 2,
+        },
+      },
+      templates: { "tpl-gate": template },
+    });
     const mock = makeMock({
       actor: { kind: "agent", id: AGENT_ID, name: "Dev Agent" },
       templates: [template],
@@ -732,12 +786,15 @@ describe("CollabChecksPage submit deliverables", () => {
 
     await user.click(within(dialog).getByLabelText("Subject ID"));
     await user.click(await screen.findByRole("option", { name: /Architecture requirement/ }));
+    const stageInput = within(dialog).getByLabelText("Stage");
+    await waitFor(() => expect(stageInput).toBeEnabled());
     await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
     expect(
       await within(dialog).findByText("Enter a stage identifier."),
     ).toBeInTheDocument();
 
-    await user.type(within(dialog).getByLabelText("Stage"), "arch_review");
+    await user.click(stageInput);
+    await user.click(await within(dialog).findByRole("option", { name: "arch_review" }));
 
     await user.type(
       within(dialog).getByLabelText("Evidence reference"),
@@ -769,6 +826,145 @@ describe("CollabChecksPage submit deliverables", () => {
     const detail = await screen.findByRole("dialog");
     expect(within(detail).getByText("Not recorded")).toBeInTheDocument();
     expect(within(detail).queryByRole("button", { name: "Pass" })).toBeNull();
+  });
+
+  it("only offers enabled stages bound to the selected requirement and clears a stale stage on switch", async () => {
+    const user = userEvent.setup();
+    const scope = SCOPE;
+    const reqA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const reqB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const base = emptyTemplateConfig(scope);
+    const templateA = mockTemplateRecord(
+      "tpl-a",
+      {
+        ...base,
+        type: "feature",
+        name: "Template A",
+        gates: [
+          {
+            stage: "arch_review",
+            name: "Architecture review",
+            enabled: true,
+            roles: ["tech_manager"],
+            countersign_mode: "all",
+            evidence_required: false,
+            allow_exempt: false,
+            separation_of_duties: true,
+            handover_required: false,
+            return_to: "current",
+          },
+          {
+            stage: "disabled_stage",
+            name: "Disabled stage",
+            enabled: false,
+            roles: ["tech_manager"],
+            countersign_mode: "all",
+            evidence_required: false,
+            allow_exempt: false,
+            separation_of_duties: true,
+            handover_required: false,
+            return_to: "current",
+          },
+        ],
+      },
+      { state: "active", version: 1, rev: 1 },
+    );
+    const templateB = mockTemplateRecord(
+      "tpl-b",
+      {
+        ...base,
+        type: "feature",
+        name: "Template B",
+        gates: [
+          {
+            stage: "design_review",
+            name: "Design review",
+            enabled: true,
+            roles: ["tech_manager"],
+            countersign_mode: "all",
+            evidence_required: false,
+            allow_exempt: false,
+            separation_of_duties: true,
+            handover_required: false,
+            return_to: "current",
+          },
+          {
+            stage: "arch_review",
+            name: "Architecture review",
+            enabled: false,
+            roles: ["tech_manager"],
+            countersign_mode: "all",
+            evidence_required: false,
+            allow_exempt: false,
+            separation_of_duties: true,
+            handover_required: false,
+            return_to: "current",
+          },
+        ],
+      },
+      { state: "active", version: 1, rev: 1 },
+    );
+    const mock = makeMock({
+      templates: [templateA, templateB],
+      roleUsers: { tech_manager: [QA_USER_ID] },
+    });
+    installGateBindingServer({
+      requirements: {
+        [reqA]: { ...makeRequirement({ id: reqA, template_id: "tpl-a" }), template_version: 1, template_rev: 1 },
+        [reqB]: { ...makeRequirement({ id: reqB, template_id: "tpl-b" }), template_version: 1, template_rev: 1 },
+      },
+      templates: { "tpl-a": templateA, "tpl-b": templateB },
+    });
+    renderPage();
+    expect(await screen.findByText("No stage checks await you")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Submit deliverables" }));
+    const dialog = await screen.findByRole("dialog");
+
+    const chooseSubject = async (name: RegExp) => {
+      await user.click(within(dialog).getByLabelText("Subject ID"));
+      await user.click(await screen.findByRole("option", { name }));
+    };
+    const stageInput = () =>
+      within(dialog).getByRole("combobox", { name: "Stage" }) as HTMLInputElement;
+
+    await chooseSubject(/Architecture requirement/);
+    await waitFor(() => expect(stageInput()).toBeEnabled());
+    await user.click(stageInput());
+    expect(await within(dialog).findByRole("option", { name: "arch_review" })).toBeVisible();
+    expect(within(dialog).queryByRole("option", { name: "disabled_stage" })).toBeNull();
+    await user.click(await within(dialog).findByRole("option", { name: "arch_review" }));
+    expect(stageInput()).toHaveValue("arch_review");
+
+    // Switching requirements clears the previous stage and loads the new binding.
+    await chooseSubject(/Backend requirement/);
+    await waitFor(() => expect(stageInput()).toHaveValue(""));
+    await waitFor(() => expect(stageInput()).toBeEnabled());
+    await user.click(stageInput());
+    expect(await within(dialog).findByRole("option", { name: "design_review" })).toBeVisible();
+    expect(within(dialog).queryByRole("option", { name: "arch_review" })).toBeNull();
+    expect(within(dialog).queryByRole("option", { name: "disabled_stage" })).toBeNull();
+
+    // Arbitrary input never becomes a committed stage and cannot submit.
+    await user.type(stageInput(), "bogus_stage");
+    expect(stageInput()).toHaveValue("bogus_stage");
+    await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
+    expect(
+      await within(dialog).findByText("Enter a stage identifier."),
+    ).toBeInTheDocument();
+    expect(mock.calls.some((call) => call.method === "submitGate")).toBe(false);
+
+    // Only a valid stage bound to requirement B can be submitted.
+    await user.click(stageInput());
+    await user.click(await within(dialog).findByRole("option", { name: "design_review" }));
+    await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
+    await waitFor(() =>
+      expect(mock.calls.some((call) => call.method === "submitGate")).toBe(true),
+    );
+    const call = mock.calls.find((entry) => entry.method === "submitGate")!;
+    expect(call.input).toMatchObject({
+      subject: { kind: "requirement", id: reqB },
+      stage: "design_review",
+    });
   });
 });
 

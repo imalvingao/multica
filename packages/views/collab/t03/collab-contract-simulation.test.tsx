@@ -749,6 +749,119 @@ describe("collab contract simulation through the UI", () => {
     expect(screen.queryByRole("heading", { name: "Baseline v0" })).toBeNull();
   });
 
+  it("resolves requirement names on baseline and change read-only links from the visible requirement", async () => {
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Readable demand" });
+    const baseline = simulator.seedBaseline({
+      requirementId: requirement.id,
+      state: "confirmed",
+      no: 1,
+    });
+    const change = simulator.seedChange({ fromBaselineId: baseline.id });
+    const baselineView = renderUi(<BaselineDetailPage baselineId={baseline.id} />);
+    const baselineLink = await screen.findByRole("link", { name: "Readable demand" });
+    expect(baselineLink).toHaveAttribute(
+      "href",
+      `/acme/collab/requirements/${requirement.id}`,
+    );
+    expect(screen.queryByRole("link", { name: requirement.id })).toBeNull();
+    baselineView.unmount();
+
+    renderUi(<ChangeDetailPage changeId={change.id} />);
+    const changeLink = await screen.findByRole("link", { name: "Readable demand" });
+    expect(changeLink).toHaveAttribute(
+      "href",
+      `/acme/collab/requirements/${requirement.id}`,
+    );
+    expect(screen.queryByRole("link", { name: requirement.id })).toBeNull();
+  });
+
+  it("shows unavailable association labels without leaking hidden requirement titles or raw ids", async () => {
+    const { simulator, renderUi } = createHarness(
+      {
+        actor: {
+          type: "user",
+          id: "scoped-reader",
+          name: "Scoped Reader",
+          permissions: ["baseline.read", "change.read"],
+        },
+      },
+      (base) => async (request) => {
+        const response = await base(request);
+        if (request.method === "GET" && request.path.startsWith("/baselines/")) {
+          const body = response.body as { data?: Record<string, unknown> };
+          if (body.data) {
+            const rest = { ...body.data };
+            delete rest.requirement_title;
+            return { ...response, body: { ...body, data: rest } };
+          }
+        }
+        return response;
+      },
+    );
+    const requirement = simulator.seedRequirement({ title: "Hidden demand" });
+    const baseline = simulator.seedBaseline({
+      requirementId: requirement.id,
+      state: "confirmed",
+      no: 1,
+    });
+    const change = simulator.seedChange({ fromBaselineId: baseline.id });
+
+    const baselineView = renderUi(<BaselineDetailPage baselineId={baseline.id} />);
+    const baselineLink = await screen.findByRole("link", { name: "Unavailable" });
+    expect(baselineLink).toHaveAttribute(
+      "href",
+      `/acme/collab/requirements/${requirement.id}`,
+    );
+    expect(baselineLink).toHaveAttribute("title", requirement.id);
+    expect(screen.queryByText("Hidden demand")).toBeNull();
+    expect(screen.queryByText(requirement.id)).toBeNull();
+    baselineView.unmount();
+
+    renderUi(<ChangeDetailPage changeId={change.id} />);
+    expect(await screen.findByText("Unavailable")).toBeVisible();
+    const changeLink = screen
+      .getAllByRole("link", { name: "Unavailable" })
+      .find((link) => link.getAttribute("href")?.includes(requirement.id));
+    expect(changeLink).toBeTruthy();
+    expect(screen.queryByText("Hidden demand")).toBeNull();
+    expect(screen.queryByText(requirement.id)).toBeNull();
+  });
+
+  it("shows unavailable when the visible requirement has no title", async () => {
+    const { simulator, renderUi } = createHarness({}, (base) => async (request) => {
+      const response = await base(request);
+      if (request.method === "GET" && request.path.startsWith("/baselines/")) {
+        const body = response.body as { data?: Record<string, unknown> };
+        if (body.data) {
+          const rest = { ...body.data };
+          delete rest.requirement_title;
+          return { ...response, body: { ...body, data: rest } };
+        }
+      }
+      if (request.method === "GET" && request.path.startsWith("/requirements/")) {
+        const body = response.body as { data?: Record<string, unknown> };
+        if (body.data) {
+          return { ...response, body: { ...body, data: { ...body.data, title: "" } } };
+        }
+      }
+      return response;
+    });
+    const requirement = simulator.seedRequirement({ title: "Visible demand" });
+    const baseline = simulator.seedBaseline({
+      requirementId: requirement.id,
+      state: "confirmed",
+      no: 1,
+    });
+    renderUi(<BaselineDetailPage baselineId={baseline.id} />);
+    const link = await screen.findByRole("link", { name: "Unavailable" });
+    expect(link).toHaveAttribute(
+      "href",
+      `/acme/collab/requirements/${requirement.id}`,
+    );
+    expect(screen.queryByText(requirement.id)).toBeNull();
+  });
+
   it("requires a comment when the pinned template edge marks comment_required", async () => {
     const user = userEvent.setup();
     const { simulator, renderUi } = createHarness({}, (base) => async (request) => {

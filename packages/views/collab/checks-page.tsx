@@ -48,7 +48,7 @@ import {
   collabGateListOptions,
   collabGateOptions,
   collabKeys,
-  collabTemplateListOptions,
+  CollabTemplateRecordSchema,
   createIdempotencyKey,
   COLLAB_UUID_PATTERN,
   gateActualExecutor,
@@ -91,6 +91,11 @@ import { useCurrentMember } from "@multica/core/permissions";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { tenantQueryKey, useCurrentTenantId } from "@multica/core/tenant/store";
+import {
+  collabRequirementDetailOptions,
+  collabTemplateOptions,
+  type CollabCacheContext,
+} from "@multica/core/collab/t10/queries";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import { useT } from "../i18n";
 import { TenantConsoleShell } from "../tenant/shell";
@@ -107,6 +112,7 @@ import {
   pickerScopeFromIds,
   singleValue,
 } from "./pickers";
+import { pickerSourceFingerprint } from "./pickers/fingerprint";
 import type { PickerLoadInput, PickerOption, PickerPage, PickerScope } from "@multica/core/collab/pickers";
 import {
   gateResultBadgeVariant,
@@ -253,11 +259,6 @@ export function CollabChecksPage({
     [view, statusFilter, permissionBlocked],
   );
   const listQuery = useQuery(collabGateListOptions(identity, scope, listParams));
-  const submitTemplatesQuery = useQuery(
-    collabTemplateListOptions(identity, scope, {
-      enabled: submitOpen && !permissionBlocked,
-    }),
-  );
   const detailQuery = useQuery(
     collabGateOptions(identity, scope, selectedId ?? "", !!selectedId && !permissionBlocked),
   );
@@ -396,15 +397,6 @@ export function CollabChecksPage({
       projectPickerOptions.find((option) => option.id === id) ?? null,
     [projectPickerOptions],
   );
-  const stageSuggestions = React.useMemo(() => {
-    const set = new Set<string>();
-    for (const template of submitTemplatesQuery.data ?? []) {
-      for (const gate of template.gates ?? []) {
-        if (gate.enabled !== false && gate.stage?.trim()) set.add(gate.stage.trim());
-      }
-    }
-    return [...set];
-  }, [submitTemplatesQuery.data]);
   const statusItems = [
     { value: "all", label: t(($) => $.checks.allStatuses) },
     ...RESULT_FILTERS.map((result) => ({
@@ -461,7 +453,7 @@ export function CollabChecksPage({
                 onChange={(next) => onProjectChange(pickedId(next) || null)}
                 load={loadProjects}
                 resolve={resolveProject}
-                cacheKey={`projects:${projectOptions?.length ?? 0}:${projectListLoading ? "loading" : "ready"}`}
+                cacheKey={pickerSourceFingerprint(`projects:${projectListLoading ? "loading" : "ready"}`, projectPickerOptions)}
                 placeholder={t(($) => $.projectContextWorkspaceOnly)}
                 aria-label={t(($) => $.projectContext)}
                 disabled={projectListLoading}
@@ -828,7 +820,7 @@ export function CollabChecksPage({
         actorKind={actorKind}
         scope={pickerScope}
         workspaceId={workspaceId}
-        stageSuggestions={stageSuggestions}
+        cacheContext={identity}
         pending={submitMutation.isPending}
         onClose={() => setSubmitOpen(false)}
         onSubmit={handleSubmit}
@@ -1657,7 +1649,7 @@ function SubmitGateDialog({
   actorKind,
   scope,
   workspaceId,
-  stageSuggestions,
+  cacheContext,
   pending,
   onClose,
   onSubmit,
@@ -1666,7 +1658,7 @@ function SubmitGateDialog({
   actorKind: GateActorKind;
   scope: PickerScope | null;
   workspaceId?: string | null;
-  stageSuggestions: string[];
+  cacheContext: CollabCacheContext;
   pending: boolean;
   onClose: () => void;
   onSubmit: (input: GateSubmitDraft) => Promise<void>;
@@ -1683,6 +1675,54 @@ function SubmitGateDialog({
   const [proofNote, setProofNote] = React.useState("");
   const [validation, setValidation] = React.useState<string | null>(null);
   const [error, setError] = React.useState<unknown>(null);
+
+  const cleanSubjectId = subjectId.trim().toLowerCase();
+  const subjectValid =
+    subjectKind === "requirement" && COLLAB_UUID_PATTERN.test(cleanSubjectId);
+  const requirementQuery = useQuery({
+    ...collabRequirementDetailOptions(cleanSubjectId, cacheContext),
+    enabled: open && subjectValid,
+  });
+  const requirement = requirementQuery.data?.data ?? null;
+  const boundTemplateId = requirement?.template_id?.trim() ?? "";
+  const templateQuery = useQuery({
+    ...collabTemplateOptions(boundTemplateId, cacheContext),
+    enabled: open && subjectValid && !!boundTemplateId,
+  });
+  const activeStages = React.useMemo(() => {
+    const raw = templateQuery.data?.data;
+    if (!raw || !boundTemplateId || raw.id !== boundTemplateId) return [];
+    const parsed = CollabTemplateRecordSchema.safeParse(raw);
+    if (!parsed.success) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const gate of parsed.data.gates) {
+      if (gate.enabled === false) continue;
+      const stage = gate.stage.trim();
+      if (!stage || seen.has(stage)) continue;
+      seen.add(stage);
+      out.push(stage);
+    }
+    return out;
+  }, [templateQuery.data, boundTemplateId]);
+  const stagesLoading =
+    subjectValid &&
+    (requirementQuery.isLoading ||
+      (!!boundTemplateId && templateQuery.isLoading));
+  const stagesUnavailable =
+    subjectValid &&
+    !stagesLoading &&
+    (requirementQuery.isError ||
+      templateQuery.isError ||
+      !requirement ||
+      !boundTemplateId ||
+      activeStages.length === 0);
+
+  React.useEffect(() => {
+    if (!stage) return;
+    if (stagesLoading) return;
+    if (!activeStages.includes(stage.trim())) setStage("");
+  }, [stage, activeStages, stagesLoading]);
 
   const kindItems = GATE_SUBJECT_KINDS.map((kind) => ({
     value: kind,
@@ -1704,8 +1744,20 @@ function SubmitGateDialog({
       setValidation(t(($) => $.checks.actions.subjectIdInvalid));
       return;
     }
+    if (stagesLoading) {
+      setValidation(t(($) => $.checks.actions.stageLoading));
+      return;
+    }
+    if (stagesUnavailable) {
+      setValidation(t(($) => $.checks.actions.stageUnavailable));
+      return;
+    }
     if (!stage.trim()) {
       setValidation(t(($) => $.checks.actions.stageRequired));
+      return;
+    }
+    if (!activeStages.includes(stage.trim())) {
+      setValidation(t(($) => $.checks.actions.stageInvalid));
       return;
     }
     if (
@@ -1786,7 +1838,11 @@ function SubmitGateDialog({
                 scope={scope}
                 workspaceId={workspaceId}
                 value={singleValue("requirement", subjectId)}
-                onChange={(next) => setSubjectId(pickedId(next))}
+                onChange={(next) => {
+                  setSubjectId(pickedId(next));
+                  setStage("");
+                  setValidation(null);
+                }}
                 aria-label={t(($) => $.checks.actions.subjectId)}
               />
             </div>
@@ -1796,15 +1852,38 @@ function SubmitGateDialog({
               {t(($) => $.checks.actions.stage)}
             </Label>
             <OpenCombobox
+              key={`gate-submit-stage-${subjectId}`}
               id="gate-submit-stage"
               value={stage}
-              onChange={(next) =>
-                setStage(Array.isArray(next) ? next[0] ?? "" : next)
+              onChange={(next) => {
+                setStage(Array.isArray(next) ? next[0] ?? "" : next);
+                setValidation(null);
+              }}
+              options={activeStages}
+              allowCustom={false}
+              disabled={
+                pending ||
+                !subjectValid ||
+                stagesLoading ||
+                stagesUnavailable ||
+                activeStages.length === 0
               }
-              options={[...new Set([...stageSuggestions, ...(stage.trim() ? [stage.trim()] : [])])]}
-              placeholder={t(($) => $.checks.actions.stagePlaceholder)}
+              placeholder={
+                !subjectValid
+                  ? t(($) => $.checks.actions.stageSelectRequirement)
+                  : stagesLoading
+                    ? t(($) => $.checks.actions.stageLoading)
+                    : stagesUnavailable
+                      ? t(($) => $.checks.actions.stageUnavailable)
+                      : t(($) => $.checks.actions.stageSelectPlaceholder)
+              }
               aria-label={t(($) => $.checks.actions.stage)}
             />
+            {stagesUnavailable ? (
+              <p className="text-caption text-muted-foreground">
+                {t(($) => $.checks.actions.stageUnavailable)}
+              </p>
+            ) : null}
           </div>
           {actorKind === "agent" ? (
             <div className="flex flex-col gap-1">

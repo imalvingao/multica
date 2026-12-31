@@ -86,6 +86,7 @@ function renderDetail(
   };
 }
 
+const PROJECT_ID = "66666666-6666-4666-8666-666666666666";
 const DETAIL_PATH = `/api/collab/v1/requirements/${TEST_IDS.requirement}`;
 const TEMPLATE_PATH = `/api/collab/v1/templates/${TEST_IDS.template}`;
 const NOTES_PATH = `${DETAIL_PATH}/notes`;
@@ -147,6 +148,44 @@ function installDetailServer(state: DetailServerState = {}) {
     const override = state.onRequest?.(request);
     if (override) return override;
     const { pathname } = request.url;
+    if (request.method === "GET" && pathname === "/api/tenants") {
+      return {
+        body: {
+          items: [
+            {
+              id: TEST_IDS.tenant,
+              name: "Acme Tenant",
+              status: "active",
+              role: "admin",
+              workspace_ids: [TEST_IDS.workspace],
+              pending: false,
+            },
+          ],
+        },
+      };
+    }
+    if (request.method === "GET" && pathname === "/api/projects") {
+      return {
+        body: {
+          projects: [
+            {
+              id: PROJECT_ID,
+              workspace_id: TEST_IDS.workspace,
+              title: "Acme Project",
+              status: "active",
+              priority: "none",
+              description: null,
+              icon: null,
+              lead_type: null,
+              lead_id: null,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+          total: 1,
+        },
+      };
+    }
     if (request.method === "GET" && pathname === "/api/workspaces") {
       return {
         body: [
@@ -1674,5 +1713,103 @@ describe("CollabTransitionDialog", () => {
     fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
     expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
     expect(screen.getByRole("dialog")).toBeVisible();
+  });
+});
+
+
+describe("CollabRequirementDetailPage scope names", () => {
+  it("shows names resolved from the visible directory instead of raw scope ids", async () => {
+    server = installDetailServer({
+      requirement: {
+        scope: {
+          kind: "project",
+          tenant_id: TEST_IDS.tenant,
+          workspace_id: TEST_IDS.workspace,
+          project_id: PROJECT_ID,
+        },
+      },
+    });
+    renderDetail();
+    await screen.findByText("Collaboration workbench");
+    const tenantName = await screen.findByText("Acme Tenant");
+    const scopeValue = tenantName.closest("dd")!;
+    await waitFor(() =>
+      expect(scopeValue).toHaveTextContent("Acme Tenant / Acme / Acme Project"),
+    );
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.tenant);
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.workspace);
+    expect(scopeValue).not.toHaveTextContent(PROJECT_ID);
+  });
+
+  it("shows unavailable for scope levels missing from the visible directory while keeping original ids", async () => {
+    server = installDetailServer({
+      requirement: {
+        scope: {
+          kind: "project",
+          tenant_id: TEST_IDS.tenant,
+          workspace_id: TEST_IDS.workspace,
+          project_id: PROJECT_ID,
+        },
+      },
+      onRequest: (request) => {
+        if (request.method === "GET" && request.url.pathname === "/api/projects") {
+          return { body: { projects: [], total: 0 } };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+    await screen.findByText("Collaboration workbench");
+    const tenantName = await screen.findByText("Acme Tenant");
+    const scopeValue = tenantName.closest("dd")!;
+    await waitFor(() =>
+      expect(scopeValue).toHaveTextContent("Acme Tenant / Acme / Unavailable"),
+    );
+    const missing = within(scopeValue).getByText("Unavailable");
+    expect(missing).toHaveAttribute("title", PROJECT_ID);
+    expect(scopeValue).not.toHaveTextContent(PROJECT_ID);
+  });
+
+  it("shows unavailable for every scope level when the directory is not readable", async () => {
+    server = installDetailServer({
+      requirement: {
+        scope: {
+          kind: "project",
+          tenant_id: TEST_IDS.tenant,
+          workspace_id: TEST_IDS.workspace,
+          project_id: PROJECT_ID,
+        },
+      },
+      onRequest: (request) => {
+        if (
+          request.method === "GET" &&
+          (request.url.pathname === "/api/tenants" ||
+            request.url.pathname === "/api/workspaces" ||
+            request.url.pathname === "/api/projects")
+        ) {
+          return {
+            status: 403,
+            body: { code: "DENIED", message: "hidden" },
+          };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+    await screen.findByText("Collaboration workbench");
+    await waitFor(() => {
+      const labels = screen.getAllByText("Unavailable");
+      expect(labels).toHaveLength(3);
+    });
+    const labels = screen.getAllByText("Unavailable");
+    expect(labels.map((item) => item.getAttribute("title"))).toEqual([
+      TEST_IDS.tenant,
+      TEST_IDS.workspace,
+      PROJECT_ID,
+    ]);
+    const scopeValue = labels[0]!.closest("dd")!;
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.tenant);
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.workspace);
+    expect(scopeValue).not.toHaveTextContent(PROJECT_ID);
   });
 });

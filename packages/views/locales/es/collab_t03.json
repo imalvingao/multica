@@ -10,6 +10,7 @@
   },
   "common": {
     "loading": "Loading",
+    "unavailable": "No disponible",
     "error_title": "Could not load data",
     "retry": "Retry",
     "reload": "Reload",

@@ -391,6 +391,13 @@ describe("pickerQueryKey", () => {
     expect(pickerQueryKey({ ...base, kind: "epic" })).not.toEqual(baseKey);
     expect(pickerQueryKey({ ...base, filters: { ...base.filters, type: "bug" } })).not.toEqual(baseKey);
     expect(pickerQueryKey({ ...base, q: "other" })).not.toEqual(baseKey);
+    expect(pickerQueryKey({ ...base, cacheKey: "members:a" })).not.toEqual(baseKey);
+    expect(pickerQueryKey({ ...base, cacheKey: "members:a" })).toEqual(
+      pickerQueryKey({ ...base, cacheKey: "members:a" }),
+    );
+    expect(pickerQueryKey({ ...base, cacheKey: "members:a" })).not.toEqual(
+      pickerQueryKey({ ...base, cacheKey: "members:b" }),
+    );
   });
 });
 

@@ -61,6 +61,7 @@ import {
 } from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
 import { EntityPicker, EntityRefLabel, pickedId, pickerScopeFromCollab, singleValue } from "../pickers";
+import { pickerSourceFingerprint } from "../pickers/fingerprint";
 import { TransitionPanel } from "./components/transition-panel";
 
 function releaseTargetLabel(t: ReturnType<typeof useT<"collab_t07">>["t"], to: ReleaseStatus): string {
@@ -511,7 +512,7 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
                 : loadReleaseParentPage(parentOptions, input)
             }
             resolve={(id) => resolveReleaseParentOption(parentOptions, pickerScope, id)}
-            cacheKey={`parents:${parentsLoading ? "loading" : "ready"}:${parentOptions.map((item) => item.id).join(",")}`}
+            cacheKey={pickerSourceFingerprint(`parents:${parentsLoading ? "loading" : "ready"}`, parentOptions)}
             clearable={!release.parent}
             placeholder={
               release.kind === "major"

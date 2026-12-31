@@ -18,6 +18,7 @@ import {
   type PickerPage,
 } from "@multica/core/collab/pickers";
 import { EntityPicker } from "../pickers";
+import { pickerSourceFingerprint } from "../pickers/fingerprint";
 import { useT } from "../../i18n";
 
 const EMPTY_MEMBERS: MemberWithUser[] = [];
@@ -214,6 +215,7 @@ export function ActorPicker({
             workspaceId: wsId,
             q: selectedId,
             limit: 50,
+            signal: _input.signal,
           });
           const found = page.items.find((item) => item.id.toLowerCase() === lower);
           if (found) return found;
@@ -256,7 +258,7 @@ export function ActorPicker({
         }}
         load={load}
         resolve={resolve}
-        cacheKey={`actors:${isLoading ? "loading" : "ready"}:${people.length}:${agents.length}`}
+        cacheKey={pickerSourceFingerprint(`actors:${isLoading ? "loading" : "ready"}`, directory)}
         disabled={disabled}
         clearable={allowClear}
         placeholder={placeholder ?? t(($) => $.actorPicker.placeholder)}

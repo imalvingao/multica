@@ -234,6 +234,38 @@ describe("EpicsPage", () => {
     expect(write?.headers["idempotency-key"]).toBeTruthy();
   });
 
+  it("refreshes owner candidates when the visible member directory swaps entries without changing its size", async () => {
+    const user = userEvent.setup();
+    setRole("member");
+    const { client } = setupSim();
+    const view = renderPage(<EpicsPage />, client);
+    expect(await screen.findByText("No epics yet")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByLabelText("Owner"));
+    expect(await screen.findByRole("option", { name: /Ada Lovelace/ })).toBeVisible();
+
+    mocks.members = [
+      {
+        id: "m-2",
+        workspace_id: WS,
+        user_id: "user-2",
+        role: "member",
+        created_at: "2026-01-01T00:00:00Z",
+        name: "Grace Hopper",
+        email: "grace@example.com",
+        avatar_url: null,
+      },
+    ];
+    await act(async () => {
+      await view.qc.invalidateQueries({ queryKey: ["members", WS] });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Grace Hopper/ })).toBeVisible(),
+    );
+    expect(screen.queryByRole("option", { name: /Ada Lovelace/ })).toBeNull();
+  });
+
   it("filters epics by code, title or requirement and shows the no-match state", async () => {
     const user = userEvent.setup();
     const { client } = setupSim();
