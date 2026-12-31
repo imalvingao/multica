@@ -1,0 +1,1078 @@
+package collabv1
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// SplitScheduler ports and defaults. The scheduler drives layered candidate
+// generation: each layer job is enqueued through the batch transaction into
+// the durable outbox, dispatched to a restricted split_candidate task by the
+// outbox consumer, and its validated result atomically saved before the next
+// layer is triggered.
+type SplitSchedulerDeps struct {
+	Batches SplitBatchStore
+	Queue   SplitLayerQueue
+	Tasks   SplitCandidateTaskDispatcher
+	Audit   AuditSink
+	Now     func() time.Time
+	Lease   time.Duration
+	// AuthorizeDispatch optionally revalidates eligibility and permissions
+	// before a layer job is handed to the task service.
+	AuthorizeDispatch func(ctx context.Context, job SplitLayerJob) *Error
+}
+
+// SplitScheduler is the layered split.v1 candidate generation scheduler and
+// outbox consumer. It implements SplitGenerationPort for the batch service.
+type SplitScheduler struct {
+	Batches           SplitBatchStore
+	Queue             SplitLayerQueue
+	Tasks             SplitCandidateTaskDispatcher
+	Audit             AuditSink
+	Now               func() time.Time
+	Lease             time.Duration
+	Interval          time.Duration
+	AuthorizeDispatch func(ctx context.Context, job SplitLayerJob) *Error
+}
+
+// NewSplitScheduler builds a scheduler with defensive defaults.
+func NewSplitScheduler(deps SplitSchedulerDeps) *SplitScheduler {
+	s := &SplitScheduler{
+		Batches:           deps.Batches,
+		Queue:             deps.Queue,
+		Tasks:             deps.Tasks,
+		Audit:             deps.Audit,
+		Now:               deps.Now,
+		Lease:             deps.Lease,
+		AuthorizeDispatch: deps.AuthorizeDispatch,
+	}
+	if s.Audit == nil {
+		s.Audit = NopAuditSink{}
+	}
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	if s.Lease <= 0 {
+		s.Lease = time.Minute
+	}
+	if s.Interval <= 0 {
+		s.Interval = 2 * time.Second
+	}
+	return s
+}
+
+func (s *SplitScheduler) nowTime() time.Time { return splitNow(s.Now).UTC() }
+
+// SplitFailureIsTransient reports whether a daemon task failure reason is
+// eligible for the single automatic layer retry.
+func SplitFailureIsTransient(reason string) bool {
+	switch reason {
+	case "agent_error.provider_network",
+		"agent_error.provider_server_error",
+		"agent_error.provider_capacity_or_rate_limit",
+		"agent_error.provider_quota_limit",
+		"agent_error.process_failure":
+		return true
+	default:
+		return false
+	}
+}
+
+// StartSplitGeneration implements SplitGenerationPort. It derives the
+// restricted layer input, enqueues a durable outbox job inside the batch
+// transaction and returns no task ids yet: the outbox consumer dispatches the
+// restricted task after the batch commit.
+func (s *SplitScheduler) StartSplitGeneration(ctx context.Context, req SplitGenerationRequest) (SplitGenerationStart, *Error) {
+	if s == nil || s.Batches == nil {
+		return SplitGenerationStart{}, ErrInternal()
+	}
+	if req.Tx == nil || !ValidUUID(req.BatchID) || !validSplitKind(req.Step) || req.Attempt < 1 ||
+		!ValidUUID(req.AttemptID) || !ValidUUID(req.AgentID) || !ValidUUID(req.Identity.UserID) {
+		return SplitGenerationStart{}, ErrInternal()
+	}
+	input, _, err := BuildSplitLayerInput(req.Batch, req.Step, req.Source)
+	if err != nil {
+		return SplitGenerationStart{}, err
+	}
+	now := s.nowTime()
+	scope := req.Scope
+	if scope.TenantID == "" {
+		scope = req.Batch.Scope
+	}
+	job := SplitLayerJob{
+		ID:          uuid.NewString(),
+		TenantID:    scope.TenantID,
+		WorkspaceID: scope.WorkspaceID,
+		ProjectID:   scope.ProjectID,
+		ScopeKind:   string(scope.Kind),
+		ScopeKey:    scope.ScopeKey(),
+		BatchID:     req.BatchID,
+		Step:        req.Step,
+		Attempt:     req.Attempt,
+		AttemptID:   req.AttemptID,
+		AgentID:     req.AgentID,
+		Actor:       req.Identity.UserID,
+		InputHash:   SplitLayerInputHash(input),
+		Input:       input,
+		Trusted:     cloneSplitFields(req.Trusted),
+		CreatedAt:   now,
+	}
+	if err := req.Tx.EnqueueSplitLayer(ctx, job); err != nil {
+		return SplitGenerationStart{}, err
+	}
+	return SplitGenerationStart{}, nil
+}
+
+// DispatchPending claims due layer outbox jobs and dispatches each as a
+// restricted split_candidate task after verifying batch, scope, attempt, rev
+// and input identity. The returned count is the number of newly dispatched
+// tasks; claimed jobs that are dropped, expired or recovered bound work are
+// not counted as dispatches.
+func (s *SplitScheduler) DispatchPending(ctx context.Context, limit int) (int, *Error) {
+	if s == nil || s.Batches == nil || s.Queue == nil || s.Tasks == nil {
+		return 0, ErrInternal()
+	}
+	now := s.nowTime()
+	jobs, err := s.Queue.ClaimSplitLayers(ctx, now, s.Lease, limit)
+	if err != nil {
+		return 0, err
+	}
+	dispatched := 0
+	for _, job := range jobs {
+		if s.dispatchJob(ctx, job) {
+			dispatched++
+		}
+	}
+	return dispatched, nil
+}
+
+func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob) bool {
+	now := s.nowTime()
+	scope := Scope{Kind: ScopeKind(job.ScopeKind), TenantID: job.TenantID, WorkspaceID: job.WorkspaceID, ProjectID: job.ProjectID}
+	audit := SplitLayerAudit{
+		At:        now,
+		Scope:     scope,
+		BatchID:   job.BatchID,
+		Step:      job.Step,
+		Attempt:   job.Attempt,
+		AttemptID: job.AttemptID,
+		AgentID:   job.AgentID,
+		Actor:     job.Actor,
+	}
+	batch, berr := s.Batches.GetBatch(ctx, job.TenantID, job.BatchID)
+	if berr != nil {
+		if berr.Code == CodeNotFound {
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = SplitLayerDispositionDroppedStale
+			audit.Code = "BATCH_MISSING"
+			if s.completeJob(ctx, job) {
+				s.recordAudit(ctx, audit)
+			}
+		}
+		// Store failure: leave the job leased; the lease expiry retries it.
+		return false
+	}
+	audit.Scope = batch.Scope
+	if batch.Scope.TenantID != job.TenantID || string(batch.Scope.Kind) != job.ScopeKind || batch.Scope.ScopeKey() != job.ScopeKey ||
+		batch.Scope.WorkspaceID != job.WorkspaceID || batch.Scope.ProjectID != job.ProjectID {
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedMismatch
+		audit.Code = "SCOPE_MISMATCH"
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	}
+	idx := splitFindAttemptIndex(batch.Attempts, job.Step, job.Attempt)
+	if idx < 0 || batch.Attempts[idx].ID != job.AttemptID || batch.Attempts[idx].AgentID != job.AgentID {
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedMismatch
+		audit.Code = "ATTEMPT_MISMATCH"
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	}
+	attempt := batch.Attempts[idx]
+	if batch.Status != SplitBatchStatusGenerating {
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedStale
+		audit.Code = "BATCH_STATE_" + strings.ToUpper(batch.Status)
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	}
+	switch attempt.Status {
+	case SplitAttemptStatusCancelled:
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedCancelled
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	case SplitAttemptStatusSuperseded:
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedSuperseded
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	case SplitAttemptStatusPending, SplitAttemptStatusRunning:
+	default:
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedStale
+		audit.Code = "ATTEMPT_STATE_" + strings.ToUpper(attempt.Status)
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	}
+	// Check the per-layer deadline with a fresh clock read for this job. After a
+	// long outage an attempt can expire while its outbox job is still pending,
+	// or while earlier jobs in the same claimed batch were being processed; it
+	// must time out instead of entering the task queue.
+	now = s.nowTime()
+	audit.At = now
+	if !attempt.Deadline.IsZero() && !now.Before(attempt.Deadline) {
+		s.expireJobAttempt(ctx, job, now, audit, attempt)
+		_ = s.completeJob(ctx, job)
+		return false
+	}
+	// A lease may be redelivered after the task/run was already committed but
+	// before the outbox row was marked sent. Reuse that bound task instead of
+	// enqueueing a duplicate or treating the link conflict as a batch failure.
+	if attempt.TaskID != "" && attempt.RunID != "" {
+		s.recoverBoundJob(ctx, job, now, audit)
+		return false
+	}
+	if s.AuthorizeDispatch != nil {
+		if aerr := s.AuthorizeDispatch(ctx, job); aerr != nil {
+			now = s.nowTime()
+			audit.At = now
+			s.terminalDispatchFailure(ctx, job, now, audit, aerr.Code)
+			return false
+		}
+	}
+	inputJSON, merr := json.Marshal(job.Input)
+	if merr != nil {
+		_ = s.Queue.FailSplitLayer(ctx, job.ID, "INTERNAL", time.Time{}, job.QueueTries)
+		return false
+	}
+	// Authorization and payload serialization can take time. Read the clock
+	// again right before dispatch; if the deadline has been reached or passed in
+	// the meantime, time the attempt out instead of enqueueing a task for an
+	// already expired layer.
+	now = s.nowTime()
+	audit.At = now
+	if !attempt.Deadline.IsZero() && !now.Before(attempt.Deadline) {
+		s.expireJobAttempt(ctx, job, now, audit, attempt)
+		_ = s.completeJob(ctx, job)
+		return false
+	}
+	start, derr := s.Tasks.DispatchSplitCandidateTask(ctx, SplitCandidateTaskRequest{
+		TenantID:        job.TenantID,
+		WorkspaceID:     job.WorkspaceID,
+		ProjectID:       job.ProjectID,
+		ScopeKind:       job.ScopeKind,
+		ScopeKey:        job.ScopeKey,
+		BatchID:         job.BatchID,
+		Step:            job.Step,
+		Attempt:         job.Attempt,
+		AttemptID:       job.AttemptID,
+		AgentID:         job.AgentID,
+		InitiatorUserID: job.Actor,
+		Input:           inputJSON,
+	})
+	if derr != nil {
+		if (derr.Code == CodeInternal || derr.Status >= 500) && job.QueueTries < SplitLayerMaxDispatchAttempts {
+			if ferr := s.Queue.FailSplitLayer(ctx, job.ID, derr.Code, now.Add(5*time.Second), job.QueueTries); ferr == nil {
+				audit.Event = SplitAuditLayerRetried
+				audit.Disposition = SplitLayerDispositionRetried
+				audit.Code = derr.Code
+				s.recordAudit(ctx, audit)
+			}
+			return false
+		}
+		s.terminalDispatchFailure(ctx, job, now, audit, derr.Code)
+		return false
+	}
+	// Link the dispatched task/run onto the attempt and mark it running. The
+	// batch lock re-checks that the attempt is still current.
+	txErr := s.Batches.RunSplitTx(ctx, batch.Scope, []string{splitBatchLockKey(job.TenantID, job.BatchID)}, func(txCtx context.Context, tx SplitTx) *Error {
+		locked, err := tx.LockBatch(txCtx, job.TenantID, job.BatchID)
+		if err != nil {
+			return err
+		}
+		i := splitFindAttemptIndex(locked.Attempts, job.Step, job.Attempt)
+		if i < 0 || locked.Attempts[i].ID != job.AttemptID || locked.Status != SplitBatchStatusGenerating {
+			return nil
+		}
+		if locked.Attempts[i].Status != SplitAttemptStatusPending && locked.Attempts[i].Status != SplitAttemptStatusRunning {
+			return nil
+		}
+		locked.Attempts[i].TaskID = start.TaskID
+		locked.Attempts[i].RunID = start.RunID
+		locked.Attempts[i].InputHash = job.InputHash
+		locked.Attempts[i].Status = SplitAttemptStatusRunning
+		locked.Rev++
+		locked.UpdatedAt = now
+		locked.UpdatedBy = job.Actor
+		return tx.UpdateBatch(txCtx, locked)
+	})
+	if txErr != nil {
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedStale
+		audit.Code = txErr.Code
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	}
+	audit.Event = SplitAuditLayerDispatched
+	audit.Disposition = SplitLayerDispositionSaved
+	audit.TaskID = start.TaskID
+	audit.RunID = start.RunID
+	if s.completeJob(ctx, job) {
+		s.recordAudit(ctx, audit)
+	}
+	return true
+}
+
+func (s *SplitScheduler) completeJob(ctx context.Context, job SplitLayerJob) bool {
+	if s == nil || s.Queue == nil {
+		return false
+	}
+	return s.Queue.CompleteSplitLayer(ctx, job.ID, job.QueueTries) == nil
+}
+
+// recoverBoundJob reconciles a redelivered outbox job whose attempt already
+// owns a task/run. It records the attempt as running and completes the job
+// without enqueueing a second task.
+func (s *SplitScheduler) recoverBoundJob(ctx context.Context, job SplitLayerJob, now time.Time, audit SplitLayerAudit) {
+	if s == nil || s.Batches == nil {
+		return
+	}
+	handled := false
+	bound := false
+	var taskID, runID string
+	txErr := s.Batches.RunSplitTx(ctx, Scope{TenantID: job.TenantID}, []string{splitBatchLockKey(job.TenantID, job.BatchID)}, func(txCtx context.Context, tx SplitTx) *Error {
+		batch, err := tx.LockBatch(txCtx, job.TenantID, job.BatchID)
+		if err != nil {
+			return err
+		}
+		idx := splitFindAttemptIndex(batch.Attempts, job.Step, job.Attempt)
+		if idx < 0 || batch.Attempts[idx].ID != job.AttemptID {
+			handled = true
+			return nil
+		}
+		if batch.Status != SplitBatchStatusGenerating {
+			handled = true
+			return nil
+		}
+		a := batch.Attempts[idx]
+		if a.Status != SplitAttemptStatusPending && a.Status != SplitAttemptStatusRunning {
+			handled = true
+			return nil
+		}
+		if a.TaskID == "" || a.RunID == "" {
+			return nil
+		}
+		if a.Status == SplitAttemptStatusRunning && a.InputHash == job.InputHash {
+			handled = true
+			bound = true
+			taskID, runID = a.TaskID, a.RunID
+			return nil
+		}
+		batch.Attempts[idx].TaskID = a.TaskID
+		batch.Attempts[idx].RunID = a.RunID
+		batch.Attempts[idx].InputHash = job.InputHash
+		batch.Attempts[idx].Status = SplitAttemptStatusRunning
+		batch.Rev++
+		batch.UpdatedAt = now
+		batch.UpdatedBy = job.Actor
+		if uerr := tx.UpdateBatch(txCtx, batch); uerr != nil {
+			return uerr
+		}
+		handled = true
+		bound = true
+		taskID, runID = a.TaskID, a.RunID
+		return nil
+	})
+	if txErr != nil || !handled {
+		return
+	}
+	if !s.completeJob(ctx, job) {
+		return
+	}
+	if bound {
+		audit.Event = SplitAuditLayerDispatched
+		audit.Disposition = SplitLayerDispositionSaved
+		audit.TaskID = taskID
+		audit.RunID = runID
+	} else {
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedStale
+		audit.Code = "ATTEMPT_INACTIVE"
+	}
+	s.recordAudit(ctx, audit)
+}
+
+// expireJobAttempt applies per-layer timeout handling to an expired attempt
+// at dispatch time, rechecking the attempt under the batch lock.
+func (s *SplitScheduler) expireJobAttempt(ctx context.Context, job SplitLayerJob, now time.Time, audit SplitLayerAudit, attempt SplitAttemptRecord) {
+	if s == nil || s.Batches == nil {
+		return
+	}
+	_ = s.Batches.RunSplitTx(ctx, Scope{TenantID: job.TenantID}, []string{splitBatchLockKey(job.TenantID, job.BatchID)}, func(txCtx context.Context, tx SplitTx) *Error {
+		batch, err := tx.LockBatch(txCtx, job.TenantID, job.BatchID)
+		if err != nil {
+			return err
+		}
+		idx := splitFindAttemptIndex(batch.Attempts, job.Step, job.Attempt)
+		if idx < 0 || batch.Attempts[idx].ID != job.AttemptID || batch.Status != SplitBatchStatusGenerating {
+			return nil
+		}
+		a := batch.Attempts[idx]
+		if a.Status != SplitAttemptStatusPending && a.Status != SplitAttemptStatusRunning {
+			return nil
+		}
+		if a.Deadline.IsZero() || now.Before(a.Deadline) {
+			return nil
+		}
+		audit.AttemptID = attempt.ID
+		return s.applyTimeoutTx(txCtx, tx, &batch, idx, now, audit)
+	})
+}
+
+// terminalDispatchFailure fences the outbox row and then reconciles the batch
+// under its lock: a stale lease stops here; an attempt bound by another worker
+// is recovered rather than failed; only an active unbound attempt fails.
+func (s *SplitScheduler) terminalDispatchFailure(ctx context.Context, job SplitLayerJob, now time.Time, audit SplitLayerAudit, code string) {
+	if s == nil || s.Queue == nil || s.Batches == nil {
+		return
+	}
+	if ferr := s.Queue.FailSplitLayer(ctx, job.ID, code, time.Time{}, job.QueueTries); ferr != nil {
+		return
+	}
+	outcome, taskID, runID := s.reconcileDispatchFailure(ctx, job, now)
+	switch outcome {
+	case "bound":
+		audit.Event = SplitAuditLayerDispatched
+		audit.Disposition = SplitLayerDispositionSaved
+		audit.Code = code
+		audit.TaskID = taskID
+		audit.RunID = runID
+	case "stale":
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedStale
+		audit.Code = "ATTEMPT_INACTIVE"
+	case "failed":
+		audit.Event = SplitAuditLayerFailed
+		audit.Disposition = SplitLayerDispositionFailed
+		audit.Code = code
+		audit.NotifyUser = job.Actor
+	default:
+		return
+	}
+	s.recordAudit(ctx, audit)
+}
+
+func (s *SplitScheduler) reconcileDispatchFailure(ctx context.Context, job SplitLayerJob, now time.Time) (string, string, string) {
+	outcome := "error"
+	taskID, runID := "", ""
+	txErr := s.Batches.RunSplitTx(ctx, Scope{TenantID: job.TenantID}, []string{splitBatchLockKey(job.TenantID, job.BatchID)}, func(txCtx context.Context, tx SplitTx) *Error {
+		batch, err := tx.LockBatch(txCtx, job.TenantID, job.BatchID)
+		if err != nil {
+			return err
+		}
+		idx := splitFindAttemptIndex(batch.Attempts, job.Step, job.Attempt)
+		if idx < 0 || batch.Attempts[idx].ID != job.AttemptID || batch.Status != SplitBatchStatusGenerating {
+			outcome = "stale"
+			return nil
+		}
+		a := batch.Attempts[idx]
+		if a.Status != SplitAttemptStatusPending && a.Status != SplitAttemptStatusRunning {
+			outcome = "stale"
+			return nil
+		}
+		if a.TaskID != "" && a.RunID != "" {
+			if a.Status == SplitAttemptStatusPending || a.InputHash != job.InputHash {
+				batch.Attempts[idx].Status = SplitAttemptStatusRunning
+				batch.Attempts[idx].InputHash = job.InputHash
+				batch.Rev++
+				batch.UpdatedAt = now
+				batch.UpdatedBy = batch.Actor
+				if uerr := tx.UpdateBatch(txCtx, batch); uerr != nil {
+					return uerr
+				}
+			}
+			outcome = "bound"
+			taskID, runID = a.TaskID, a.RunID
+			return nil
+		}
+		if a.TaskID != "" || a.RunID != "" {
+			outcome = "stale"
+			return nil
+		}
+		batch.Attempts[idx].Status = SplitAttemptStatusFailed
+		batch.Attempts[idx].ErrorCode = SplitAttemptErrorFailed
+		for i := range batch.Attempts {
+			if i != idx && (batch.Attempts[i].Status == SplitAttemptStatusPending || batch.Attempts[i].Status == SplitAttemptStatusRunning) {
+				batch.Attempts[i].Status = SplitAttemptStatusCancelled
+			}
+		}
+		batch.Status = SplitBatchStatusFailed
+		batch.Rev++
+		batch.UpdatedAt = now
+		batch.UpdatedBy = batch.CreatedBy
+		if uerr := tx.UpdateBatch(txCtx, batch); uerr != nil {
+			return uerr
+		}
+		outcome = "failed"
+		return nil
+	})
+	if txErr != nil {
+		return "error", "", ""
+	}
+	return outcome, taskID, runID
+}
+
+func splitFindAttemptIndex(attempts []SplitAttemptRecord, step string, attempt int) int {
+	for i := range attempts {
+		if attempts[i].Step == step && attempts[i].Attempt == attempt {
+			return i
+		}
+	}
+	return -1
+}
+
+func splitNextAttemptNumber(attempts []SplitAttemptRecord, step string) int {
+	next := 1
+	for _, a := range attempts {
+		if a.Step == step && a.Attempt >= next {
+			next = a.Attempt + 1
+		}
+	}
+	return next
+}
+
+// ExpireLayers processes active attempts whose per-layer 120 second deadline
+// has passed. Timed out attempts fail with AGENT_TIMEOUT, the batch moves to
+// failed and the result audit records the initiator notification target.
+func (s *SplitScheduler) ExpireLayers(ctx context.Context, limit int) (int, *Error) {
+	if s == nil || s.Batches == nil {
+		return 0, ErrInternal()
+	}
+	src, ok := s.Batches.(SplitExpiredAttemptSource)
+	if !ok {
+		return 0, nil
+	}
+	now := s.nowTime()
+	refs, err := src.ListExpiredSplitAttempts(ctx, now, limit)
+	if err != nil {
+		return 0, err
+	}
+	expired := 0
+	for _, ref := range refs {
+		if _, aerr := s.ApplyLayerResult(ctx, SplitLayerResultInput{
+			TenantID:  ref.TenantID,
+			BatchID:   ref.BatchID,
+			Step:      ref.Step,
+			Attempt:   ref.Attempt,
+			AttemptID: ref.AttemptID,
+			TaskID:    ref.TaskID,
+			RunID:     ref.RunID,
+			Status:    "timeout",
+			At:        now,
+		}); aerr == nil {
+			expired++
+		}
+	}
+	return expired, nil
+}
+
+// Run polls the layer outbox and the layer deadlines until ctx is cancelled.
+func (s *SplitScheduler) Run(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	interval := s.Interval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		_, _ = s.ExpireLayers(ctx, 50)
+		if s.Queue != nil && s.Tasks != nil {
+			_, _ = s.DispatchPending(ctx, 20)
+		}
+		timer.Reset(interval)
+	}
+}
+
+// ApplyLayerResult ingests one candidate layer outcome. It verifies tenant,
+// batch, attempt, task and run linkage, rejects late/duplicate/cancelled
+// results with audit only, validates split.v1 output strictly, atomically
+// saves the whole layer and triggers the next layer or moves the batch to
+// review. Business objects are never created here.
+func (s *SplitScheduler) ApplyLayerResult(ctx context.Context, in SplitLayerResultInput) (*SplitLayerApplyResult, *Error) {
+	if s == nil || s.Batches == nil {
+		return nil, ErrInternal()
+	}
+	if !ValidUUID(in.TenantID) || !ValidUUID(in.BatchID) || !validSplitKind(in.Step) || in.Attempt < 1 {
+		return nil, ErrInvalidField("batch", "layer result identity is invalid")
+	}
+	switch in.Status {
+	case "succeeded", "failed", "timeout":
+	default:
+		return nil, ErrInvalidField("status", "layer result status must be succeeded, failed or timeout")
+	}
+	at := in.At
+	if at.IsZero() {
+		at = s.nowTime()
+	}
+	at = at.UTC()
+	var job SplitLayerJob
+	jobFound := false
+	if s.Queue != nil {
+		var jerr *Error
+		job, jobFound, jerr = s.Queue.GetSplitLayerJob(ctx, in.TenantID, in.BatchID, in.Step, in.Attempt)
+		if jerr != nil {
+			return nil, jerr
+		}
+	}
+	result := &SplitLayerApplyResult{}
+	txErr := s.Batches.RunSplitTx(ctx, Scope{TenantID: in.TenantID}, []string{splitBatchLockKey(in.TenantID, in.BatchID)}, func(txCtx context.Context, tx SplitTx) *Error {
+		batch, err := tx.LockBatch(txCtx, in.TenantID, in.BatchID)
+		if err != nil {
+			return err
+		}
+		audit := SplitLayerAudit{
+			At:        at,
+			Scope:     batch.Scope,
+			BatchID:   batch.ID,
+			Step:      in.Step,
+			Attempt:   in.Attempt,
+			AttemptID: in.AttemptID,
+			RunID:     in.RunID,
+			TaskID:    in.TaskID,
+			Actor:     batch.Actor,
+		}
+		idx := splitFindAttemptIndex(batch.Attempts, in.Step, in.Attempt)
+		if idx < 0 {
+			result.Disposition = SplitLayerDispositionDroppedMismatch
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = result.Disposition
+			audit.Code = "ATTEMPT_NOT_FOUND"
+			s.recordAudit(txCtx, audit)
+			return nil
+		}
+		attempt := batch.Attempts[idx]
+		audit.AttemptID = attempt.ID
+		audit.AgentID = attempt.AgentID
+		if attempt.TaskID != "" {
+			audit.TaskID = attempt.TaskID
+		}
+		if attempt.RunID != "" {
+			audit.RunID = attempt.RunID
+		}
+		mismatch := (in.AttemptID != "" && in.AttemptID != attempt.ID) ||
+			(in.TaskID != "" && attempt.TaskID != "" && in.TaskID != attempt.TaskID) ||
+			(in.RunID != "" && attempt.RunID != "" && in.RunID != attempt.RunID)
+		if mismatch {
+			result.Disposition = SplitLayerDispositionDroppedMismatch
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = result.Disposition
+			audit.Code = "IDENTITY_MISMATCH"
+			s.recordAudit(txCtx, audit)
+			return nil
+		}
+		switch attempt.Status {
+		case SplitAttemptStatusCancelled:
+			result.Disposition = SplitLayerDispositionDroppedCancelled
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = result.Disposition
+			audit.Code = "ATTEMPT_CANCELLED"
+			s.recordAudit(txCtx, audit)
+			return nil
+		case SplitAttemptStatusSuperseded:
+			result.Disposition = SplitLayerDispositionDroppedSuperseded
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = result.Disposition
+			audit.Code = "ATTEMPT_SUPERSEDED"
+			s.recordAudit(txCtx, audit)
+			return nil
+		case SplitAttemptStatusSucceeded, SplitAttemptStatusFailed:
+			disposition := SplitLayerDispositionDroppedDuplicate
+			code := "ATTEMPT_ALREADY_TERMINAL"
+			if attempt.Status == SplitAttemptStatusFailed && attempt.ErrorCode == SplitAttemptErrorTimeout {
+				disposition = SplitLayerDispositionDroppedLate
+				code = "ATTEMPT_TIMED_OUT"
+			}
+			result.Disposition = disposition
+			result.Code = code
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = disposition
+			audit.Code = code
+			s.recordAudit(txCtx, audit)
+			return nil
+		}
+		if batch.Status != SplitBatchStatusGenerating {
+			result.Disposition = SplitLayerDispositionDroppedLate
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = result.Disposition
+			audit.Code = "BATCH_STATE_" + strings.ToUpper(batch.Status)
+			s.recordAudit(txCtx, audit)
+			return nil
+		}
+		if !attempt.Deadline.IsZero() && !at.Before(attempt.Deadline) {
+			result.Disposition = SplitLayerDispositionDroppedLate
+			if in.Status == "timeout" {
+				result.Disposition = SplitLayerDispositionFailed
+			}
+			if err := s.applyTimeoutTx(txCtx, tx, &batch, idx, at, audit); err != nil {
+				return err
+			}
+			result.Code = SplitAttemptErrorTimeout
+			result.Attempt = batch.Attempts[idx]
+			batchCopy := cloneSplitBatchRecord(batch)
+			result.Batch = &batchCopy
+			return nil
+		}
+		switch in.Status {
+		case "failed", "timeout":
+			return s.applyAttemptFailureTx(txCtx, tx, &batch, idx, in, at, audit, result, false, "", job, jobFound)
+		case "succeeded":
+			return s.applyAttemptSuccessTx(txCtx, tx, &batch, idx, in, at, audit, result, job, jobFound)
+		}
+		return nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	return result, nil
+}
+
+func (s *SplitScheduler) auditOutcome(audit SplitLayerAudit, event, disposition, code, nextStep string, nodes int, notify string) SplitLayerAudit {
+	audit.Event = event
+	audit.Disposition = disposition
+	audit.Code = code
+	audit.NextStep = nextStep
+	audit.NodeCount = nodes
+	audit.NotifyUser = notify
+	return audit
+}
+
+func (s *SplitScheduler) applyTimeoutTx(ctx context.Context, tx SplitTx, batch *SplitBatchRecord, idx int, at time.Time, audit SplitLayerAudit) *Error {
+	attempt := batch.Attempts[idx]
+	batch.Attempts[idx].Status = SplitAttemptStatusFailed
+	batch.Attempts[idx].ErrorCode = SplitAttemptErrorTimeout
+	// Any other active attempt for the batch is cancelled so a late result
+	// cannot apply after the timeout.
+	for i := range batch.Attempts {
+		if i != idx && (batch.Attempts[i].Status == SplitAttemptStatusPending || batch.Attempts[i].Status == SplitAttemptStatusRunning) {
+			batch.Attempts[i].Status = SplitAttemptStatusCancelled
+		}
+	}
+	if batch.Status != SplitBatchStatusCommitted {
+		batch.Status = SplitBatchStatusFailed
+	}
+	batch.Rev++
+	batch.UpdatedAt = at
+	batch.UpdatedBy = batch.Actor
+	if err := tx.UpdateBatch(ctx, *batch); err != nil {
+		return err
+	}
+	audit = s.auditOutcome(audit, SplitAuditLayerTimeout, SplitLayerDispositionFailed, SplitAttemptErrorTimeout, "", 0, batch.Actor)
+	audit.AttemptID = attempt.ID
+	audit.RunID = attempt.RunID
+	audit.TaskID = attempt.TaskID
+	s.recordAudit(ctx, audit)
+	return nil
+}
+
+func (s *SplitScheduler) applyAttemptFailureTx(ctx context.Context, tx SplitTx, batch *SplitBatchRecord, idx int, in SplitLayerResultInput, at time.Time, audit SplitLayerAudit, result *SplitLayerApplyResult, invalidOutput bool, code string, job SplitLayerJob, jobFound bool) *Error {
+	attempt := batch.Attempts[idx]
+	if invalidOutput {
+		code = SplitAttemptErrorInvalidOutput
+	} else if in.Status == "timeout" || in.ErrorCode == SplitAttemptErrorTimeout {
+		code = SplitAttemptErrorTimeout
+	} else {
+		code = SplitAttemptErrorFailed
+	}
+	// Transient transport/provider errors retry automatically once with the
+	// same restricted input and agent. Invalid output and a second failure are
+	// terminal. Existing reviewed nodes are always preserved.
+	if !invalidOutput && in.Transient && jobFound && attempt.Attempt == 1 && code == SplitAttemptErrorFailed {
+		nextNo := splitNextAttemptNumber(batch.Attempts, attempt.Step)
+		next := SplitAttemptRecord{
+			ID:        uuid.NewString(),
+			Step:      attempt.Step,
+			Attempt:   nextNo,
+			AgentID:   attempt.AgentID,
+			InputHash: job.InputHash,
+			Status:    SplitAttemptStatusPending,
+			Deadline:  at.Add(SplitLayerTimeout),
+		}
+		batch.Attempts[idx].Status = SplitAttemptStatusFailed
+		batch.Attempts[idx].ErrorCode = SplitAttemptErrorFailed
+		job.ID = uuid.NewString()
+		job.Attempt = nextNo
+		job.AttemptID = next.ID
+		job.CreatedAt = at
+		job.QueueStatus = ""
+		job.QueueTries = 0
+		if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
+			// Without a new job the layer cannot continue; fail terminally.
+			result.Disposition = SplitLayerDispositionFailed
+			result.Code = enqErr.Code
+			_ = enqErr
+		} else {
+			batch.Attempts = append(batch.Attempts, next)
+			batch.Rev++
+			batch.UpdatedAt = at
+			batch.UpdatedBy = batch.Actor
+			if uerr := tx.UpdateBatch(ctx, *batch); uerr != nil {
+				return uerr
+			}
+			result.Disposition = SplitLayerDispositionRetried
+			result.Code = SplitAttemptErrorFailed
+			result.Attempt = next
+			result.NextStep = attempt.Step
+			audit = s.auditOutcome(audit, SplitAuditLayerRetried, SplitLayerDispositionRetried, SplitAttemptErrorFailed, attempt.Step, 0, "")
+			s.recordAudit(ctx, audit)
+			batchCopy := cloneSplitBatchRecord(*batch)
+			result.Batch = &batchCopy
+			return nil
+		}
+	}
+	batch.Attempts[idx].Status = SplitAttemptStatusFailed
+	batch.Attempts[idx].ErrorCode = code
+	for i := range batch.Attempts {
+		if i != idx && (batch.Attempts[i].Status == SplitAttemptStatusPending || batch.Attempts[i].Status == SplitAttemptStatusRunning) {
+			batch.Attempts[i].Status = SplitAttemptStatusCancelled
+		}
+	}
+	batch.Status = SplitBatchStatusFailed
+	batch.Rev++
+	batch.UpdatedAt = at
+	batch.UpdatedBy = batch.Actor
+	if uerr := tx.UpdateBatch(ctx, *batch); uerr != nil {
+		return uerr
+	}
+	result.Disposition = SplitLayerDispositionFailed
+	result.Code = code
+	result.Attempt = batch.Attempts[idx]
+	audit = s.auditOutcome(audit, SplitAuditLayerFailed, SplitLayerDispositionFailed, code, "", 0, batch.Actor)
+	s.recordAudit(ctx, audit)
+	batchCopy := cloneSplitBatchRecord(*batch)
+	result.Batch = &batchCopy
+	return nil
+}
+
+func (s *SplitScheduler) applyAttemptSuccessTx(ctx context.Context, tx SplitTx, batch *SplitBatchRecord, idx int, in SplitLayerResultInput, at time.Time, audit SplitLayerAudit, result *SplitLayerApplyResult, job SplitLayerJob, jobFound bool) *Error {
+	attempt := batch.Attempts[idx]
+	original := cloneSplitBatchRecord(*batch)
+	failInvalid := func(code string) *Error {
+		audit = s.auditOutcome(audit, SplitAuditLayerFailed, SplitLayerDispositionFailed, code, "", 0, batch.Actor)
+		return s.applyAttemptFailureTx(ctx, tx, batch, idx, in, at, audit, result, true, code, job, jobFound)
+	}
+	failTerminal := func() *Error {
+		*batch = original
+		terminalIn := in
+		terminalIn.Status = "failed"
+		terminalIn.Transient = false
+		audit = s.auditOutcome(audit, SplitAuditLayerFailed, SplitLayerDispositionFailed, SplitAttemptErrorFailed, "", 0, batch.Actor)
+		return s.applyAttemptFailureTx(ctx, tx, batch, idx, terminalIn, at, audit, result, false, "", job, jobFound)
+	}
+	out, derr := DecodeSplitCandidateOutput(in.Output)
+	if derr != nil {
+		return failInvalid(SplitAttemptErrorInvalidOutput)
+	}
+	if out.Step != in.Step {
+		return failInvalid(SplitAttemptErrorInvalidOutput)
+	}
+	_, allowedParents, serr := BuildSplitLayerInput(*batch, in.Step, SplitCandidateSource{Kind: batch.Source.Kind})
+	if serr != nil {
+		return failInvalid(SplitAttemptErrorInvalidOutput)
+	}
+	remaining := SplitMaxNodes - len(batch.Nodes)
+	if verr := ValidateSplitLayerCandidates(in.Step, out, allowedParents, remaining); verr != nil {
+		return failInvalid(SplitAttemptErrorInvalidOutput)
+	}
+	trusted := SplitNodeFields{}
+	source := SplitCandidateSource{Kind: batch.Source.Kind}
+	if jobFound {
+		trusted = job.Trusted
+		source = job.Input.Source
+	}
+	nodes, berr := BuildSplitLayerNodes(*batch, in.Step, attempt.ID, out, trusted)
+	if berr != nil {
+		return failInvalid(SplitAttemptErrorInvalidOutput)
+	}
+	allContract := append(splitNodesFromRecords(batch.Nodes), splitNodesFromRecords(nodes)...)
+	if len(splitMarshalJSON(allContract)) > SplitMaxPayloadBytes {
+		return failInvalid(SplitAttemptErrorInvalidOutput)
+	}
+	batch.Nodes = append(batch.Nodes, nodes...)
+	allNodes := splitNodesFromRecords(batch.Nodes)
+	batch.TreeHash = ComputeSplitTreeHash(allNodes)
+	batch.Violations = ComputeSplitTreeViolations(batch.Source.Kind, nil, batch.Steps, allNodes)
+	if batch.Violations == nil {
+		batch.Violations = []SplitViolation{}
+	}
+	sum := sha256.Sum256(in.Output)
+	batch.Attempts[idx].Status = SplitAttemptStatusSucceeded
+	batch.Attempts[idx].OutputHash = hex.EncodeToString(sum[:])
+	batch.Attempts[idx].ErrorCode = ""
+
+	nextStep, nextAgent := splitNextAgentStep(batch.Steps, in.Step)
+	nextTriggered := ""
+	if nextAgent != nil {
+		if source.Kind == "" {
+			source.Kind = batch.Source.Kind
+		}
+		if nextInput, _, ierr := BuildSplitLayerInput(*batch, nextStep, source); ierr == nil {
+			nextNo := splitNextAttemptNumber(batch.Attempts, nextStep)
+			nextAttempt := SplitAttemptRecord{
+				ID:        uuid.NewString(),
+				Step:      nextStep,
+				Attempt:   nextNo,
+				AgentID:   *nextAgent,
+				InputHash: SplitLayerInputHash(nextInput),
+				Status:    SplitAttemptStatusPending,
+				Deadline:  at.Add(SplitLayerTimeout),
+			}
+			job := SplitLayerJob{
+				ID:          uuid.NewString(),
+				TenantID:    batch.Scope.TenantID,
+				WorkspaceID: batch.Scope.WorkspaceID,
+				ProjectID:   batch.Scope.ProjectID,
+				ScopeKind:   string(batch.Scope.Kind),
+				ScopeKey:    batch.Scope.ScopeKey(),
+				BatchID:     batch.ID,
+				Step:        nextStep,
+				Attempt:     nextNo,
+				AttemptID:   nextAttempt.ID,
+				AgentID:     *nextAgent,
+				Actor:       batch.Actor,
+				InputHash:   nextAttempt.InputHash,
+				Input:       nextInput,
+				Trusted:     trusted,
+				CreatedAt:   at,
+			}
+			if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
+				return failTerminal()
+			}
+			batch.Attempts = append(batch.Attempts, nextAttempt)
+			batch.Status = SplitBatchStatusGenerating
+			nextTriggered = nextStep
+		} else {
+			batch.Status = SplitBatchStatusReview
+		}
+	} else {
+		batch.Status = SplitBatchStatusReview
+	}
+	batch.Rev++
+	batch.UpdatedAt = at
+	batch.UpdatedBy = batch.Actor
+	if uerr := tx.UpdateBatch(ctx, *batch); uerr != nil {
+		return uerr
+	}
+	result.Disposition = SplitLayerDispositionSaved
+	result.LayerNodes = len(nodes)
+	result.NextStep = nextTriggered
+	result.Attempt = batch.Attempts[idx]
+	batchCopy := cloneSplitBatchRecord(*batch)
+	result.Batch = &batchCopy
+	audit = s.auditOutcome(audit, SplitAuditLayerSaved, SplitLayerDispositionSaved, "", nextTriggered, len(nodes), "")
+	s.recordAudit(ctx, audit)
+	return nil
+}
+
+func splitNextAgentStep(steps []SplitStep, current string) (string, *string) {
+	for i, step := range steps {
+		if step.Kind != current {
+			continue
+		}
+		if i+1 >= len(steps) {
+			return "", nil
+		}
+		next := steps[i+1]
+		if next.AgentID == nil {
+			return next.Kind, nil
+		}
+		id := *next.AgentID
+		return next.Kind, &id
+	}
+	return "", nil
+}
+
+func (s *SplitScheduler) recordAudit(ctx context.Context, a SplitLayerAudit) {
+	if s == nil || s.Audit == nil {
+		return
+	}
+	if a.At.IsZero() {
+		a.At = s.nowTime()
+	}
+	result := "success"
+	switch {
+	case a.Event == SplitAuditLayerDropped || strings.HasPrefix(a.Disposition, "dropped"):
+		result = "denied"
+	case a.Disposition == SplitLayerDispositionFailed:
+		result = "failed"
+	}
+	actorType := "user"
+	actorID := a.Actor
+	if actorID == "" {
+		actorType = "system"
+	}
+	meta := map[string]any{
+		"operation":      "split_layer",
+		"event":          a.Event,
+		"batch_id":       a.BatchID,
+		"step":           a.Step,
+		"attempt":        a.Attempt,
+		"attempt_id":     a.AttemptID,
+		"agent_id":       a.AgentID,
+		"run_id":         a.RunID,
+		"task_id":        a.TaskID,
+		"disposition":    a.Disposition,
+		"code":           a.Code,
+		"next_step":      a.NextStep,
+		"node_count":     a.NodeCount,
+		"notify_user_id": a.NotifyUser,
+	}
+	s.Audit.Record(ctx, AuditRecord{
+		OccurredAt:  a.At.UTC(),
+		TenantID:    a.Scope.TenantID,
+		WorkspaceID: a.Scope.WorkspaceID,
+		ProjectID:   a.Scope.ProjectID,
+		Category:    AuditCategoryCollab,
+		Action:      a.Event,
+		ActorType:   actorType,
+		ActorID:     actorID,
+		TargetType:  "split_batch",
+		TargetID:    a.BatchID,
+		Result:      result,
+		ReasonCode:  a.Code,
+		RequestID:   TraceIDFromContext(ctx),
+		Metadata:    meta,
+	})
+}
+
+// compile-time assertion that the scheduler is a split generation port.
+var _ SplitGenerationPort = (*SplitScheduler)(nil)

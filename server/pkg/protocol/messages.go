@@ -120,6 +120,12 @@ const (
 	// CLI has `doc comment add`. An older daemon would treat such a task as an
 	// issue run with no issue, so the claim fails it before launch instead.
 	DaemonCapabilityDocCommentV1 = "doc-comment-v1"
+	// DaemonCapabilitySplitRestrictedV1 advertises that the daemon runs split
+	// candidate tasks in restricted mode (ARC-MUL-372 §3.4): isolated read-only
+	// input, no workspace write token injected, tools and network writes
+	// disabled, and no user-proxy answering. Absence fails closed: the server
+	// refuses to dispatch a split candidate task to such a runtime.
+	DaemonCapabilitySplitRestrictedV1 = "split-restricted-v1"
 	// DaemonCapabilityLarkCLIAutoInstallV1 advertises that the daemon handles
 	// PendingWorkKindLarkCLIEnsure notifications and reports companion lark-cli
 	// installation progress via POST /api/daemon/runtimes/{id}/cli-tools.

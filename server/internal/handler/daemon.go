@@ -2786,18 +2786,39 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 				"task_id", uuidToString(task.ID), "error", nerr)
 			continue
 		}
-		tokenExec := h.taskTokenExecutionParams(r.Context(), &task, rt, &resp)
-		tokenStr, terr := auth.GenerateAgentTaskToken()
-		if terr != nil {
-			slog.Error("batch claim: generate task token failed; requeueing claim",
-				"task_id", uuidToString(task.ID), "error", terr)
-			continue
-		}
-		remoteMCPToken, daemonTokens, derr := remoteMCPDaemonTokenForClaim(resp, rt)
-		if derr != nil {
-			slog.Error("batch claim: generate Remote MCP daemon token failed; requeueing claim",
-				"task_id", uuidToString(task.ID), "error", derr)
-			continue
+		splitRestricted := isSplitCandidateTask(&task)
+		var tokenParams db.CreateTaskTokenParams
+		var tokenStr, remoteMCPToken string
+		var daemonTokens []db.CreateDaemonTokenParams
+		if !splitRestricted {
+			tokenExec := h.taskTokenExecutionParams(r.Context(), &task, rt, &resp)
+			var terr error
+			tokenStr, terr = auth.GenerateAgentTaskToken()
+			if terr != nil {
+				slog.Error("batch claim: generate task token failed; requeueing claim",
+					"task_id", uuidToString(task.ID), "error", terr)
+				continue
+			}
+			var derr error
+			remoteMCPToken, daemonTokens, derr = remoteMCPDaemonTokenForClaim(resp, rt)
+			if derr != nil {
+				slog.Error("batch claim: generate Remote MCP daemon token failed; requeueing claim",
+					"task_id", uuidToString(task.ID), "error", derr)
+				continue
+			}
+			tokenParams = db.CreateTaskTokenParams{
+				ID:                 dbid.NewV7(),
+				TokenHash:          auth.HashToken(tokenStr),
+				TaskID:             task.ID,
+				AgentID:            task.AgentID,
+				WorkspaceID:        parseUUID(resp.WorkspaceID),
+				UserID:             rt.OwnerID,
+				ExpiresAt:          pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
+				TenantID:           tokenExec.TenantID,
+				AuthzEpoch:         tokenExec.AuthzEpoch,
+				ExecutionScope:     tokenExec.ExecutionScope,
+				ExecutionNamespace: tokenExec.ExecutionNamespace,
+			}
 		}
 		// Route through the SAME finalization as the per-runtime endpoint so the
 		// token and the comment-delivery receipt (delivered_comment_ids for
@@ -2807,19 +2828,7 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 		// same transaction; a rejected task is settled via FailTask and skipped
 		// while valid tasks in the same batch continue.
 		commentBackedTask := task.TriggerCommentID.Valid || len(task.CoalescedCommentIds) > 0
-		receipt, deliveryFailure, ferr := h.finalizeClaimDelivery(r.Context(), &task, rt, uuidToString(task.RuntimeID), rtWorkspaceID, &resp, db.CreateTaskTokenParams{
-			ID:                 dbid.NewV7(),
-			TokenHash:          auth.HashToken(tokenStr),
-			TaskID:             task.ID,
-			AgentID:            task.AgentID,
-			WorkspaceID:        parseUUID(resp.WorkspaceID),
-			UserID:             rt.OwnerID,
-			ExpiresAt:          pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
-			TenantID:           tokenExec.TenantID,
-			AuthzEpoch:         tokenExec.AuthzEpoch,
-			ExecutionScope:     tokenExec.ExecutionScope,
-			ExecutionNamespace: tokenExec.ExecutionNamespace,
-		}, deliveredCommentIDs, commentBackedTask, issueSnapshot, daemonTokens...)
+		receipt, deliveryFailure, ferr := h.finalizeClaimDelivery(r.Context(), &task, rt, uuidToString(task.RuntimeID), rtWorkspaceID, &resp, tokenParams, deliveredCommentIDs, commentBackedTask, issueSnapshot, daemonTokens...)
 		if ferr != nil {
 			slog.Error("batch claim: finalize task claim failed; requeueing claim",
 				"task_id", uuidToString(task.ID), "error", ferr)
@@ -2833,8 +2842,10 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		resp.AuthToken = tokenStr
-		resp.RemoteMCPDaemonToken = remoteMCPToken
+		if !splitRestricted {
+			resp.AuthToken = tokenStr
+			resp.RemoteMCPDaemonToken = remoteMCPToken
+		}
 		resp.DeliveredCommentIDs = uuidStringsOrEmpty(receipt)
 		out = append(out, resp)
 	}
@@ -3386,6 +3397,9 @@ func (h *Handler) failClaimedTaskBeforeLaunch(
 			message: "failed to settle a task rejected before launch",
 		}
 	}
+	if isSplitCandidateTask(task) {
+		h.applySplitCandidateTaskResult(ctx, *task, "failed", "", failureReason.String())
+	}
 	return &claimBuildFailure{outcome: outcome, status: status, message: claimMessage, settled: true}
 }
 
@@ -3485,6 +3499,9 @@ func (h *Handler) cancelClaimedTaskBeforeLaunch(ctx context.Context, task *db.Ag
 			message: "failed to settle a task rejected before launch",
 		}
 	}
+	if isSplitCandidateTask(task) {
+		h.applySplitCandidateTaskResult(ctx, *task, "failed", "", reason.String())
+	}
 	return &claimBuildFailure{outcome: outcome, status: http.StatusForbidden, message: claimMessage, settled: true}
 }
 
@@ -3513,6 +3530,9 @@ func (h *Handler) cancelClaimedTaskBeforeLaunchRecorded(ctx context.Context, tas
 			status:  http.StatusInternalServerError,
 			message: "failed to settle a task rejected before launch",
 		}
+	}
+	if isSplitCandidateTask(task) {
+		h.applySplitCandidateTaskResult(ctx, *task, "failed", "", failureReason)
 	}
 	return &claimBuildFailure{outcome: outcome, status: http.StatusForbidden, message: claimMessage, settled: true}
 }
@@ -3688,6 +3708,11 @@ func claimResponseAgentIdentityMatches(resp AgentTaskResponse) bool {
 // means the task must not be dispatched; the builder has already cancelled it
 // where the failure semantics require it.
 func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQueue, runtime db.AgentRuntime, runtimeID, runtimeWorkspaceID string) (resp AgentTaskResponse, deliveredCommentIDs []pgtype.UUID, issueSnapshot []byte, agentSkillCount, builtinSkillCount int, failure *claimBuildFailure) {
+	// Restricted split candidate tasks use a dedicated lean payload: no issue
+	// hydration, no skills/MCP/plugins and no workspace write token.
+	if isSplitCandidateTask(task) {
+		return h.buildSplitCandidateClaimResponse(r, task, runtime, runtimeID, runtimeWorkspaceID)
+	}
 	// Build response with fresh agent data (name + skills + custom_env + custom_args).
 	resp = taskToResponse(*task, runtimeWorkspaceID)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
@@ -5578,63 +5603,72 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to bind execution namespace")
 		return
 	}
-	tokenExec := h.taskTokenExecutionParams(r.Context(), task, runtime, &resp)
-	// Mint a task-scoped `mat_` token bound to (agent, task, workspace,
-	// owner). The daemon will inject this as MULTICA_TOKEN into the agent
-	// process instead of its own credential, so any API call the agent
-	// makes — even one that strips X-Agent-ID / X-Task-ID headers — is
-	// recognized server-side as actor=agent, closing the lateral-movement
-	// path on human-only endpoints (e.g. `/api/agents/{id}/env`). Runtime
-	// owner is required because task tokens are still bound to an owning user;
-	// without one, fail the claim explicitly instead of letting the daemon
-	// fall back to a member/owner credential. MUL-3292.
-	// Token expires after the queue/runtime upper bound (24h) so it survives
-	// long-running tasks but cannot outlive a forgotten one.
-	if !runtime.OwnerID.Valid {
-		outcome = "error_token"
-		slog.Error("task claim: runtime owner missing; cancelling task to avoid unscoped agent credentials",
-			"task_id", uuidToString(task.ID),
-			"runtime_id", runtimeID,
-			"workspace_id", runtimeWorkspaceID,
-		)
-		if _, cerr := h.TaskService.CancelTask(r.Context(), task.ID); cerr != nil {
-			slog.Error("task claim: cancel after missing runtime owner failed",
-				"task_id", uuidToString(task.ID), "error", cerr)
+	splitRestricted := isSplitCandidateTask(task)
+	var tokenStr, remoteMCPToken string
+	var tokenParams db.CreateTaskTokenParams
+	var daemonTokens []db.CreateDaemonTokenParams
+	if !splitRestricted {
+		tokenExec := h.taskTokenExecutionParams(r.Context(), task, runtime, &resp)
+		// Mint a task-scoped `mat_` token bound to (agent, task, workspace,
+		// owner). The daemon will inject this as MULTICA_TOKEN into the agent
+		// process instead of its own credential, so any API call the agent
+		// makes — even one that strips X-Agent-ID / X-Task-ID headers — is
+		// recognized server-side as actor=agent, closing the lateral-movement
+		// path on human-only endpoints (e.g. `/api/agents/{id}/env`). Runtime
+		// owner is required because task tokens are still bound to an owning user;
+		// without one, fail the claim explicitly instead of letting the daemon
+		// fall back to a member/owner credential. MUL-3292.
+		// Token expires after the queue/runtime upper bound (24h) so it survives
+		// long-running tasks but cannot outlive a forgotten one.
+		if !runtime.OwnerID.Valid {
+			outcome = "error_token"
+			slog.Error("task claim: runtime owner missing; cancelling task to avoid unscoped agent credentials",
+				"task_id", uuidToString(task.ID),
+				"runtime_id", runtimeID,
+				"workspace_id", runtimeWorkspaceID,
+			)
+			if _, cerr := h.TaskService.CancelTask(r.Context(), task.ID); cerr != nil {
+				slog.Error("task claim: cancel after missing runtime owner failed",
+					"task_id", uuidToString(task.ID), "error", cerr)
+			}
+			writeError(w, http.StatusInternalServerError, "runtime owner required to mint task token")
+			return
 		}
-		writeError(w, http.StatusInternalServerError, "runtime owner required to mint task token")
-		return
+		var terr error
+		tokenStr, terr = auth.GenerateAgentTaskToken()
+		if terr != nil {
+			outcome = "error_token"
+			slog.Error("task claim: failed to generate agent task token",
+				"task_id", uuidToString(task.ID), "error", terr)
+			requeueFailedClaim("token_generation")
+			writeError(w, http.StatusInternalServerError, "failed to mint task token")
+			return
+		}
+		var derr error
+		remoteMCPToken, daemonTokens, derr = remoteMCPDaemonTokenForClaim(resp, runtime)
+		if derr != nil {
+			outcome = "error_remote_mcp_token"
+			slog.Error("task claim: failed to generate Remote MCP daemon token",
+				"task_id", uuidToString(task.ID), "error", derr)
+			requeueFailedClaim("remote_mcp_token_generation")
+			writeError(w, http.StatusInternalServerError, "failed to mint Remote MCP daemon token")
+			return
+		}
+		tokenParams = db.CreateTaskTokenParams{
+			ID:                 dbid.NewV7(),
+			TokenHash:          auth.HashToken(tokenStr),
+			TaskID:             task.ID,
+			AgentID:            task.AgentID,
+			WorkspaceID:        parseUUID(resp.WorkspaceID),
+			UserID:             runtime.OwnerID,
+			ExpiresAt:          pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
+			TenantID:           tokenExec.TenantID,
+			AuthzEpoch:         tokenExec.AuthzEpoch,
+			ExecutionScope:     tokenExec.ExecutionScope,
+			ExecutionNamespace: tokenExec.ExecutionNamespace,
+		}
 	}
-	tokenStr, terr := auth.GenerateAgentTaskToken()
-	if terr != nil {
-		outcome = "error_token"
-		slog.Error("task claim: failed to generate agent task token",
-			"task_id", uuidToString(task.ID), "error", terr)
-		requeueFailedClaim("token_generation")
-		writeError(w, http.StatusInternalServerError, "failed to mint task token")
-		return
-	}
-	remoteMCPToken, daemonTokens, derr := remoteMCPDaemonTokenForClaim(resp, runtime)
-	if derr != nil {
-		outcome = "error_remote_mcp_token"
-		slog.Error("task claim: failed to generate Remote MCP daemon token",
-			"task_id", uuidToString(task.ID), "error", derr)
-		requeueFailedClaim("remote_mcp_token_generation")
-		writeError(w, http.StatusInternalServerError, "failed to mint Remote MCP daemon token")
-		return
-	}
-	receipt, deliveryFailure, ferr := h.finalizeClaimDelivery(r.Context(), task, runtime, runtimeID, runtimeWorkspaceID, &resp, db.CreateTaskTokenParams{
-		ID:                 dbid.NewV7(),
-		TokenHash:          auth.HashToken(tokenStr),
-		TaskID:             task.ID,
-		AgentID:            task.AgentID,
-		WorkspaceID:        parseUUID(resp.WorkspaceID),
-		UserID:             runtime.OwnerID,
-		ExpiresAt:          pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
-		TenantID:           tokenExec.TenantID,
-		AuthzEpoch:         tokenExec.AuthzEpoch,
-		ExecutionScope:     tokenExec.ExecutionScope,
-		ExecutionNamespace: tokenExec.ExecutionNamespace,
-	}, deliveredCommentIDs, commentBackedTask, issueSnapshot, daemonTokens...)
+	receipt, deliveryFailure, ferr := h.finalizeClaimDelivery(r.Context(), task, runtime, runtimeID, runtimeWorkspaceID, &resp, tokenParams, deliveredCommentIDs, commentBackedTask, issueSnapshot, daemonTokens...)
 	if ferr != nil {
 		outcome = "error_claim_finalize"
 		slog.Error("task claim: failed to finalize token and comment delivery receipt",
@@ -5661,8 +5695,10 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 		payloadBytes, _ = writeMeasuredJSON(w, http.StatusOK, map[string]any{"task": nil})
 		return
 	}
-	resp.AuthToken = tokenStr
-	resp.RemoteMCPDaemonToken = remoteMCPToken
+	if !splitRestricted {
+		resp.AuthToken = tokenStr
+		resp.RemoteMCPDaemonToken = remoteMCPToken
+	}
 	task.DeliveredCommentIds = receipt
 	resp.DeliveredCommentIDs = uuidStringsOrEmpty(receipt)
 
@@ -6265,6 +6301,8 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, taskToResponse(*task, workspaceID))
 		return
 	}
+
+	h.applySplitCandidateTaskResult(r.Context(), *task, "succeeded", req.Output, "")
 
 	h.emitIssueExecutedOnFirstCompletion(r, task)
 
@@ -7217,6 +7255,7 @@ func (h *Handler) failTask(w http.ResponseWriter, r *http.Request, taskID, works
 		writeJSON(w, http.StatusOK, taskToResponse(*task, workspaceID))
 		return
 	}
+	h.applySplitCandidateTaskResult(r.Context(), *task, "failed", "", req.FailureReason)
 	h.TaskService.NotifyTaskFinished(*task)
 
 	// Best-effort revoke of the mat_ task token minted at claim. Same

@@ -549,17 +549,21 @@ type AgentTaskResponse struct {
 	// Run guard limits in effect for new runs (see handler.Config). They are
 	// echoed on task detail responses so a stopped run can be diagnosed after
 	// the fact; the daemon owns enforcement of max_turns and wall_clock.
-	MaxTurns              int                `json:"max_turns,omitempty"`
-	TokenBudget           int64              `json:"token_budget,omitempty"`
-	WallClock             int64              `json:"wall_clock,omitempty"` // seconds
-	ParentTaskID          *string            `json:"parent_task_id,omitempty"`
-	IsLeaderTask          bool               `json:"is_leader_task,omitempty"`
-	LeaderRoleResolved    bool               `json:"leader_role_resolved,omitempty"`    // claim-only capability, always true here: IsLeaderTask/SquadID authoritatively answer "is this a leader run", so the daemon must not infer the role from briefing text. Servers predating it make no such promise — before #4951 they sent no is_leader_task at all, after it they sent the flag without guaranteeing a briefing — so a daemon seeing no capability keeps the legacy inference. Never rendered into a prompt; see daemon.taskIsSquadLeader (MUL-5811). Mirror field: internal/daemon/types.go, same JSON name
-	DocsEnabled           bool               `json:"docs_enabled,omitempty"`            // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
-	AgentQuestionsEnabled bool               `json:"agent_questions_enabled,omitempty"` // always true: the agent can ask a structured question with `multica issue question ask` (MUL-7067). The daemon writes that guidance into the brief only when true, so agents of an older server are never pointed at a request it would reject. Mirror field: internal/daemon/types.go, same JSON name
-	ReplyActionsEnabled   bool               `json:"reply_actions_enabled,omitempty"`   // always true: the agent can attach built-in one-click actions via `multica issue comment add --action` (MUL-11939). Mirror field: internal/daemon/types.go, same JSON name
-	Agent                 *TaskAgentData     `json:"agent,omitempty"`
-	ConnectedApps         []ConnectedAppData `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
+	MaxTurns              int     `json:"max_turns,omitempty"`
+	TokenBudget           int64   `json:"token_budget,omitempty"`
+	WallClock             int64   `json:"wall_clock,omitempty"` // seconds
+	ParentTaskID          *string `json:"parent_task_id,omitempty"`
+	IsLeaderTask          bool    `json:"is_leader_task,omitempty"`
+	LeaderRoleResolved    bool    `json:"leader_role_resolved,omitempty"`    // claim-only capability, always true here: IsLeaderTask/SquadID authoritatively answer "is this a leader run", so the daemon must not infer the role from briefing text. Servers predating it make no such promise — before #4951 they sent no is_leader_task at all, after it they sent the flag without guaranteeing a briefing — so a daemon seeing no capability keeps the legacy inference. Never rendered into a prompt; see daemon.taskIsSquadLeader (MUL-5811). Mirror field: internal/daemon/types.go, same JSON name
+	DocsEnabled           bool    `json:"docs_enabled,omitempty"`            // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
+	AgentQuestionsEnabled bool    `json:"agent_questions_enabled,omitempty"` // always true: the agent can ask a structured question with `multica issue question ask` (MUL-7067). The daemon writes that guidance into the brief only when true, so agents of an older server are never pointed at a request it would reject. Mirror field: internal/daemon/types.go, same JSON name
+	ReplyActionsEnabled   bool    `json:"reply_actions_enabled,omitempty"`   // always true: the agent can attach built-in one-click actions via `multica issue comment add --action` (MUL-11939). Mirror field: internal/daemon/types.go, same JSON name
+	// SplitCandidate is set only for restricted split.v1 candidate generation
+	// runs. Such runs never receive an AuthToken, RemoteMCPDaemonToken or
+	// AppsGatewayToken.
+	SplitCandidate *service.SplitCandidateContext `json:"split_candidate,omitempty"`
+	Agent          *TaskAgentData                 `json:"agent,omitempty"`
+	ConnectedApps  []ConnectedAppData             `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
 	// AppsGatewayToken is minted at claim time only when a connected CLI app
 	// (Provider == "multica_cli") needs a daemon-managed local auth sidecar.
 	AppsGatewayToken        string                `json:"apps_gateway_token,omitempty"`

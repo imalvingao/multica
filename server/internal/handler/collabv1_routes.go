@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -164,27 +165,54 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	splitPolicyStore := collabv1.NewPGSplitPolicyStore(h.DB)
 	splitSync := collabv1.NewPGSplitSync(h.DB)
 	templateService.Policies = splitPolicyStore
+	splitBatches := collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter)
+	splitQueue := collabv1.NewPGSplitLayerQueue(h.DB)
+	splitGuard := collabv1.NewPGSplitClaimGuard(h.DB, h.TxStarter, h.splitClaimAuthorizer())
+	splitScheduler := collabv1.NewSplitScheduler(collabv1.SplitSchedulerDeps{
+		Batches: splitBatches,
+		Queue:   splitQueue,
+		Tasks:   splitCandidateTaskDispatcher{tasks: h.TaskService},
+		Audit:   auditSink,
+		AuthorizeDispatch: func(ctx context.Context, job collabv1.SplitLayerJob) *collabv1.Error {
+			return splitGuard.AuthorizeClaim(ctx, collabv1.SplitClaimInput{
+				TenantID:    job.TenantID,
+				WorkspaceID: job.WorkspaceID,
+				ProjectID:   job.ProjectID,
+				ScopeKind:   job.ScopeKind,
+				ScopeKey:    job.ScopeKey,
+				BatchID:     job.BatchID,
+				Step:        job.Step,
+				Attempt:     job.Attempt,
+				AgentID:     job.AgentID,
+				InitiatorID: job.Actor,
+			})
+		},
+	})
+	h.CollabSplitScheduler = splitScheduler
 	splitWriters := map[string]collabv1.SplitTargetWriter{
 		collabv1.SplitKindEpic:  collabv1.NewSplitEpicWriter(h.DB),
 		collabv1.SplitKindStory: collabv1.NewSplitStoryWriter(h.DB),
 	}
 	splitDeps := collabv1.SplitDeps{
-		Requirements: reqStore,
-		Templates:    templateStore,
-		Reviews:      reviewStore,
-		Baselines:    baselineStore,
-		Handovers:    handoverStore,
-		Epics:        epicStore,
-		Stories:      storyStore,
-		Solutions:    solutionStore,
-		Attachments:  attachmentStore,
-		Policies:     splitPolicyStore,
-		Agents:       collabv1.NewPGSplitAgentDirectory(h.DB),
-		Issues:       storyUpstream,
-		Audit:        auditSink,
-		Batches:      collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter),
-		Writers:      splitWriters,
-		SourceLocker: collabv1.NewPGSplitSourceLocker(h.DB),
+		Requirements:    reqStore,
+		Templates:       templateStore,
+		Reviews:         reviewStore,
+		Baselines:       baselineStore,
+		Handovers:       handoverStore,
+		Epics:           epicStore,
+		Stories:         storyStore,
+		Solutions:       solutionStore,
+		Attachments:     attachmentStore,
+		Policies:        splitPolicyStore,
+		Agents:          collabv1.NewPGSplitAgentDirectory(h.DB),
+		Capability:      collabv1.NewPGSplitAgentCapabilityChecker(h.DB),
+		WorkspaceConfig: collabv1.NewPGSplitWorkspaceConfigReader(h.DB),
+		Issues:          storyUpstream,
+		Audit:           auditSink,
+		Batches:         splitBatches,
+		Writers:         splitWriters,
+		Generator:       splitScheduler,
+		SourceLocker:    collabv1.NewPGSplitSourceLocker(h.DB),
 		IssueSupported: func() bool {
 			return splitIssueAvailable
 		},

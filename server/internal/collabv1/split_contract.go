@@ -528,10 +528,17 @@ type SplitBlocker struct {
 }
 
 // SplitOptionStep is one selectable layer in the split options response.
+// AgentAvailable reports whether at least one eligible restricted-task Agent
+// exists for this layer. When false, agent generation is disabled and the
+// layer falls back to manual editing; AgentUnavailableReason carries the
+// stable reason code (NO_ELIGIBLE_AGENT, CAPABILITY_PORT_UNAVAILABLE or
+// ELIGIBILITY_PORT_UNAVAILABLE).
 type SplitOptionStep struct {
-	Kind           string  `json:"kind"`
-	DefaultAgentID *string `json:"default_agent_id"`
-	ManualAllowed  bool    `json:"manual_allowed"`
+	Kind                   string  `json:"kind"`
+	DefaultAgentID         *string `json:"default_agent_id"`
+	ManualAllowed          bool    `json:"manual_allowed"`
+	AgentAvailable         bool    `json:"agent_available"`
+	AgentUnavailableReason string  `json:"agent_unavailable_reason,omitempty"`
 }
 
 // SplitExisting summarizes an existing child object under the source.
