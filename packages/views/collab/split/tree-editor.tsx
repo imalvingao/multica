@@ -225,8 +225,13 @@ export function SplitTreeEditor({
   };
 
   const selectedHasChildren = selected ? countDescendants(state.nodes, selected.local_id) > 0 : false;
+  const selectedChildKind = selected ? childKindOf(selected.kind) : null;
+  const childLayerEnabled =
+    selectedChildKind === null ||
+    !steps ||
+    steps.some((step) => step.kind === selectedChildKind);
   const canAddChild =
-    !!selected && childKindOf(selected.kind) !== null && state.nodes.length < SPLIT_MAX_NODES;
+    !!selected && selectedChildKind !== null && childLayerEnabled && state.nodes.length < SPLIT_MAX_NODES;
 
   // Valid new parents exclude the node itself and its subtree, and must be
   // one kind above so the layer chain stays valid.

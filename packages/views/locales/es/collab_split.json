@@ -71,6 +71,8 @@
     "committed": "Confirmado"
   },
   "steps_title": "Niveles",
+  "endpoint_label": "Capa final",
+  "endpoint_hint": "La siguiente capa es el final predeterminado. Elige una capa más profunda para incluirla en esta división.",
   "step_manual": "Prellenado manual",
   "step_agent": "Agente: {{name}}",
   "step_unknown": "Agente",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "Elige un responsable válido.",
       "MULTIPLE_PRIMARY": "Una historia solo puede tener un issue principal.",
       "INVALID_STEPS": "La secuencia de niveles no coincide con el origen.",
+      "MISSING_LAYER": "Añade al menos un nodo para la primera capa seleccionada.",
+      "MISSING_CHILD": "Este nodo necesita al menos un hijo en la siguiente capa seleccionada.",
+      "MISSING_PRIMARY": "Cada historia en la capa de issue seleccionada necesita exactamente un issue principal.",
+      "LAYER_INVALID": "Este nodo pertenece a una capa que no está seleccionada.",
       "GENERIC": "Este nodo necesita atención."
     }
   },

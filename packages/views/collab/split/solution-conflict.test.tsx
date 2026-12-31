@@ -68,10 +68,7 @@ const CONTEXT: SplitQueryContext = {
   userId: SPLIT_FIXTURE_IDS.user,
 };
 
-const EPIC_STEPS = [
-  { kind: "story" as const, agent_id: null },
-  { kind: "issue" as const, agent_id: null },
-];
+const EPIC_STEPS = [{ kind: "story" as const, agent_id: null }];
 
 const EPIC: Epic = {
   id: EPIC_ID,
@@ -458,7 +455,7 @@ describe("SplitSidebar epic snapshot conflict (AC2)", () => {
     });
     expect(
       (createRequests[0]!.body as { steps: Array<{ kind: string }> }).steps.map((s) => s.kind),
-    ).toEqual(["story", "issue"]);
+    ).toEqual(["story"]);
 
     const putRequests = requestsOf(server, "PUT", "/tree");
     expect(putRequests).toHaveLength(1);
@@ -556,10 +553,7 @@ describe("SplitSidebar epic snapshot conflict (AC2)", () => {
       id: SPLIT_FIXTURE_IDS.batch,
       status: "review",
       source: { kind: "epic", id: EPIC_ID, rev: 3 },
-      steps: [
-        { kind: "story", agent_id: "agent-1" },
-        { kind: "issue", agent_id: null },
-      ],
+      steps: [{ kind: "story", agent_id: "agent-1" }],
       nodes: [storyNode("s1", "User can check out", "user_story", [PRODUCT_V1, TECH_V1])],
       snapshot_hash: OLD_HASH,
     });
@@ -578,7 +572,7 @@ describe("SplitSidebar epic snapshot conflict (AC2)", () => {
     const newBatch = server.getBatch(newBatchId)!;
     expect(newBatch.status).toBe("review");
     expect(newBatch.snapshot_hash).toBe(NEW_HASH);
-    expect(newBatch.steps.map((step) => step.agent_id)).toEqual([null, null]);
+    expect(newBatch.steps.map((step) => step.agent_id)).toEqual([null]);
     expect(newBatch.nodes[0]?.fields.solution_refs).toEqual([PRODUCT_V2, TECH_V2]);
     expect((screen.getByTestId("split-confirm") as HTMLButtonElement).disabled).toBe(false);
   });

@@ -66,10 +66,11 @@ describe("split integration (mock split.v1 + query cache)", () => {
   });
 
   it("builds an edited tree client-side, saves only the preview tree, and sends only hashes on confirm", async () => {
+    const epicStorySteps = SPLIT_FIXTURE_MANUAL_STEPS.slice(0, 2);
     const created = await collabSplitApi.createBatch({
       source: { kind: "requirement", id: SPLIT_FIXTURE_IDS.requirement, rev: 5 },
       snapshot_hash: SPLIT_FIXTURE_SNAPSHOT_HASH,
-      steps: SPLIT_FIXTURE_MANUAL_STEPS,
+      steps: epicStorySteps,
       include_children: false,
     });
     let state = createSplitTreeState([]);
@@ -86,7 +87,7 @@ describe("split integration (mock split.v1 + query cache)", () => {
       created.id,
       {
         nodes: toWireNodes(state.nodes),
-        steps: SPLIT_FIXTURE_MANUAL_STEPS,
+        steps: epicStorySteps,
         include_children: false,
       },
       { rev: created.rev },
@@ -115,10 +116,11 @@ describe("split integration (mock split.v1 + query cache)", () => {
   });
 
   it("saves a per-batch offline draft when saving fails, then recovers by retrying with the same key", async () => {
+    const epicStorySteps = SPLIT_FIXTURE_MANUAL_STEPS.slice(0, 2);
     const created = await collabSplitApi.createBatch({
       source: { kind: "requirement", id: SPLIT_FIXTURE_IDS.requirement, rev: 5 },
       snapshot_hash: SPLIT_FIXTURE_SNAPSHOT_HASH,
-      steps: SPLIT_FIXTURE_MANUAL_STEPS,
+      steps: epicStorySteps,
       include_children: false,
     });
     const local = addRootNode([], "requirement");
@@ -133,7 +135,7 @@ describe("split integration (mock split.v1 + query cache)", () => {
     try {
       await collabSplitApi.putTree(
         created.id,
-        { nodes: toWireNodes(nodes), steps: SPLIT_FIXTURE_MANUAL_STEPS, include_children: false },
+        { nodes: toWireNodes(nodes), steps: epicStorySteps, include_children: false },
         { rev: created.rev, idempotencyKey: key },
       );
     } catch (error) {
@@ -146,7 +148,7 @@ describe("split integration (mock split.v1 + query cache)", () => {
       rev: created.rev,
       treeHash: "",
       nodes,
-      steps: SPLIT_FIXTURE_MANUAL_STEPS,
+      steps: epicStorySteps,
       includeChildren: false,
       idempotencyKey: key,
     });
@@ -174,10 +176,11 @@ describe("split integration (mock split.v1 + query cache)", () => {
   });
 
   it("keeps the batch in review when confirm goes offline, then commits on reconnect", async () => {
+    const epicSteps = SPLIT_FIXTURE_MANUAL_STEPS.slice(0, 1);
     const created = await collabSplitApi.createBatch({
       source: { kind: "requirement", id: SPLIT_FIXTURE_IDS.requirement, rev: 5 },
       snapshot_hash: SPLIT_FIXTURE_SNAPSHOT_HASH,
-      steps: SPLIT_FIXTURE_MANUAL_STEPS,
+      steps: epicSteps,
       include_children: false,
     });
     const nodes = toEditableNodes(
@@ -188,7 +191,7 @@ describe("split integration (mock split.v1 + query cache)", () => {
     );
     const saved = await collabSplitApi.putTree(
       created.id,
-      { nodes, steps: SPLIT_FIXTURE_MANUAL_STEPS, include_children: false },
+      { nodes, steps: epicSteps, include_children: false },
       { rev: created.rev },
     );
     server.setOffline(true);

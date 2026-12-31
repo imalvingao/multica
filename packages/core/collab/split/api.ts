@@ -8,6 +8,7 @@ import {
   emptySplitBatch,
   emptySplitOptions,
   emptySplitTrace,
+  unwrapSplitEnvelope,
   type SplitBatch,
   type SplitBatchCreateInput,
   type SplitKind,
@@ -46,6 +47,8 @@ export interface SplitOptionsRequestOptions extends SplitRequestOptions {
 
 export interface SplitWriteOptions extends SplitRequestOptions {
   idempotencyKey?: string;
+  /** Current batch rev; batch mutations (tree/generate/cancel/confirm) require If-Match. */
+  ifMatch?: number | null;
 }
 
 let keyCounter = 0;
@@ -81,12 +84,12 @@ function writeHeaders(
 }
 
 function parseRead<T>(raw: unknown, schema: ZodType<T>, fallback: T, endpoint: string): T {
-  return parseWithFallback<T>(raw, schema, fallback, { endpoint });
+  return parseWithFallback<T>(unwrapSplitEnvelope(raw), schema, fallback, { endpoint });
 }
 
 function parseWrite<T>(raw: unknown, schema: ZodType<T>, endpoint: string): T {
   try {
-    return schema.parse(raw);
+    return schema.parse(unwrapSplitEnvelope(raw));
   } catch (err) {
     throw new Error(
       `Malformed response from ${endpoint}: ${err instanceof Error ? err.message : String(err)}`,
@@ -105,7 +108,8 @@ function withQuery(path: string, params?: Record<string, string | number | undef
   return query ? `${path}?${query}` : path;
 }
 
-export function quotedRev(rev: number): string {
+export function quotedRev(rev: number | null | undefined): string | undefined {
+  if (rev === undefined || rev === null) return undefined;
   return `"${rev}"`;
 }
 
@@ -237,7 +241,10 @@ export const collabSplitApi = {
     if (input.retry_of !== undefined) body.retry_of = input.retry_of;
     const raw = await api.request(batchPath(id, "/generate"), {
       method: "POST",
-      headers: writeHeaders(options?.tenantId, { idempotencyKey: options?.idempotencyKey }),
+      headers: writeHeaders(options?.tenantId, {
+        idempotencyKey: options?.idempotencyKey,
+        ifMatch: quotedRev(options?.ifMatch),
+      }),
       body: JSON.stringify(body),
       signal: options?.signal,
     });
@@ -247,7 +254,10 @@ export const collabSplitApi = {
   async cancel(id: string, options?: SplitWriteOptions): Promise<SplitBatch> {
     const raw = await api.request(batchPath(id, "/cancel"), {
       method: "POST",
-      headers: writeHeaders(options?.tenantId, { idempotencyKey: options?.idempotencyKey }),
+      headers: writeHeaders(options?.tenantId, {
+        idempotencyKey: options?.idempotencyKey,
+        ifMatch: quotedRev(options?.ifMatch),
+      }),
       body: JSON.stringify({}),
       signal: options?.signal,
     });
@@ -261,7 +271,10 @@ export const collabSplitApi = {
   ): Promise<SplitBatch> {
     const raw = await api.request(batchPath(id, "/confirm"), {
       method: "POST",
-      headers: writeHeaders(options?.tenantId, { idempotencyKey: options?.idempotencyKey }),
+      headers: writeHeaders(options?.tenantId, {
+        idempotencyKey: options?.idempotencyKey,
+        ifMatch: quotedRev(options?.ifMatch),
+      }),
       body: JSON.stringify({ tree_hash: input.tree_hash, snapshot_hash: input.snapshot_hash }),
       signal: options?.signal,
     });

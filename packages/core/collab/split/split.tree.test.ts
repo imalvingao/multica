@@ -256,8 +256,26 @@ describe("split tree validation", () => {
     node("s1", "story", "e1", { title: "Story", type: "user_story" }),
   ];
 
-  it("accepts a valid tree", () => {
-    expect(validateSplitTree({ nodes: base(), steps: STEPS, includeChildren: false, sourceKind: "requirement" })).toEqual([]);
+  it("accepts a valid tree and flags incomplete selected layers", () => {
+    expect(
+      validateSplitTree({
+        nodes: base(),
+        steps: STEPS.slice(0, 2),
+        includeChildren: false,
+        sourceKind: "requirement",
+      }),
+    ).toEqual([]);
+    const missingPrimary = validateSplitTree({
+      nodes: base(),
+      steps: STEPS,
+      includeChildren: false,
+      sourceKind: "requirement",
+    });
+    expect(missingPrimary).toContainEqual({
+      local_id: "s1",
+      field: "nodes",
+      code: "MISSING_PRIMARY",
+    });
   });
 
   it("requires a non-empty tree on confirm but allows empty drafts", () => {

@@ -25,6 +25,9 @@ import {
   effectiveSplitSteps,
   isManualOnlySteps,
   setSplitStepAgent,
+  splitAvailableStepOptions,
+  splitAvailableSteps,
+  splitStepsToEndpoint,
   splitAttemptRun,
   splitGenerationErrorKey,
   splitLatestFailedAttempt,
@@ -46,10 +49,41 @@ const CHOICES: SplitStep[] = [
 ];
 
 describe("split step selection helpers", () => {
-  it("derives default step choices from server options", () => {
+  it("defaults to the next layer and extends through the chosen endpoint", () => {
     const server = createSplitMockServer();
-    expect(defaultSplitSteps({ steps: server.getOptions().steps })).toEqual(SPLIT_FIXTURE_STEPS);
+    const options = server.getOptions();
+    expect(defaultSplitSteps({ steps: options.steps })).toEqual([
+      { kind: "epic", agent_id: SPLIT_FIXTURE_IDS.agentEpic },
+    ]);
     expect(defaultSplitSteps(null)).toEqual([]);
+
+    const all = splitAvailableSteps(options, "requirement", false);
+    expect(all).toEqual(SPLIT_FIXTURE_STEPS);
+    expect(splitStepsToEndpoint(all, "story")).toEqual(SPLIT_FIXTURE_STEPS.slice(0, 2));
+    expect(splitStepsToEndpoint(all, "issue")).toEqual(SPLIT_FIXTURE_STEPS);
+    expect(splitStepsToEndpoint(all, null)).toEqual(SPLIT_FIXTURE_STEPS.slice(0, 1));
+
+    // Execution sub-issues join the available layers only when enabled.
+    expect(splitAvailableStepOptions(options, "requirement", false).map((step) => step.kind)).toEqual([
+      "epic",
+      "story",
+      "issue",
+    ]);
+    expect(splitAvailableStepOptions(options, "requirement", true).map((step) => step.kind)).toEqual([
+      "epic",
+      "story",
+      "issue",
+      "sub_issue",
+    ]);
+    const storyOptions = { steps: [{ kind: "issue" as const, default_agent_id: null, manual_allowed: true }] };
+    expect(splitAvailableStepOptions(storyOptions, "story", false).map((step) => step.kind)).toEqual(["issue"]);
+    expect(splitAvailableStepOptions(storyOptions, "story", true).map((step) => step.kind)).toEqual([
+      "issue",
+      "sub_issue",
+    ]);
+    expect(splitAvailableStepOptions(storyOptions, "story", true, SPLIT_FIXTURE_IDS.existingEpic).map((step) => step.kind)).toEqual([
+      "issue",
+    ]);
   });
 
   it("lists source layer kinds and honours the include-children switch", () => {

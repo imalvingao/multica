@@ -312,10 +312,7 @@ describe("split mock snapshot rotation (B2 contract substitute)", () => {
   });
 
   it("rejects confirm on the old snapshot with 409 BASELINE_CHANGED and keeps the old draft readable", async () => {
-    const epicSteps = [
-      { kind: "story" as const, agent_id: null },
-      { kind: "issue" as const, agent_id: null },
-    ];
+    const epicSteps = [{ kind: "story" as const, agent_id: null }];
     server.setOptions({
       prefill: {
         ...server.getOptions().prefill,

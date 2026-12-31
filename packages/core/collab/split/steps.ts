@@ -39,14 +39,72 @@ export function splitStepKindsForSource(
   return kinds;
 }
 
-/** Default step choices derived from the server-provided options. */
-export function defaultSplitSteps(
+/**
+ * Layer options a source exposes at start. Server options stop at the primary
+ * issue layer; when execution sub-issues are explicitly enabled, the
+ * `sub_issue` layer becomes selectable too (contract §3.3 permits it with
+ * `include_children: true`).
+ */
+export function splitAvailableStepOptions(
   options: Pick<SplitOptions, "steps"> | null | undefined,
+  sourceKind: SplitSourceKind,
+  includeChildren: boolean,
+  existingPrimaryId?: string | null,
+): SplitOptions["steps"] {
+  const base = options?.steps ?? [];
+  if (!includeChildren || existingPrimaryId || base.length === 0) return base;
+  if (base.some((step) => step.kind === "sub_issue")) return base;
+  const expected = splitStepKindsForSource(sourceKind, false, existingPrimaryId);
+  return base[base.length - 1]?.kind === "issue" && expected.includes("issue")
+    ? [...base, { kind: "sub_issue", default_agent_id: null, manual_allowed: true }]
+    : base;
+}
+
+/** Default step choices for every available layer, before endpoint slicing. */
+export function splitAvailableSteps(
+  options: Pick<SplitOptions, "steps"> | null | undefined,
+  sourceKind: SplitSourceKind,
+  includeChildren: boolean,
+  existingPrimaryId?: string | null,
 ): SplitStep[] {
-  return (options?.steps ?? []).map((step) => ({
+  return splitAvailableStepOptions(options, sourceKind, includeChildren, existingPrimaryId).map((step) => ({
     kind: step.kind,
     agent_id: step.default_agent_id ?? null,
   }));
+}
+
+/** Default endpoint is the layer directly below the source (ARC-MUL-372 §3.4). */
+export function defaultSplitEndpoint(
+  options: Pick<SplitOptions, "steps"> | null | undefined,
+): SplitKind | null {
+  return options?.steps[0]?.kind ?? null;
+}
+
+/** Prefix of step choices ending at the chosen endpoint layer. */
+export function splitStepsToEndpoint(
+  steps: readonly SplitStep[],
+  endpointKind: SplitKind | null,
+): SplitStep[] {
+  if (steps.length === 0) return [];
+  const index = endpointKind ? steps.findIndex((step) => step.kind === endpointKind) : -1;
+  return (index >= 0 ? steps.slice(0, index + 1) : steps.slice(0, 1)).map((step) => ({ ...step }));
+}
+
+/**
+ * Default step choices derived from the server-provided options: only the
+ * next layer, so confirming the default tree does not require filling deeper
+ * layers the user did not opt into.
+ */
+export function defaultSplitSteps(
+  options: Pick<SplitOptions, "steps"> | null | undefined,
+): SplitStep[] {
+  return splitStepsToEndpoint(
+    (options?.steps ?? []).map((step) => ({
+      kind: step.kind,
+      agent_id: step.default_agent_id ?? null,
+    })),
+    defaultSplitEndpoint(options),
+  );
 }
 
 /**

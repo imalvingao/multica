@@ -123,6 +123,24 @@ export function splitFixtureNodes(): SplitNode[] {
         comment: null,
       },
     },
+    {
+      local_id: "i1",
+      parent_local_id: "s1",
+      kind: "issue",
+      reason: "Primary issue implementing the story",
+      fields: {
+        title: "Implement project filter",
+        description: "Return only records from the active project",
+        criteria: ["The active project filter applies on every list view"],
+        type: null,
+        priority: "high",
+        owner: { type: "user", id: SPLIT_FIXTURE_IDS.user },
+        followers: [SPLIT_FIXTURE_IDS.follower],
+        solution_refs: [SPLIT_FIXTURE_IDS.solution1, SPLIT_FIXTURE_IDS.solution2],
+        custom: {},
+        comment: null,
+      },
+    },
   ];
 }
 

@@ -424,12 +424,28 @@ export function defaultSplitPolicyConfig(): SplitPolicyConfig {
   };
 }
 
+
+/**
+ * Collab HTTP responses are wrapped in `{data, allowed_actions, trace_id}`.
+ * Split clients parse the domain payload, so unwrap the envelope when present
+ * while still accepting unwrapped payloads (mocks, legacy responses).
+ */
+export function unwrapSplitEnvelope(raw: unknown): unknown {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if ("data" in obj && ("trace_id" in obj || "allowed_actions" in obj)) {
+      return obj.data;
+    }
+  }
+  return raw;
+}
+
 export function parseSplitPolicy(
   data: unknown,
   endpoint = "GET /templates/{id}/split-policy",
 ): SplitPolicyRecord {
   return parseWithFallback(
-    data,
+    unwrapSplitEnvelope(data),
     SplitPolicyRecordSchema,
     { rev: 0, config: defaultSplitPolicyConfig() },
     { endpoint },
@@ -441,7 +457,7 @@ export function parseSplitRetryEvent(
   endpoint = "POST /split/events/{id}/retry",
 ): SplitRetryEventResult {
   return parseWithFallback(
-    data,
+    unwrapSplitEnvelope(data),
     SplitRetryEventSchema,
     { event_id: "", status: "queued" },
     { endpoint },
@@ -449,18 +465,18 @@ export function parseSplitRetryEvent(
 }
 
 export function parseSplitBatch(data: unknown, endpoint = "split batch"): SplitBatch {
-  return parseWithFallback(data, SplitBatchSchema, emptySplitBatch(), { endpoint });
+  return parseWithFallback(unwrapSplitEnvelope(data), SplitBatchSchema, emptySplitBatch(), { endpoint });
 }
 
 export function parseSplitOptions(
   data: unknown,
   endpoint = "GET /split/options",
 ): SplitOptions {
-  return parseWithFallback(data, SplitOptionsSchema, emptySplitOptions(), { endpoint });
+  return parseWithFallback(unwrapSplitEnvelope(data), SplitOptionsSchema, emptySplitOptions(), { endpoint });
 }
 
 export function parseSplitTrace(data: unknown, endpoint = "GET /split/trace"): SplitTrace {
-  return parseWithFallback(data, SplitTraceSchema, emptySplitTrace(), { endpoint });
+  return parseWithFallback(unwrapSplitEnvelope(data), SplitTraceSchema, emptySplitTrace(), { endpoint });
 }
 
 export function isSplitKind(value: string): value is SplitKind {

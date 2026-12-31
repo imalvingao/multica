@@ -25,6 +25,7 @@ import {
 import {
   SPLIT_POLL_BASE_MS,
   SPLIT_POLL_MAX_MS,
+  clearSplitBatches,
   clearSplitCache,
   clearSplitSession,
   invalidateSplitSuccess,
@@ -245,6 +246,29 @@ describe("split cache invalidation and clearing", () => {
     expect(qc.getQueryData(other)).toEqual({ items: [] });
   });
 
+  it("clears candidate batches on panel unmount without evicting host options and trace", () => {
+    const qc = new QueryClient();
+    const batchA = splitKeys.batch(CTX_A, "batch-a");
+    const optionsA = splitKeys.options(CTX_A, "requirement", "req-1");
+    const traceA = splitKeys.trace(CTX_A, "requirement", "req-1");
+    const batchB = splitKeys.batch(CTX_B, "batch-b");
+    qc.setQueryData(batchA, { id: "batch-a" });
+    qc.setQueryData(batchB, { id: "batch-b" });
+    qc.setQueryData(optionsA, { steps: [] });
+    qc.setQueryData(traceA, { nodes: [] });
+
+    clearSplitBatches(qc, CTX_A);
+    expect(qc.getQueryData(batchA)).toBeUndefined();
+    expect(qc.getQueryData(optionsA)).toEqual({ steps: [] });
+    expect(qc.getQueryData(traceA)).toEqual({ nodes: [] });
+    expect(qc.getQueryData(batchB)).toEqual({ id: "batch-b" });
+
+    clearSplitBatches(qc);
+    expect(qc.getQueryData(batchB)).toBeUndefined();
+    expect(qc.getQueryData(optionsA)).toEqual({ steps: [] });
+    expect(qc.getQueryData(traceA)).toEqual({ nodes: [] });
+  });
+
   it("clears cache and offline drafts for one context on session exit", () => {
     const storage = createMemoryStorage();
     setSplitDraftStorage(storage);
@@ -289,7 +313,7 @@ describe("split offline drafts", () => {
     expect(loaded?.treeHash).toBe("hash-3");
     expect(loaded?.includeChildren).toBe(false);
     expect(loaded?.idempotencyKey).toBe(saved.idempotencyKey);
-    expect(loaded?.nodes.map((node) => node.local_id)).toEqual(["e1", "s1"]);
+    expect(loaded?.nodes.map((node) => node.local_id)).toEqual(["e1", "s1", "i1"]);
     expect(loaded?.nodes[1]?.review_pending).toBe(true);
     expect(loaded?.nodes[0]?.fields.title).toBe("Project filtering");
     expect(loaded?.steps).toEqual(SPLIT_FIXTURE_MANUAL_STEPS);

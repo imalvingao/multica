@@ -71,6 +71,8 @@
     "committed": "Confirmado"
   },
   "steps_title": "Camadas",
+  "endpoint_label": "Camada final",
+  "endpoint_hint": "A próxima camada é o final padrão. Escolha uma camada mais profunda para incluí-la nesta divisão.",
   "step_manual": "Preenchimento manual",
   "step_agent": "Agente: {{name}}",
   "step_unknown": "Agente",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "Escolha um responsável válido.",
       "MULTIPLE_PRIMARY": "Uma história pode ter apenas uma issue principal.",
       "INVALID_STEPS": "A sequência de camadas não corresponde à origem.",
+      "MISSING_LAYER": "Adicione pelo menos um nó para a primeira camada selecionada.",
+      "MISSING_CHILD": "Este nó precisa de pelo menos um filho na próxima camada selecionada.",
+      "MISSING_PRIMARY": "Cada história na camada issue selecionada precisa de exatamente um issue principal.",
+      "LAYER_INVALID": "Este nó pertence a uma camada que não está selecionada.",
       "GENERIC": "Este nó precisa de atenção."
     }
   },

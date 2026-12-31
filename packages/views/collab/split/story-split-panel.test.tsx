@@ -167,7 +167,10 @@ describe("StorySplitPanel story detail entry (AC3)", () => {
       (request) => request.path.endsWith("/split/batches"),
     )!.body as Record<string, unknown>;
     expect(createBody.include_children).toBe(true);
-    expect(createBody.steps).toEqual([{ kind: "issue", agent_id: null }]);
+    expect(createBody.steps).toEqual([
+      { kind: "issue", agent_id: null },
+      { kind: "sub_issue", agent_id: null },
+    ]);
 
     const result = screen.getByTestId("split-result-list");
     expect(result.textContent).toContain(primary?.code ?? "");

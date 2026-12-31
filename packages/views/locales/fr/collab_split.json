@@ -71,6 +71,8 @@
     "committed": "Validé"
   },
   "steps_title": "Niveaux",
+  "endpoint_label": "Couche finale",
+  "endpoint_hint": "La couche suivante est la fin par défaut. Choisissez une couche plus profonde pour l’inclure dans cette division.",
   "step_manual": "Préremplissage manuel",
   "step_agent": "Agent : {{name}}",
   "step_unknown": "Agent",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "Choisissez un responsable valide.",
       "MULTIPLE_PRIMARY": "Une histoire ne peut avoir qu'un seul ticket principal.",
       "INVALID_STEPS": "La chaîne des niveaux ne correspond pas à la source.",
+      "MISSING_LAYER": "Ajoutez au moins un nœud pour la première couche sélectionnée.",
+      "MISSING_CHILD": "Ce nœud a besoin d’au moins un enfant dans la couche sélectionnée suivante.",
+      "MISSING_PRIMARY": "Chaque histoire de la couche issue sélectionnée a besoin d’exactement un issue principal.",
+      "LAYER_INVALID": "Ce nœud appartient à une couche qui n’est pas sélectionnée.",
       "GENERIC": "Ce nœud requiert votre attention."
     }
   },

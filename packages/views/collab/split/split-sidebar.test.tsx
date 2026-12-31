@@ -200,6 +200,7 @@ describe("SplitSidebarPanel", () => {
     const server = createSplitMockServer();
     const { qc, onCommitted } = renderPanel(server);
 
+    await pickEndpoint(user, /^Story$/);
     await user.click(await screen.findByTestId("split-start-manual"));
     await screen.findByTestId("split-tree-empty");
     expect(screen.getByTestId("split-status").textContent).toBe("In review");
@@ -260,6 +261,8 @@ describe("SplitSidebarPanel", () => {
     expect(confirmRequests).toHaveLength(1);
     const confirmEntry = confirmRequests[0]!;
     expect(confirmEntry.status).toBe(200);
+    // Confirm must carry the post-save rev; the server rejects a missing If-Match.
+    expect(confirmEntry.ifMatch).toBe('"2"');
     expect(Object.keys(confirmEntry.body as object).sort()).toEqual([
       "snapshot_hash",
       "tree_hash",
@@ -299,9 +302,7 @@ describe("SplitSidebarPanel", () => {
     const body = createRequests[0]!.body as {
       steps: Array<{ kind: string; agent_id: string | null }>;
     };
-    expect(body.steps.map((step) => step.agent_id)).toEqual(
-      SPLIT_FIXTURE_STEPS.map((step) => step.agent_id),
-    );
+    expect(body.steps).toEqual([SPLIT_FIXTURE_STEPS[0]]);
     expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)?.status).toBe("generating");
 
     server.completeGeneration(SPLIT_FIXTURE_IDS.batch, splitFixtureNodes());
@@ -645,7 +646,7 @@ describe("SplitSidebarPanel", () => {
     expect(confirmRequests).toHaveLength(2);
     expect(confirmRequests[1]!.status).toBe(200);
     expect(confirmRequests[1]!.idempotencyKey).toBe(key);
-    expect(server.createdObjects()).toHaveLength(2);
+    expect(server.createdObjects()).toHaveLength(3);
     expect(onCommitted).toHaveBeenCalledTimes(1);
     expect(server.audit).toHaveLength(2);
     const committedAudit = server.audit[1]!;
@@ -653,13 +654,13 @@ describe("SplitSidebarPanel", () => {
     expect(committedAudit.idempotency_key).toBe(key);
     expect(committedAudit.actor).toBe(SPLIT_FIXTURE_IDS.user);
     expect(committedAudit.run_ids).toEqual([SPLIT_FIXTURE_IDS.run]);
-    expect(committedAudit.result_ids).toHaveLength(2);
+    expect(committedAudit.result_ids).toHaveLength(3);
     expect(new Set(server.createdObjects().map((item) => item.id))).toEqual(
       new Set(committedAudit.result_ids),
     );
   });
 
-  it("drops cached split queries on unmount while keeping the offline draft", async () => {
+  it("drops cached split batches on unmount while keeping host reads and the offline draft", async () => {
     const server = createSplitMockServer();
     server.seedBatch({
       id: SPLIT_FIXTURE_IDS.batch,
@@ -679,9 +680,15 @@ describe("SplitSidebarPanel", () => {
     });
     const { qc, unmount } = renderPanel(server, { batchId: SPLIT_FIXTURE_IDS.batch });
     await screen.findByTestId("split-node-e1");
+    const optionsKey = splitKeys.options(CONTEXT, "requirement", SPLIT_FIXTURE_IDS.requirement);
+    const traceKey = [...splitKeys.trace(CONTEXT, "requirement", SPLIT_FIXTURE_IDS.requirement), ""] as const;
+    qc.setQueryData(traceKey, { nodes: [], edges: [] });
     expect(qc.getQueryData(splitKeys.batch(CONTEXT, SPLIT_FIXTURE_IDS.batch))).toBeTruthy();
+    expect(qc.getQueryData(optionsKey)).toBeTruthy();
     unmount();
     expect(qc.getQueryData(splitKeys.batch(CONTEXT, SPLIT_FIXTURE_IDS.batch))).toBeUndefined();
+    expect(qc.getQueryData(optionsKey)).toBeTruthy();
+    expect(qc.getQueryData(traceKey)).toEqual({ nodes: [], edges: [] });
     expect(loadSplitOfflineDraft(CONTEXT, SPLIT_FIXTURE_IDS.batch)).not.toBeNull();
   });
 
@@ -694,11 +701,20 @@ describe("SplitSidebarPanel", () => {
     await user.click(await screen.findByRole("option", { name: optionName }));
   }
 
+  async function pickEndpoint(
+    user: ReturnType<typeof userEvent.setup>,
+    optionName: RegExp,
+  ) {
+    await user.click(await screen.findByTestId("split-endpoint"));
+    await user.click(await screen.findByRole("option", { name: optionName }));
+  }
+
   it("lets the user switch agents per layer and sends the chosen steps", async () => {
     const user = userEvent.setup();
     const server = createSplitMockServer();
     renderPanel(server);
 
+    await pickEndpoint(user, /^Issue$/);
     await pickStepAgent(user, "epic", /Story Bot/);
     await pickStepAgent(user, "story", /Issue Bot/);
     await pickStepAgent(user, "issue", /Epic Bot/);
@@ -723,6 +739,7 @@ describe("SplitSidebarPanel", () => {
     const server = createSplitMockServer();
     renderPanel(server);
 
+    await pickEndpoint(user, /^Issue$/);
     await pickStepAgent(user, "story", /Manual prefill/);
     const issueSelect = screen.getByTestId("split-step-agent-issue") as HTMLButtonElement;
     expect(issueSelect.disabled).toBe(true);
@@ -765,13 +782,14 @@ describe("SplitSidebarPanel", () => {
     const body = requestsOf(server, "POST", "/batches")[0]!.body as {
       steps: Array<{ kind: string; agent_id: string | null }>;
     };
-    expect(body.steps.every((step) => step.agent_id === null)).toBe(true);
+    expect(body.steps).toEqual([{ kind: "epic", agent_id: null }]);
   });
 
   it("keeps polling across generated layers with distinct agents and shows run links", async () => {
     const user = userEvent.setup();
     const server = createSplitMockServer();
     renderPanel(server);
+    await pickEndpoint(user, /^Issue$/);
     await user.click(await screen.findByTestId("split-start-agent"));
     await screen.findByTestId("split-polling");
 
@@ -880,7 +898,9 @@ describe("SplitSidebarPanel", () => {
     expect(putBody.nodes.find((node) => node.local_id === "e1")?.fields.title).toBe(
       "Edited epic before retry",
     );
-    const generateBody = requestsOf(server, "POST", "/generate")[0]!.body as {
+    const generateRequest = requestsOf(server, "POST", "/generate")[0]!;
+    expect(generateRequest.ifMatch).toBe('"2"');
+    const generateBody = generateRequest.body as {
       step: string;
       retry_of?: number;
     };
@@ -969,6 +989,8 @@ describe("SplitSidebarPanel", () => {
     expect(screen.queryByTestId("split-polling")).toBeNull();
     expect(screen.getByTestId("split-attempts").textContent).toContain("CANCELLED");
     expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)?.status).toBe("review");
+    const cancelRequest = requestsOf(server, "POST", "/cancel")[0]!;
+    expect(cancelRequest.ifMatch).toMatch(/^"\d+"$/);
     const afterCancel = requestsOf(server, "GET", SPLIT_FIXTURE_IDS.batch).length;
     await new Promise((resolve) => setTimeout(resolve, 2200));
     expect(requestsOf(server, "GET", SPLIT_FIXTURE_IDS.batch).length).toBe(afterCancel);

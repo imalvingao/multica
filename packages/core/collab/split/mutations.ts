@@ -108,6 +108,7 @@ export function useSaveSplitTree(
 }
 
 export interface GenerateSplitVars {
+  rev: number;
   step: SplitKind;
   retry_of?: number;
   idempotencyKey?: string;
@@ -127,7 +128,7 @@ export function useGenerateSplit(
           collabSplitApi.generate(
             batchId,
             { step: vars.step, retry_of: vars.retry_of },
-            { tenantId: ctx.tenantId, idempotencyKey },
+            { tenantId: ctx.tenantId, idempotencyKey, ifMatch: vars.rev },
           ),
         retry,
       );
@@ -137,6 +138,7 @@ export function useGenerateSplit(
 }
 
 export interface CancelSplitVars {
+  rev: number;
   idempotencyKey?: string;
 }
 
@@ -147,13 +149,14 @@ export function useCancelSplit(
 ) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (vars: CancelSplitVars = {}) => {
+    mutationFn: (vars: CancelSplitVars) => {
       const idempotencyKey = vars.idempotencyKey ?? newSplitIdempotencyKey();
       return withSplitRetry(
         () =>
           collabSplitApi.cancel(batchId, {
             tenantId: ctx.tenantId,
             idempotencyKey,
+            ifMatch: vars.rev,
           }),
         retry,
       );
@@ -163,6 +166,7 @@ export function useCancelSplit(
 }
 
 export interface ConfirmSplitVars {
+  rev: number;
   tree_hash: string;
   snapshot_hash: string;
   idempotencyKey?: string;
@@ -187,7 +191,7 @@ export function useConfirmSplit(
           collabSplitApi.confirm(
             batchId,
             { tree_hash: vars.tree_hash, snapshot_hash: vars.snapshot_hash },
-            { tenantId: ctx.tenantId, idempotencyKey },
+            { tenantId: ctx.tenantId, idempotencyKey, ifMatch: vars.rev },
           ),
         retry,
       );

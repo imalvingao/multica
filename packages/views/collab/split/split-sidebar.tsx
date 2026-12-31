@@ -24,10 +24,11 @@ import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import {
   buildSplitSolutionLock,
   canStartWithAgents,
-  clearSplitCache,
+  clearSplitBatches,
   clearSplitOfflineDraft,
   collabSplitApi,
   createSplitTreeState,
+  defaultSplitEndpoint,
   defaultSplitSteps,
   detectSplitSolutionConflict,
   effectiveSplitSteps,
@@ -40,11 +41,14 @@ import {
   remapSplitSolutionNodes,
   setSplitStepAgent,
   splitAttemptRun,
+  splitAvailableStepOptions,
+  splitAvailableSteps,
   splitContextKey,
   splitErrorCode,
   splitKeys,
   splitLatestFailedAttempt,
   splitStepsPausedAt,
+  splitStepsToEndpoint,
   toEditableNodes,
   toWireNodes,
   useCancelSplit,
@@ -268,6 +272,7 @@ export function SplitSidebarPanel({
   >(new Map());
   const [switchingManual, setSwitchingManual] = React.useState(false);
   const [stepChoices, setStepChoices] = React.useState<SplitStep[]>([]);
+  const [endpointKind, setEndpointKind] = React.useState<SplitKind | null>(null);
   const stepChoicesKeyRef = React.useRef("");
   const confirmKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
   const contextRef = React.useRef(context);
@@ -351,11 +356,12 @@ export function SplitSidebarPanel({
   const cancelMutation = useCancelSplit(context, batch?.id ?? batchId ?? "", retry);
   const confirmMutation = useConfirmSplit(context, batch?.id ?? batchId ?? "", retry);
 
-  // Drop cached split queries when this panel context goes away; offline
-  // drafts intentionally survive so a disconnected edit can be recovered.
+  // Drop cached candidate batches when this panel context goes away; host
+  // reads (options, trace) and offline drafts survive for the page and for
+  // disconnected recovery.
   React.useEffect(() => {
     return () => {
-      clearSplitCache(queryClient, contextRef.current);
+      clearSplitBatches(queryClient, contextRef.current);
     };
   }, [queryClient, ctxKey]);
 
@@ -477,16 +483,49 @@ export function SplitSidebarPanel({
 
   // Per-step agent choices live in local state so switching one layer keeps
   // the other choices; `effectiveSplitSteps` pauses at the first manual layer.
+  // The default endpoint is the layer directly below the source; the user can
+  // extend it up to the main issue (and sub-issues when enabled).
+  const availableStepOptions = React.useMemo(
+    () => splitAvailableStepOptions(options, source.kind, includeChildren, existingPrimaryId),
+    [options, source.kind, includeChildren, existingPrimaryId],
+  );
+  const availableSteps = React.useMemo(
+    () => splitAvailableSteps(options, source.kind, includeChildren, existingPrimaryId),
+    [options, source.kind, includeChildren, existingPrimaryId],
+  );
   const stepChoicesKey = `${source.kind}:${source.id}:${options?.source_rev ?? ""}:${options?.snapshot_hash ?? ""}:${startSteps ? startSteps.map((s) => `${s.kind}=${s.agent_id ?? ""}`).join(",") : ""}`;
   React.useEffect(() => {
     if (stepChoicesKeyRef.current === stepChoicesKey && stepChoices.length > 0) return;
     stepChoicesKeyRef.current = stepChoicesKey;
-    setStepChoices(startSteps ? startSteps.map((step) => ({ ...step })) : defaultSplitSteps(options));
+    setStepChoices(startSteps ? startSteps.map((step) => ({ ...step })) : availableSteps);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stepChoicesKey]);
+  const resolvedStepChoices = React.useMemo<SplitStep[]>(() => {
+    if (startSteps) return startSteps;
+    if (availableSteps.length === 0) {
+      return stepChoices.length > 0 ? stepChoices : defaultSplitSteps(options);
+    }
+    return availableSteps.map((fallback) => {
+      const chosen = stepChoices.find((step) => step.kind === fallback.kind);
+      return {
+        kind: fallback.kind,
+        agent_id: chosen ? chosen.agent_id ?? null : fallback.agent_id ?? null,
+      };
+    });
+  }, [startSteps, availableSteps, stepChoices, options]);
+  const effectiveEndpoint = React.useMemo<SplitKind | null>(() => {
+    if (startSteps) return startSteps[startSteps.length - 1]?.kind ?? null;
+    if (endpointKind && availableStepOptions.some((step) => step.kind === endpointKind)) {
+      return endpointKind;
+    }
+    if (endpointKind === "sub_issue" && availableStepOptions.some((step) => step.kind === "issue")) {
+      return "issue";
+    }
+    return availableStepOptions[0]?.kind ?? defaultSplitEndpoint(options);
+  }, [startSteps, endpointKind, availableStepOptions, options]);
   const chosenSteps = React.useMemo<SplitStep[]>(
-    () => (stepChoices.length > 0 ? stepChoices : startSteps ?? defaultSplitSteps(options)),
-    [stepChoices, startSteps, options],
+    () => (startSteps ? startSteps.map((step) => ({ ...step })) : splitStepsToEndpoint(resolvedStepChoices, effectiveEndpoint)),
+    [startSteps, resolvedStepChoices, effectiveEndpoint],
   );
   const effectiveStepChoices = React.useMemo(() => effectiveSplitSteps(chosenSteps), [chosenSteps]);
   const pausedLayer = splitStepsPausedAt(chosenSteps);
@@ -507,10 +546,23 @@ export function SplitSidebarPanel({
     !!agentId && agents.some((agent) => agent.id === agentId);
 
   function chooseStepAgent(kind: SplitKind, agentId: string | null) {
-    setStepChoices((current) => {
-      const base = current.length > 0 ? current : startSteps ?? defaultSplitSteps(options);
-      return setSplitStepAgent(base, kind, agentId);
-    });
+    setStepChoices(setSplitStepAgent(resolvedStepChoices, kind, agentId));
+  }
+
+  function handleIncludeChildrenChange(next: boolean) {
+    setIncludeChildren(next);
+    if (startSteps) return;
+    if (
+      next &&
+      effectiveEndpoint === "issue" &&
+      splitAvailableStepOptions(options, source.kind, true, existingPrimaryId).some(
+        (step) => step.kind === "sub_issue",
+      )
+    ) {
+      setEndpointKind("sub_issue");
+    } else if (!next && effectiveEndpoint === "sub_issue") {
+      setEndpointKind("issue");
+    }
   }
 
   function runHrefFor(attempt: SplitAttempt): string | undefined {
@@ -615,6 +667,7 @@ export function SplitSidebarPanel({
           : newSplitIdempotencyKey();
       confirmKeyRef.current = { signature, key };
       const committed = await confirmMutation.mutateAsync({
+        rev: saved.rev,
         tree_hash: treeHash,
         snapshot_hash: snapshot,
         idempotencyKey: key,
@@ -640,8 +693,9 @@ export function SplitSidebarPanel({
     try {
       // Retrying or regenerating must keep reviewed and edited content: save
       // the local edits first so the server only fills the missing layer.
+      let current = batch;
       if (dirty && editableStatus) {
-        await saveMutation.mutateAsync({
+        current = await saveMutation.mutateAsync({
           rev: batch.rev,
           nodes: treeState.nodes,
           steps: batch.steps,
@@ -650,6 +704,7 @@ export function SplitSidebarPanel({
         });
       }
       await generateMutation.mutateAsync({
+        rev: current.rev,
         step: step.kind,
         ...(retryOf !== undefined ? { retry_of: retryOf } : {}),
       });
@@ -695,7 +750,7 @@ export function SplitSidebarPanel({
     if (!batch) return;
     setActionError(null);
     try {
-      await cancelMutation.mutateAsync({});
+      await cancelMutation.mutateAsync({ rev: batch.rev });
     } catch (error) {
       setActionError(error);
     }
@@ -987,6 +1042,39 @@ export function SplitSidebarPanel({
             <>
               <SplitSection title={t(($) => $.steps_title)}>
                 <p className="text-caption text-muted-foreground">{t(($) => $.step_switch)}</p>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="split-endpoint" className="text-caption">
+                    {t(($) => $.endpoint_label)}
+                  </Label>
+                  <Select
+                    items={availableStepOptions.map((step) => ({
+                      value: step.kind,
+                      label: kindLabel(t, step.kind),
+                    }))}
+                    value={effectiveEndpoint ?? ""}
+                    disabled={createMutation.isPending || availableStepOptions.length === 0}
+                    onValueChange={(next) => setEndpointKind(next as SplitKind)}
+                  >
+                    <SelectTrigger
+                      id="split-endpoint"
+                      className="w-56"
+                      data-testid="split-endpoint"
+                      aria-label={t(($) => $.endpoint_label)}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {availableStepOptions.map((step) => (
+                        <SelectItem key={step.kind} value={step.kind}>
+                          {kindLabel(t, step.kind)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-caption text-muted-foreground" data-testid="split-endpoint-hint">
+                    {t(($) => $.endpoint_hint)}
+                  </p>
+                </div>
                 <ul className="flex flex-col gap-2" data-testid="split-step-list">
                   {chosenSteps.map((step, index) => {
                     const pausedIndex = pausedLayer
@@ -1089,7 +1177,7 @@ export function SplitSidebarPanel({
                 <label className="flex items-center gap-2 text-caption">
                   <Checkbox
                     checked={includeChildren}
-                    onCheckedChange={(checked) => setIncludeChildren(checked === true)}
+                    onCheckedChange={(checked) => handleIncludeChildrenChange(checked === true)}
                     data-testid="split-start-include-children"
                   />
                   <span>{t(($) => $.tree.children_toggle)}</span>
@@ -1336,7 +1424,7 @@ export function SplitSidebarPanel({
                 selectedId={selectedId}
                 onSelect={setSelectedId}
                 includeChildren={includeChildren}
-                onIncludeChildrenChange={(value) => setIncludeChildren(value)}
+                onIncludeChildrenChange={handleIncludeChildrenChange}
                 editable={
                   editableStatus &&
                   !savingForConfirm &&

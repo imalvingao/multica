@@ -71,6 +71,8 @@
     "committed": "확정됨"
   },
   "steps_title": "계층",
+  "endpoint_label": "종료 계층",
+  "endpoint_hint": "기본 종료 계층은 다음 계층입니다. 더 깊은 계층을 선택하면 이 분할에 포함됩니다.",
   "step_manual": "수동 사전 입력",
   "step_agent": "에이전트: {{name}}",
   "step_unknown": "에이전트",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "올바른 담당자를 선택하세요.",
       "MULTIPLE_PRIMARY": "한 스토리에는 주요 issue를 하나만 둘 수 있습니다.",
       "INVALID_STEPS": "계층 순서가 원본과 맞지 않습니다.",
+      "MISSING_LAYER": "선택한 첫 계층에 노드를 하나 이상 추가하세요.",
+      "MISSING_CHILD": "이 노드에는 다음 선택 계층에 하위 노드가 하나 이상 필요합니다.",
+      "MISSING_PRIMARY": "issue 계층을 선택한 경우 각 스토리에 기본 issue가 정확히 하나 필요합니다.",
+      "LAYER_INVALID": "이 노드는 선택되지 않은 계층에 속합니다.",
       "GENERIC": "이 노드를 확인해야 합니다."
     }
   },

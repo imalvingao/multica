@@ -71,6 +71,8 @@
     "committed": "已提交"
   },
   "steps_title": "分层",
+  "endpoint_label": "终点层",
+  "endpoint_hint": "默认终点为下一层；选择更深的层可将其纳入本次拆分。",
   "step_manual": "手工预填",
   "step_agent": "智能体：{{name}}",
   "step_unknown": "智能体",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "请选择合法的负责人。",
       "MULTIPLE_PRIMARY": "每个故事只能有一个主 issue。",
       "INVALID_STEPS": "分层链路与来源不匹配。",
+      "MISSING_LAYER": "请为选中的第一层至少添加一个节点。",
+      "MISSING_CHILD": "该节点需要在下一选中层至少有一个子节点。",
+      "MISSING_PRIMARY": "选中 issue 层时，每个故事需恰好有一个主 issue。",
+      "LAYER_INVALID": "该节点所属的层未被选中。",
       "GENERIC": "该节点需要处理。"
     }
   },

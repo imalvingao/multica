@@ -71,6 +71,8 @@
     "committed": "確定済み"
   },
   "steps_title": "レイヤー",
+  "endpoint_label": "終了レイヤー",
+  "endpoint_hint": "既定の終了は次のレイヤーです。より深いレイヤーを選ぶと、この分割に含まれます。",
   "step_manual": "手動プリフィル",
   "step_agent": "エージェント: {{name}}",
   "step_unknown": "エージェント",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "有効な担当者を選択してください。",
       "MULTIPLE_PRIMARY": "1 つのストーリーに主 issue は 1 件までです。",
       "INVALID_STEPS": "レイヤーの並びがソースと一致しません。",
+      "MISSING_LAYER": "選択した最初のレイヤーにノードを少なくとも 1 つ追加してください。",
+      "MISSING_CHILD": "このノードには、次に選択したレイヤーに子ノードが少なくとも 1 つ必要です。",
+      "MISSING_PRIMARY": "issue レイヤーを選択した場合、各ストーリーには主 issue がちょうど 1 つ必要です。",
+      "LAYER_INVALID": "このノードは選択されていないレイヤーに属しています。",
       "GENERIC": "このノードを確認してください。"
     }
   },

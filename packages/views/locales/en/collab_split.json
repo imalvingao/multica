@@ -71,6 +71,8 @@
     "committed": "Committed"
   },
   "steps_title": "Layers",
+  "endpoint_label": "Endpoint layer",
+  "endpoint_hint": "The next layer is the default endpoint. Choose a deeper layer to include it in this split.",
   "step_manual": "Manual prefill",
   "step_agent": "Agent: {{name}}",
   "step_unknown": "Agent",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "Choose a valid owner.",
       "MULTIPLE_PRIMARY": "A story can have only one primary issue.",
       "INVALID_STEPS": "The layer chain does not match the source.",
+      "MISSING_LAYER": "Add at least one node for the first selected layer.",
+      "MISSING_CHILD": "This node needs at least one child in the next selected layer.",
+      "MISSING_PRIMARY": "Each story in the selected issue layer needs exactly one primary issue.",
+      "LAYER_INVALID": "This node belongs to a layer that is not selected.",
       "GENERIC": "This node needs attention."
     }
   },

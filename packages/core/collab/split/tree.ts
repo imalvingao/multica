@@ -468,12 +468,6 @@ export function validateSplitTree(input: SplitValidationInput): SplitValidationI
   };
 
   const rootKind = rootKindForSource(sourceKind, existingPrimaryId);
-  const issueChildren = new Map<string, number>();
-  for (const node of nodes) {
-    if (node.parent_local_id && node.kind === "issue") {
-      issueChildren.set(node.parent_local_id, (issueChildren.get(node.parent_local_id) ?? 0) + 1);
-    }
-  }
 
   for (const node of nodes) {
     const depth = depthOf(node);
@@ -516,11 +510,9 @@ export function validateSplitTree(input: SplitValidationInput): SplitValidationI
     }
   }
 
-  for (const [parentId, count] of issueChildren) {
-    if (count > 1) push(parentId, "kind", "MULTIPLE_PRIMARY");
-  }
-
+  let stepsValid = steps.length > 0;
   if (steps.length === 0) {
+    stepsValid = false;
     push("", "steps", "INVALID_STEPS");
   } else {
     const chain: SplitKind[] = [];
@@ -531,10 +523,57 @@ export function validateSplitTree(input: SplitValidationInput): SplitValidationI
     }
     const expectedPrefix = chain.slice(0, steps.length);
     if (steps.some((step, index) => step.kind !== expectedPrefix[index])) {
+      stepsValid = false;
       push("", "steps", "INVALID_STEPS");
     }
     if (steps.some((step) => step.kind === "sub_issue") && !includeChildren) {
+      stepsValid = false;
       push("", "include_children", "CHILDREN_DISABLED");
+    }
+  }
+
+  // Mirror server semantic completeness (ComputeSplitTreeViolations): every
+  // selected layer must be present, every node must belong to a selected
+  // layer, and deeper selected layers need children (stories need exactly one
+  // primary issue each). Keeps the UI from showing "passed" on a tree the
+  // server rejects with INVALID_TREE.
+  if (stepsValid && nodes.length > 0) {
+    const selected = new Map<SplitKind, number>();
+    steps.forEach((step, index) => selected.set(step.kind, index));
+
+    for (const node of nodes) {
+      if (!selected.has(node.kind)) {
+        push(node.local_id, "kind", "LAYER_INVALID");
+      }
+    }
+
+    const firstKind = steps[0]!.kind;
+    const rootCount = nodes.filter(
+      (node) => node.parent_local_id === null && node.kind === firstKind,
+    ).length;
+    if (firstKind === "issue") {
+      if (rootCount === 0) push("", "nodes", "MISSING_PRIMARY");
+      else if (rootCount > 1) push("", "nodes", "MULTIPLE_PRIMARY");
+    } else if (firstKind === "sub_issue") {
+      if (rootCount === 0) push("", "nodes", "MISSING_CHILD");
+    } else if (rootCount === 0) {
+      push("", "nodes", "MISSING_LAYER");
+    }
+
+    for (const node of nodes) {
+      const stepIndex = selected.get(node.kind);
+      if (stepIndex === undefined || stepIndex + 1 >= steps.length) continue;
+      const childKind = steps[stepIndex + 1]!.kind;
+      if (childKind === "sub_issue") continue;
+      const count = nodes.filter(
+        (child) => child.parent_local_id === node.local_id && child.kind === childKind,
+      ).length;
+      if (childKind === "issue") {
+        if (count === 0) push(node.local_id, "nodes", "MISSING_PRIMARY");
+        else if (count > 1) push(node.local_id, "nodes", "MULTIPLE_PRIMARY");
+      } else if (count === 0) {
+        push(node.local_id, "nodes", "MISSING_CHILD");
+      }
     }
   }
 

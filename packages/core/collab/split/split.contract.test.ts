@@ -306,9 +306,11 @@ describe("split.v1 API contract", () => {
       { nodes: invalid, steps: SPLIT_FIXTURE_MANUAL_STEPS, include_children: false },
       { rev: empty.rev },
     );
-    expect(saved.violations).toEqual([
-      { local_id: "e1", field: "title", code: "TITLE_REQUIRED" },
-    ]);
+    expect(saved.violations).toContainEqual({
+      local_id: "e1",
+      field: "title",
+      code: "TITLE_REQUIRED",
+    });
   });
 
   it("replays a putTree key and rejects a reused key with a different tree", async () => {
@@ -442,13 +444,16 @@ describe("split.v1 confirm contract (AC5)", () => {
       { idempotencyKey: key },
     );
     expect(committed.status).toBe("committed");
-    expect(committed.result).toHaveLength(2);
+    expect(committed.result).toHaveLength(3);
     const epic = committed.result?.find((item) => item.local_id === "e1");
     const story = committed.result?.find((item) => item.local_id === "s1");
+    const issue = committed.result?.find((item) => item.local_id === "i1");
     expect(epic?.code).toBe("EP-1");
     expect(story?.code).toBe("ST-1");
     expect(story?.parent_id).toBe(epic?.id);
-    expect(server.createdObjects()).toHaveLength(2);
+    expect(issue?.code).toBe("IS-1");
+    expect(issue?.parent_id).toBe(story?.id);
+    expect(server.createdObjects()).toHaveLength(3);
 
     // Same key + same payload replays the stored response.
     const replay = await collabSplitApi.confirm(
@@ -457,7 +462,7 @@ describe("split.v1 confirm contract (AC5)", () => {
       { idempotencyKey: key },
     );
     expect(replay.result).toEqual(committed.result);
-    expect(server.createdObjects()).toHaveLength(2);
+    expect(server.createdObjects()).toHaveLength(3);
 
     // Different key + same tree returns the frozen commit without new objects.
     const frozen = await collabSplitApi.confirm(
@@ -465,7 +470,7 @@ describe("split.v1 confirm contract (AC5)", () => {
       { tree_hash, snapshot_hash: SPLIT_FIXTURE_SNAPSHOT_HASH },
     );
     expect(frozen.result).toEqual(committed.result);
-    expect(server.createdObjects()).toHaveLength(2);
+    expect(server.createdObjects()).toHaveLength(3);
 
     // Same key + different payload conflicts.
     await expectApiError(
@@ -478,7 +483,7 @@ describe("split.v1 confirm contract (AC5)", () => {
       409,
       "KEY_REUSED",
     );
-    expect(server.createdObjects()).toHaveLength(2);
+    expect(server.createdObjects()).toHaveLength(3);
   });
 
   it("returns one result set for two concurrent confirms with the same key", async () => {
@@ -501,7 +506,7 @@ describe("split.v1 confirm contract (AC5)", () => {
     expect(first.result?.map((item) => item.id)).toEqual(
       second.result?.map((item) => item.id),
     );
-    expect(server.createdObjects()).toHaveLength(2);
+    expect(server.createdObjects()).toHaveLength(3);
     expect(server.audit.filter((entry) => entry.outcome === "committed")).toHaveLength(1);
   });
 
@@ -543,8 +548,8 @@ describe("split.v1 confirm contract (AC5)", () => {
       snapshot_hash: SPLIT_FIXTURE_SNAPSHOT_HASH,
     });
     expect(committed.status).toBe("committed");
-    expect(committed.result).toHaveLength(2);
-    expect(server.createdObjects()).toHaveLength(2);
+    expect(committed.result).toHaveLength(3);
+    expect(server.createdObjects()).toHaveLength(3);
     const auditEntry = server.audit.find((entry) => entry.outcome === "committed");
     expect(auditEntry?.actor).toBe(SPLIT_FIXTURE_IDS.user);
     expect(auditEntry?.run_ids).toContain(runId);

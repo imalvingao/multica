@@ -82,6 +82,14 @@ export function validationCodeLabel(t: SplitT, code: string): string {
       return t(($) => $.validation.codes.MULTIPLE_PRIMARY);
     case "INVALID_STEPS":
       return t(($) => $.validation.codes.INVALID_STEPS);
+    case "MISSING_LAYER":
+      return t(($) => $.validation.codes.MISSING_LAYER);
+    case "MISSING_CHILD":
+      return t(($) => $.validation.codes.MISSING_CHILD);
+    case "MISSING_PRIMARY":
+      return t(($) => $.validation.codes.MISSING_PRIMARY);
+    case "LAYER_INVALID":
+      return t(($) => $.validation.codes.LAYER_INVALID);
     default:
       return t(($) => $.validation.codes.GENERIC);
   }

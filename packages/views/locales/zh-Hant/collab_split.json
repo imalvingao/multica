@@ -71,6 +71,8 @@
     "committed": "已提交"
   },
   "steps_title": "分層",
+  "endpoint_label": "終點層",
+  "endpoint_hint": "預設終點為下一層；選擇更深的層可將其納入本次拆分。",
   "step_manual": "手工預填",
   "step_agent": "智慧體：{{name}}",
   "step_unknown": "智慧體",
@@ -158,6 +160,10 @@
       "INVALID_OWNER": "請選擇合法的負責人。",
       "MULTIPLE_PRIMARY": "每個故事只能有一個主 issue。",
       "INVALID_STEPS": "分層鏈路與來源不匹配。",
+      "MISSING_LAYER": "請為選中的第一層至少新增一個節點。",
+      "MISSING_CHILD": "該節點需要在下一選中層至少有一個子節點。",
+      "MISSING_PRIMARY": "選中 issue 層時，每個故事需恰好有一個主 issue。",
+      "LAYER_INVALID": "該節點所屬的層未被選中。",
       "GENERIC": "該節點需要處理。"
     }
   },

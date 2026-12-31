@@ -215,6 +215,22 @@ export function clearSplitCache(queryClient: QueryClient, ctx?: SplitQueryContex
 }
 
 /**
+ * Drop cached candidate batches for one context (or all contexts when
+ * omitted) while keeping host-page reads (options, trace, policy). Closing a
+ * sidebar must not evict the query data its host still renders.
+ */
+export function clearSplitBatches(queryClient: QueryClient, ctx?: SplitQueryContext): void {
+  if (ctx) {
+    queryClient.removeQueries({ queryKey: [...splitKeys.context(ctx), "batch"] });
+    return;
+  }
+  queryClient.removeQueries({
+    predicate: (query) =>
+      query.queryKey[0] === splitKeys.root[0] && query.queryKey[2] === "batch",
+  });
+}
+
+/**
  * Session teardown wipes every split query (options, batches, traces and
  * policies) across all tenants, workspaces, projects and users, so the next
  * person on this device cannot read the previous user's candidate trees.
