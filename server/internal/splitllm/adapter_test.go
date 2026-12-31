@@ -266,8 +266,62 @@ func TestAdapterInvokeSendsOneFixedRequestAndValidatesOutput(t *testing.T) {
 	if strings.Contains(string(req.Body), testBatchUUID) {
 		t.Fatalf("batch id leaked in outbound body")
 	}
+	if strings.Contains(string(req.Body), testAPIKey) {
+		t.Fatalf("credential leaked into outbound prompt body")
+	}
 	if strings.Contains(string(req.Body), "job-1") || strings.Contains(string(req.Body), "66666666-6666-4666-8666-666666666666") {
 		t.Fatalf("real identifiers leaked in outbound body")
+	}
+}
+
+func TestAdapterInvokeDiscardsReflectedCredentialBeforeParse(t *testing.T) {
+	cases := []struct {
+		name    string
+		respond func(req *http.Request) (*http.Response, error)
+	}{
+		{
+			name: "valid response body echo",
+			respond: func(req *http.Request) (*http.Response, error) {
+				body := completionJSON(validEpicOutput, func(_, _, root map[string]any) {
+					root["echo"] = testAPIKey
+				})
+				return okResponse(req, body), nil
+			},
+		},
+		{
+			name: "valid response header echo",
+			respond: func(req *http.Request) (*http.Response, error) {
+				resp := okResponse(req, completionJSON(validEpicOutput, nil))
+				resp.Header.Set("X-Provider-Echo", testAPIKey)
+				return resp, nil
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAdapterHarness(t, func(req *http.Request, n int) (*http.Response, error) {
+				return tc.respond(req)
+			})
+			result, err := h.adapter.Invoke(context.Background(), validAdapterInvocation(t))
+			if err != nil {
+				if strings.Contains(err.Error(), testAPIKey) {
+					t.Fatalf("adapter error leaked reflected credential: %v", err)
+				}
+				t.Fatalf("Invoke returned error for reflected response: %v", err)
+			}
+			if result.ErrorCode != ErrorCodeFailed || result.Retryable || result.ProviderStatus != 0 {
+				t.Fatalf("reflected response result = %+v, want non-retryable failure with no provider status", result)
+			}
+			if len(result.Output) != 0 {
+				t.Fatalf("reflected response output must be discarded, got %q", string(result.Output))
+			}
+			if strings.Contains(string(result.Output), testAPIKey) {
+				t.Fatalf("result leaked reflected credential")
+			}
+			if got := h.count(); got != 1 {
+				t.Fatalf("provider requests = %d, want 1", got)
+			}
+		})
 	}
 }
 

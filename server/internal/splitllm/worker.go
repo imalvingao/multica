@@ -42,6 +42,11 @@ var (
 	// ErrCallNotActive reports that the attempt is cancelled, superseded,
 	// already terminal or no longer part of a generating batch. No send occurs.
 	ErrCallNotActive = errors.New("splitllm: external call is not active")
+	// ErrInvocationFailed is the fixed safe error returned when the provider
+	// invoker fails without a recognized safe classification. Raw provider or
+	// transport error text is never echoed to callers, logs or persisted
+	// tracking.
+	ErrInvocationFailed = errors.New("splitllm: external invocation failed")
 )
 
 // Job is the outbox payload handed to the in-process worker. It carries only
@@ -222,6 +227,11 @@ type TenantGate interface {
 	// CheckScope returns the current generation, policy revision and enabled
 	// flag for a tenant/workspace so the worker can cancel in-flight calls.
 	CheckScope(ctx context.Context, tenantID, workspaceID string) (TenantScopeState, error)
+	// MarkGenerationUnavailable persists a provider authentication or
+	// configuration failure for the job's tenant and generation. Every
+	// instance and restart fails closed for that generation until an explicit
+	// configuration change advances it.
+	MarkGenerationUnavailable(ctx context.Context, job Job) error
 }
 
 // WorkerOptions configures the in-process external split worker skeleton.
@@ -614,7 +624,7 @@ func checkTenantScope(scope TenantScope, job Job) error {
 	if scope.PolicyRev < 1 || scope.PolicyRev != job.PolicyRev {
 		return ErrStale
 	}
-	cfg := scope.Config
+	cfg := scope.Config.clone()
 	cfg.Normalize()
 	if scope.State.Digest != "" && scope.State.Digest != cfg.Digest() {
 		return ErrStale
@@ -737,7 +747,7 @@ func (w *Worker) resolveTenantInvocation(ctx context.Context, job Job) (Invocati
 		release()
 		return Invocation{}, nil, nil, callScope{}, err
 	}
-	cfg := scope.Config
+	cfg := scope.Config.clone()
 	cfg.Normalize()
 	profile, tpl, ok := cfg.Profile(job.ProfileID)
 	if !ok || !ProfileSupportsStep(profile, job.Step) || profile.Model != job.Model ||
@@ -981,7 +991,7 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		return ErrDeadline
 	case out := <-resultCh:
 		if out.err != nil {
-			return fmt.Errorf("splitllm: external invocation failed: %w", out.err)
+			return safeInvocationError(out.err)
 		}
 		result = out.result
 	}
@@ -994,16 +1004,22 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	// Write-back rechecks the current generation/revocation, binding snapshot
 	// and the pre-write-back guard. A stale in-flight result is dropped.
 	if tenantMode {
-		writeErr := w.writeBackTenant(ctx, job, result)
 		if providerAuthConfigFailure(result) {
-			// A provider authentication or endpoint/configuration failure marks
-			// this tenant/workspace generation unavailable in the worker so no
-			// further calls are sent until an explicit configuration change
-			// advances the generation and re-enables egress.
+			// A provider authentication or configuration failure marks this
+			// tenant generation unavailable locally and in the shared primary
+			// state before any write-back. Other instances, restarts and late
+			// successful results therefore fail closed until an explicit
+			// configuration change advances the generation.
 			w.revokeTenantScope(job)
+			markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			markErr := w.tenantGate.MarkGenerationUnavailable(markCtx, job)
+			cancel()
+			if markErr != nil {
+				return ErrRevoked
+			}
 			return ErrRevoked
 		}
-		return writeErr
+		return w.writeBackTenant(ctx, job, result)
 	}
 	if _, err := w.checkSharedState(ctx, scope.cfg, job); err != nil {
 		return err
@@ -1088,6 +1104,39 @@ func providerAuthConfigFailure(result Result) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// safeInvocationError maps an invoker failure to a fixed error classification
+// without forwarding raw provider, transport or template text. Callers, logs,
+// trackers and persisted job errors only observe safe sentinel errors.
+func safeInvocationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, ErrInvocationDeadline):
+		return ErrDeadline
+	case errors.Is(err, ErrInvocationRejected):
+		return ErrInvocationRejected
+	case errors.Is(err, ErrCredentialReflected):
+		return ErrCredentialReflected
+	case errors.Is(err, ErrSecretUnavailable):
+		return ErrSecretUnavailable
+	case errors.Is(err, ErrEgressDenied):
+		return ErrEgressDenied
+	case errors.Is(err, ErrEgressRedirect):
+		return ErrEgressRedirect
+	case errors.Is(err, ErrEgressTLS):
+		return ErrEgressTLS
+	case errors.Is(err, ErrResponseTooLarge):
+		return ErrResponseTooLarge
+	default:
+		return ErrInvocationFailed
 	}
 }
 

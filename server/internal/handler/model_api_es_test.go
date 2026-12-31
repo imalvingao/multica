@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -545,6 +546,18 @@ func TestModelAPIResolverAvailabilityPolicyAndCredentialMatrix(t *testing.T) {
 			setup: func(t *testing.T, env *esScenarioEnv) {
 				if _, err := testPool.Exec(context.Background(), `UPDATE tenant SET status='suspended' WHERE id=$1::uuid`, env.tenantID); err != nil {
 					t.Fatalf("suspend tenant: %v", err)
+				}
+			},
+		})
+	})
+	t.Run("provider auth failure generation unavailable", func(t *testing.T) {
+		esRunScenario(t, esResolverScenario{
+			name: "provider unavailable generation", wantCode: modelapi.ReasonUpstream,
+			setup: func(t *testing.T, env *esScenarioEnv) {
+				if _, err := testPool.Exec(context.Background(), `
+					UPDATE tenant_model_config SET provider_unavailable_generation=900 WHERE tenant_id=$1::uuid
+				`, env.tenantID); err != nil {
+					t.Fatalf("mark provider unavailable generation: %v", err)
 				}
 			},
 		})
@@ -1162,6 +1175,151 @@ func TestTenantSplitLLMWiringModeSelectionAndFailClosed(t *testing.T) {
 			t.Fatal("gate accepted job without catalog")
 		}
 	})
+}
+
+func TestModelAPISplitTenantGateProviderAuthFailurePersistsAcrossInstances(t *testing.T) {
+	ctx := context.Background()
+	env := esSetupGateEnv(t)
+	failFx := env.addBatch(t, 801, 1)
+	lateFx := env.addBatch(t, 801, 1)
+	restartFx := env.addBatch(t, 801, 1)
+
+	if res, err := env.resolver.Resolve(ctx, env.tenantID, env.wsID); err != nil || !res.Available {
+		t.Fatalf("initial resolution unavailable: %+v err=%v", res, err)
+	}
+
+	// A second instance has an in-flight generation 801 call whose request
+	// bytes are already written (send fence released) when the failing
+	// instance receives the provider 401.
+	lateGate := env.newGate()
+	lateStarted := make(chan struct{})
+	lateRelease := make(chan struct{})
+	var lateOnce sync.Once
+	lateInvoker := &esFakeInvoker{invoke: func(_ context.Context, inv splitllm.Invocation) (splitllm.Result, error) {
+		if inv.OnRequestWritten != nil {
+			inv.OnRequestWritten()
+		}
+		lateOnce.Do(func() { close(lateStarted) })
+		<-lateRelease
+		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+	}}
+	lateWriter := &esFakeWriter{}
+	lateWorker := splitllm.NewWorker(splitllm.WorkerOptions{
+		TenantGate: lateGate,
+		Secrets:    env.catalog.SecretResolver(),
+		Invoker:    lateInvoker,
+		Writer:     lateWriter,
+		Now:        func() time.Time { return env.now },
+	})
+	lateDone := make(chan error, 1)
+	go func() { lateDone <- lateWorker.Process(ctx, lateFx.job) }()
+	select {
+	case <-lateStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("late generation 801 invocation did not start")
+	}
+
+	failInvoker := &esFakeInvoker{invoke: func(_ context.Context, inv splitllm.Invocation) (splitllm.Result, error) {
+		if inv.OnRequestWritten != nil {
+			inv.OnRequestWritten()
+		}
+		return splitllm.Result{ProviderStatus: 401}, nil
+	}}
+	failWriter := &esFakeWriter{}
+	failWorker := splitllm.NewWorker(splitllm.WorkerOptions{
+		TenantGate: env.newGate(),
+		Secrets:    env.catalog.SecretResolver(),
+		Invoker:    failInvoker,
+		Writer:     failWriter,
+		Now:        func() time.Time { return env.now },
+	})
+	if err := failWorker.Process(ctx, failFx.job); !errors.Is(err, splitllm.ErrRevoked) {
+		t.Fatalf("provider 401 error = %v, want ErrRevoked", err)
+	}
+	if failWriter.count() != 0 {
+		t.Fatalf("provider 401 wrote back %d results, want 0", failWriter.count())
+	}
+	var unavailableGeneration int64
+	if err := testPool.QueryRow(ctx, `
+		SELECT provider_unavailable_generation FROM tenant_model_config WHERE tenant_id=$1::uuid
+	`, env.tenantID).Scan(&unavailableGeneration); err != nil {
+		t.Fatalf("read persisted generation failure: %v", err)
+	}
+	if unavailableGeneration != 801 {
+		t.Fatalf("persisted provider_unavailable_generation = %d, want 801", unavailableGeneration)
+	}
+	res, err := env.resolver.Resolve(ctx, env.tenantID, env.wsID)
+	if err != nil {
+		t.Fatalf("resolve after provider failure: %v", err)
+	}
+	if res.Available || res.Reason != modelapi.ReasonUpstream || res.State.Enabled || res.Config.Enabled {
+		t.Fatalf("resolution after provider failure = available:%v reason:%s state:%v config:%v, want fail closed UPSTREAM",
+			res.Available, res.Reason, res.State.Enabled, res.Config.Enabled)
+	}
+
+	// The late success from the other instance is revalidated under the
+	// write-back fence and dropped with zero write-backs.
+	close(lateRelease)
+	select {
+	case err := <-lateDone:
+		if !errors.Is(err, splitllm.ErrRevoked) {
+			t.Fatalf("late success error = %v, want ErrRevoked", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("late success did not finish")
+	}
+	if lateWriter.count() != 0 {
+		t.Fatalf("late success wrote back %d results, want 0", lateWriter.count())
+	}
+
+	// A restarted instance using a fresh gate and worker observes the shared
+	// persistent disable and sends zero calls for the same generation.
+	restartInvoker := &esFakeInvoker{}
+	restartWriter := &esFakeWriter{}
+	restartWorker := splitllm.NewWorker(splitllm.WorkerOptions{
+		TenantGate: env.newGate(),
+		Secrets:    env.catalog.SecretResolver(),
+		Invoker:    restartInvoker,
+		Writer:     restartWriter,
+		Now:        func() time.Time { return env.now },
+	})
+	if err := restartWorker.Process(ctx, restartFx.job); !errors.Is(err, splitllm.ErrRevoked) {
+		t.Fatalf("restart same-generation error = %v, want ErrRevoked", err)
+	}
+	if restartInvoker.count() != 0 || restartWriter.count() != 0 {
+		t.Fatalf("restart same-generation egress=%d writeback=%d, want 0/0", restartInvoker.count(), restartWriter.count())
+	}
+
+	// An explicit configuration change advances the generation; only the new
+	// generation becomes available again.
+	if _, err := testPool.Exec(ctx, `
+		UPDATE tenant_model_config SET generation=802, rev=2 WHERE tenant_id=$1::uuid
+	`, env.tenantID); err != nil {
+		t.Fatalf("advance generation to 802: %v", err)
+	}
+	res2, err := env.resolver.Resolve(ctx, env.tenantID, env.wsID)
+	if err != nil || !res2.Available || res2.Reason != "" || res2.State.Generation != 802 {
+		t.Fatalf("new generation resolution = %+v err=%v, want available 802", res2, err)
+	}
+	newFx := env.addBatch(t, 802, 1)
+	newInvoker := &esFakeInvoker{}
+	newWriter := &esFakeWriter{}
+	newWorker := splitllm.NewWorker(splitllm.WorkerOptions{
+		TenantGate: env.newGate(),
+		Secrets:    env.catalog.SecretResolver(),
+		Invoker:    newInvoker,
+		Writer:     newWriter,
+		Now:        func() time.Time { return env.now },
+	})
+	if err := newWorker.Process(ctx, newFx.job); err != nil {
+		t.Fatalf("new generation process: %v", err)
+	}
+	if newInvoker.count() != 1 || newWriter.count() != 1 {
+		t.Fatalf("new generation egress=%d writeback=%d, want 1/1", newInvoker.count(), newWriter.count())
+	}
+	if newInvoker.calls[0].Job.Generation != 802 {
+		t.Fatalf("new generation invocation = %d, want 802", newInvoker.calls[0].Job.Generation)
+	}
 }
 
 func TestModelAPISplitTenantGateCredentialRevocationRaceBlocksWriteBackAndOldGeneration(t *testing.T) {

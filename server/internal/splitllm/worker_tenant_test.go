@@ -1,9 +1,12 @@
 package splitllm
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -29,17 +32,50 @@ func (s *tenantSecrets) ResolveSecret(_ context.Context, ref string) (string, er
 	return value, nil
 }
 
+type tenantBlockStore struct {
+	mu      sync.Mutex
+	blocked map[string]bool
+}
+
+func newTenantBlockStore() *tenantBlockStore {
+	return &tenantBlockStore{blocked: map[string]bool{}}
+}
+
+func (s *tenantBlockStore) block(tenantID string, generation int64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blocked == nil {
+		s.blocked = map[string]bool{}
+	}
+	s.blocked[tenantGenerationKey(tenantID, generation)] = true
+}
+
+func (s *tenantBlockStore) isBlocked(tenantID string, generation int64) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.blocked[tenantGenerationKey(tenantID, generation)]
+}
+
 type tenantGateFake struct {
 	mu             sync.Mutex
 	scopes         map[string]TenantScope
 	checkStates    map[string]TenantScopeState
+	blocks         *tenantBlockStore
 	resolveErr     error
 	sendErr        error
 	writeErr       error
+	markErr        error
 	sendReleases   int
 	writeReleases  int
 	lockSendHits   int
 	lockWriteHits  int
+	markHits       int
 	lockSendHook   func(job Job)
 	lockWriteHook  func(job Job)
 	checkScopeHits int
@@ -49,7 +85,25 @@ func newTenantGateFake() *tenantGateFake {
 	return &tenantGateFake{
 		scopes:      map[string]TenantScope{},
 		checkStates: map[string]TenantScopeState{},
+		blocks:      newTenantBlockStore(),
 	}
+}
+
+// newInstance returns another worker's view of the same shared state. It
+// shares the persistent provider-failure block store while copying the
+// configured scopes, modeling a second instance or a restart.
+func (g *tenantGateFake) newInstance() *tenantGateFake {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	next := newTenantGateFake()
+	next.blocks = g.blocks
+	for key, scope := range g.scopes {
+		next.scopes[key] = scope
+	}
+	for key, state := range g.checkStates {
+		next.checkStates[key] = state
+	}
+	return next
 }
 
 func tenantTestKey(tenantID, workspaceID string) string { return tenantID + "|" + workspaceID }
@@ -84,6 +138,9 @@ func (g *tenantGateFake) ResolveForJob(_ context.Context, job Job) (TenantScope,
 	if g.resolveErr != nil {
 		return TenantScope{}, g.resolveErr
 	}
+	if g.blocks.isBlocked(job.TenantID, job.Generation) {
+		return TenantScope{}, ErrRevoked
+	}
 	scope, ok := g.scopes[tenantTestKey(job.TenantID, job.WorkspaceID)]
 	if !ok {
 		return TenantScope{}, ErrRevoked
@@ -96,6 +153,7 @@ func (g *tenantGateFake) LockSend(_ context.Context, job Job) (TenantLease, erro
 	g.lockSendHits++
 	hook := g.lockSendHook
 	err := g.sendErr
+	blocked := g.blocks.isBlocked(job.TenantID, job.Generation)
 	scope, ok := g.scopes[tenantTestKey(job.TenantID, job.WorkspaceID)]
 	g.mu.Unlock()
 	if hook != nil {
@@ -104,7 +162,7 @@ func (g *tenantGateFake) LockSend(_ context.Context, job Job) (TenantLease, erro
 	if err != nil {
 		return TenantLease{}, err
 	}
-	if !ok {
+	if blocked || !ok {
 		return TenantLease{}, ErrRevoked
 	}
 	return TenantLease{Scope: scope, Release: func() {
@@ -119,6 +177,7 @@ func (g *tenantGateFake) LockWriteBack(_ context.Context, job Job) (TenantLease,
 	g.lockWriteHits++
 	hook := g.lockWriteHook
 	err := g.writeErr
+	blocked := g.blocks.isBlocked(job.TenantID, job.Generation)
 	scope, ok := g.scopes[tenantTestKey(job.TenantID, job.WorkspaceID)]
 	g.mu.Unlock()
 	if hook != nil {
@@ -127,7 +186,7 @@ func (g *tenantGateFake) LockWriteBack(_ context.Context, job Job) (TenantLease,
 	if err != nil {
 		return TenantLease{}, err
 	}
-	if !ok {
+	if blocked || !ok {
 		return TenantLease{}, ErrRevoked
 	}
 	return TenantLease{Scope: scope, Release: func() {
@@ -135,6 +194,18 @@ func (g *tenantGateFake) LockWriteBack(_ context.Context, job Job) (TenantLease,
 		g.writeReleases++
 		g.mu.Unlock()
 	}}, nil
+}
+
+func (g *tenantGateFake) MarkGenerationUnavailable(_ context.Context, job Job) error {
+	g.mu.Lock()
+	g.markHits++
+	err := g.markErr
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	g.blocks.block(job.TenantID, job.Generation)
+	return nil
 }
 
 func (g *tenantGateFake) CheckScope(_ context.Context, tenantID, workspaceID string) (TenantScopeState, error) {
@@ -148,14 +219,22 @@ func (g *tenantGateFake) CheckScope(_ context.Context, tenantID, workspaceID str
 	if !ok {
 		return TenantScopeState{}, ErrRevoked
 	}
+	if g.blocks.isBlocked(tenantID, state.Generation) {
+		state.Enabled = false
+	}
 	return state, nil
 }
 
 func tenantConfigFor(t *testing.T, tenantID, workspaceID string, generation int64, baseURL, model, secretRef string) Config {
 	t.Helper()
+	return tenantConfigForWorkspaces(t, tenantID, []string{workspaceID}, generation, baseURL, model, secretRef)
+}
+
+func tenantConfigForWorkspaces(t *testing.T, tenantID string, workspaceIDs []string, generation int64, baseURL, model, secretRef string) Config {
+	t.Helper()
 	cfg := validConfig()
 	cfg.TenantWhitelist = []string{tenantID}
-	cfg.WorkspaceWhitelist = []string{workspaceID}
+	cfg.WorkspaceWhitelist = append([]string(nil), workspaceIDs...)
 	cfg.Generation = generation
 	cfg.BaseURL = baseURL
 	cfg.SecretRef = secretRef
@@ -376,117 +455,246 @@ func TestWorkerTenantModeRevocationRaceBlocksOldGenerationWriteBack(t *testing.T
 
 func TestWorkerTenantModeTwoInstancesGenerationSwitchUsesOnlyNewGeneration(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
-	tenantID, workspaceID := uuid.NewString(), uuid.NewString()
-	cfgOld := tenantConfigFor(t, tenantID, workspaceID, 3, "https://old.example.com/v1", "model-old", "file:/secrets/v3")
-	cfgNew := tenantConfigFor(t, tenantID, workspaceID, 4, "https://new.example.com/v1", "model-new", "file:/secrets/v4")
+	tenantID, wsA, wsB := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	workspaces := []string{wsA, wsB}
+	cfgOld := tenantConfigForWorkspaces(t, tenantID, workspaces, 3, "https://old.example.com/v1", "model-old", "file:/secrets/v3")
+	cfgNew := tenantConfigForWorkspaces(t, tenantID, workspaces, 4, "https://new.example.com/v1", "model-new", "file:/secrets/v4")
 	gate := newTenantGateFake()
-	gate.setScope(tenantID, workspaceID, tenantScopeFor(cfgOld, 2))
+	gate.setScope(tenantID, wsA, tenantScopeFor(cfgOld, 2))
+	gate.setScope(tenantID, wsB, tenantScopeFor(cfgOld, 2))
 	secrets := &tenantSecrets{values: map[string]string{
 		"file:/secrets/v3": "secret-v3",
 		"file:/secrets/v4": "secret-v4",
 	}}
-	oldStarted := make(chan struct{})
+	oldStarted := make(chan string, 2)
 	oldRelease := make(chan struct{})
-	oldInvoker := &fakeInvoker{invoke: func(ctx context.Context, inv Invocation) (Result, error) {
-		close(oldStarted)
+	oldInvoke := func(ctx context.Context, inv Invocation) (Result, error) {
+		oldStarted <- inv.Job.WorkspaceID
 		select {
 		case <-ctx.Done():
 			return Result{}, ctx.Err()
 		case <-oldRelease:
 			return Result{ProviderStatus: 200, Output: []byte(`{"old":true}`)}, nil
 		}
-	}}
-	newInvoker := &fakeInvoker{}
-	oldWriter := &fakeWriter{}
-	newWriter := &fakeWriter{}
-	oldWorker, _ := newTenantWorkerHarness(t, gate, secrets, oldInvoker, oldWriter)
-	newWorker, _ := newTenantWorkerHarness(t, gate, secrets, newInvoker, newWriter)
+	}
+	oldInvokerA := &fakeInvoker{invoke: oldInvoke}
+	oldInvokerB := &fakeInvoker{invoke: oldInvoke}
+	oldWriterA := &fakeWriter{}
+	oldWriterB := &fakeWriter{}
+	oldWorkerA, _ := newTenantWorkerHarness(t, gate, secrets, oldInvokerA, oldWriterA)
+	oldWorkerB, _ := newTenantWorkerHarness(t, gate, secrets, oldInvokerB, oldWriterB)
 
-	oldDone := make(chan error, 1)
-	go func() {
-		oldDone <- oldWorker.Process(context.Background(), tenantJob(t, tenantID, workspaceID, cfgOld, 2, now))
-	}()
-	<-oldStarted
-
-	// Another instance publishes generation 4 from primary state.
-	gate.setScope(tenantID, workspaceID, tenantScopeFor(cfgNew, 3))
-	if err := newWorker.Process(context.Background(), tenantJob(t, tenantID, workspaceID, cfgNew, 3, now)); err != nil {
-		t.Fatalf("new generation process: %v", err)
-	}
-	if newInvoker.count() != 1 || newInvoker.last().BaseURL != cfgNew.BaseURL || newInvoker.last().Model != "model-new" || newInvoker.last().Secret != "secret-v4" {
-		t.Fatalf("new generation invocation = %+v", newInvoker.last())
-	}
-	if err := oldWorker.RefreshState(context.Background()); err != nil {
-		t.Fatalf("old worker refresh: %v", err)
-	}
-	select {
-	case err := <-oldDone:
-		if !errors.Is(err, ErrRevoked) {
-			t.Fatalf("old generation result error = %v, want ErrRevoked", err)
+	oldJobA := tenantJob(t, tenantID, wsA, cfgOld, 2, now)
+	oldJobB := tenantJob(t, tenantID, wsB, cfgOld, 2, now)
+	oldDoneA := make(chan error, 1)
+	oldDoneB := make(chan error, 1)
+	go func() { oldDoneA <- oldWorkerA.Process(context.Background(), oldJobA) }()
+	go func() { oldDoneB <- oldWorkerB.Process(context.Background(), oldJobB) }()
+	startedWorkspaces := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case ws := <-oldStarted:
+			startedWorkspaces[ws] = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("old generation invocation did not start in both workspaces")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("old generation call was not cancelled")
+	}
+	if !startedWorkspaces[wsA] || !startedWorkspaces[wsB] {
+		t.Fatalf("old generation started workspaces = %+v, want both %s and %s", startedWorkspaces, wsA, wsB)
+	}
+
+	// Another instance publishes generation 4 for both workspaces of the
+	// tenant from primary state.
+	gate.setScope(tenantID, wsA, tenantScopeFor(cfgNew, 3))
+	gate.setScope(tenantID, wsB, tenantScopeFor(cfgNew, 3))
+
+	newInvokerA, newInvokerB := &fakeInvoker{}, &fakeInvoker{}
+	newWriterA, newWriterB := &fakeWriter{}, &fakeWriter{}
+	newWorkerA, _ := newTenantWorkerHarness(t, gate, secrets, newInvokerA, newWriterA)
+	newWorkerB, _ := newTenantWorkerHarness(t, gate, secrets, newInvokerB, newWriterB)
+	newJobA := tenantJob(t, tenantID, wsA, cfgNew, 3, now)
+	newJobB := tenantJob(t, tenantID, wsB, cfgNew, 3, now)
+	if err := newWorkerA.Process(context.Background(), newJobA); err != nil {
+		t.Fatalf("new generation workspace A process: %v", err)
+	}
+	if err := newWorkerB.Process(context.Background(), newJobB); err != nil {
+		t.Fatalf("new generation workspace B process: %v", err)
+	}
+
+	// Both old instances observe the generation move and cancel their
+	// in-flight calls; neither writes back an old generation result.
+	if err := oldWorkerA.RefreshState(context.Background()); err != nil {
+		t.Fatalf("old worker A refresh: %v", err)
+	}
+	if err := oldWorkerB.RefreshState(context.Background()); err != nil {
+		t.Fatalf("old worker B refresh: %v", err)
+	}
+	for name, done := range map[string]chan error{"A": oldDoneA, "B": oldDoneB} {
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrRevoked) {
+				t.Fatalf("old generation workspace %s result error = %v, want ErrRevoked", name, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("old generation workspace %s call was not cancelled", name)
+		}
 	}
 	close(oldRelease)
-	if oldWriter.count() != 0 {
-		t.Fatalf("old generation wrote back %d results", oldWriter.count())
+	if oldWriterA.count() != 0 || oldWriterB.count() != 0 {
+		t.Fatalf("old generation wrote back A=%d B=%d, want 0/0", oldWriterA.count(), oldWriterB.count())
 	}
-	// Redelivered old generation jobs are refused without egress.
-	if err := newWorker.Process(context.Background(), tenantJob(t, tenantID, workspaceID, cfgOld, 2, now)); err == nil {
-		t.Fatal("old generation job accepted after switch")
+
+	// Redelivered old generation jobs in either workspace are refused by the
+	// new instances without additional provider egress.
+	for _, tc := range []struct {
+		worker *Worker
+		wsID   string
+	}{
+		{newWorkerA, wsA},
+		{newWorkerB, wsB},
+	} {
+		if err := tc.worker.Process(context.Background(), tenantJob(t, tenantID, tc.wsID, cfgOld, 2, now)); err == nil {
+			t.Fatalf("old generation job accepted in workspace %s after switch", tc.wsID)
+		}
 	}
-	if newInvoker.count() != 1 || oldInvoker.count() != 1 {
-		t.Fatalf("invocations new=%d old=%d, want 1/1", newInvoker.count(), oldInvoker.count())
+	if newInvokerA.count() != 1 || newInvokerB.count() != 1 ||
+		oldInvokerA.count() != 1 || oldInvokerB.count() != 1 {
+		t.Fatalf("invocations new=%d/%d old=%d/%d, want 1/1/1/1",
+			newInvokerA.count(), newInvokerB.count(), oldInvokerA.count(), oldInvokerB.count())
+	}
+	for name, tc := range map[string]struct {
+		invoker *fakeInvoker
+		wsID    string
+	}{
+		"A": {newInvokerA, wsA},
+		"B": {newInvokerB, wsB},
+	} {
+		inv := tc.invoker.last()
+		if inv.Job.Generation != 4 || inv.Job.WorkspaceID != tc.wsID ||
+			inv.BaseURL != cfgNew.BaseURL || inv.Model != "model-new" || inv.Secret != "secret-v4" {
+			t.Fatalf("new generation workspace %s invocation = gen %d ws %s base %s model %s secret-ok %v",
+				name, inv.Job.Generation, inv.Job.WorkspaceID, inv.BaseURL, inv.Model, inv.Secret == "secret-v4")
+		}
+	}
+	if newWriterA.count() != 1 || newWriterB.count() != 1 {
+		t.Fatalf("new generation write-backs A=%d B=%d, want 1/1", newWriterA.count(), newWriterB.count())
 	}
 }
 
-func TestWorkerTenantModeProviderAuthFailureMarksGenerationUnavailable(t *testing.T) {
+func TestWorkerTenantModeProviderAuthFailurePersistsAcrossInstancesAndRestart(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	tenantA, tenantB := uuid.NewString(), uuid.NewString()
 	wsA, wsB := uuid.NewString(), uuid.NewString()
 	cfgA := tenantConfigFor(t, tenantA, wsA, 3, "https://a.example.com/v1", "model-a", "file:/secrets/a3")
 	cfgA4 := tenantConfigFor(t, tenantA, wsA, 4, "https://a.example.com/v1", "model-a", "file:/secrets/a4")
 	cfgB := tenantConfigFor(t, tenantB, wsB, 3, "https://b.example.com/v1", "model-b", "file:/secrets/b3")
-	gate := newTenantGateFake()
-	gate.setScope(tenantA, wsA, tenantScopeFor(cfgA, 2))
-	gate.setScope(tenantB, wsB, tenantScopeFor(cfgB, 2))
+	gateFail := newTenantGateFake()
+	gateFail.setScope(tenantA, wsA, tenantScopeFor(cfgA, 2))
+	gateFail.setScope(tenantB, wsB, tenantScopeFor(cfgB, 2))
 	secrets := &tenantSecrets{values: map[string]string{
 		"file:/secrets/a3": "secret-a3",
 		"file:/secrets/a4": "secret-a4",
 		"file:/secrets/b3": "secret-b3",
 	}}
-	invoker := &fakeInvoker{invoke: func(_ context.Context, inv Invocation) (Result, error) {
+	failInvoker := &fakeInvoker{invoke: func(_ context.Context, inv Invocation) (Result, error) {
 		if inv.Secret == "secret-a3" {
 			return Result{ProviderStatus: 401}, nil
 		}
 		return Result{ProviderStatus: 200, Output: []byte(`{"ok":true}`)}, nil
 	}}
-	writer := &fakeWriter{}
-	worker, _ := newTenantWorkerHarness(t, gate, secrets, invoker, writer)
+	failWriter := &fakeWriter{}
+	workerFail, _ := newTenantWorkerHarness(t, gateFail, secrets, failInvoker, failWriter)
 
-	if err := worker.Process(context.Background(), tenantJob(t, tenantA, wsA, cfgA, 2, now)); !errors.Is(err, ErrRevoked) {
+	// A second instance already has an in-flight generation-3 call. Its
+	// send fence is released at request-written so the failing instance can
+	// persist the shared disable while the late success is still pending.
+	gateLate := gateFail.newInstance()
+	lateStarted := make(chan struct{})
+	lateRelease := make(chan struct{})
+	var lateOnce sync.Once
+	lateInvoker := &fakeInvoker{invoke: func(_ context.Context, inv Invocation) (Result, error) {
+		if inv.OnRequestWritten != nil {
+			inv.OnRequestWritten()
+		}
+		lateOnce.Do(func() { close(lateStarted) })
+		<-lateRelease
+		return Result{ProviderStatus: 200, Output: []byte(`{"late":true}`)}, nil
+	}}
+	lateWriter := &fakeWriter{}
+	workerLate, _ := newTenantWorkerHarness(t, gateLate, secrets, lateInvoker, lateWriter)
+	lateDone := make(chan error, 1)
+	go func() {
+		lateDone <- workerLate.Process(context.Background(), tenantJob(t, tenantA, wsA, cfgA, 2, now))
+	}()
+	select {
+	case <-lateStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("late generation-3 call did not start on second instance")
+	}
+
+	// Instance A receives the provider authentication failure. The worker
+	// persists the generation disable and returns a fixed revocation outcome
+	// without writing back the failure result.
+	if err := workerFail.Process(context.Background(), tenantJob(t, tenantA, wsA, cfgA, 2, now)); !errors.Is(err, ErrRevoked) {
 		t.Fatalf("provider 401 error = %v, want ErrRevoked", err)
 	}
-	if err := worker.Process(context.Background(), tenantJob(t, tenantA, wsA, cfgA, 2, now)); !errors.Is(err, ErrRevoked) {
-		t.Fatalf("blocked generation error = %v, want ErrRevoked", err)
+	if failWriter.count() != 0 {
+		t.Fatalf("provider 401 wrote back %d results, want 0", failWriter.count())
 	}
-	if invoker.count() != 1 {
-		t.Fatalf("provider auth failure did not block generation: calls=%d", invoker.count())
+	if !gateFail.blocks.isBlocked(tenantA, 3) {
+		t.Fatal("provider 401 did not persist the tenant/generation disable")
 	}
+	if gateFail.markHits != 1 {
+		t.Fatalf("MarkGenerationUnavailable hits = %d, want 1", gateFail.markHits)
+	}
+
+	// The late success from the second instance is revalidated under the
+	// write-back fence and dropped; it produces zero write-backs.
+	close(lateRelease)
+	select {
+	case err := <-lateDone:
+		if !errors.Is(err, ErrRevoked) {
+			t.Fatalf("late success error = %v, want ErrRevoked", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late success did not finish")
+	}
+	if lateWriter.count() != 0 {
+		t.Fatalf("late success wrote back %d results, want 0", lateWriter.count())
+	}
+
+	// A restarted instance observes the shared persistent disable and sends
+	// zero new calls for the same generation.
+	gateRestart := gateFail.newInstance()
+	restartInvoker := &fakeInvoker{}
+	restartWriter := &fakeWriter{}
+	workerRestart, _ := newTenantWorkerHarness(t, gateRestart, secrets, restartInvoker, restartWriter)
+	if err := workerRestart.Process(context.Background(), tenantJob(t, tenantA, wsA, cfgA, 2, now)); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("restart same-generation error = %v, want ErrRevoked", err)
+	}
+	if restartInvoker.count() != 0 || restartWriter.count() != 0 {
+		t.Fatalf("restart same-generation egress=%d writeback=%d, want 0/0", restartInvoker.count(), restartWriter.count())
+	}
+
 	// Other tenants keep working.
-	if err := worker.Process(context.Background(), tenantJob(t, tenantB, wsB, cfgB, 2, now)); err != nil {
+	if err := workerFail.Process(context.Background(), tenantJob(t, tenantB, wsB, cfgB, 2, now)); err != nil {
 		t.Fatalf("unaffected tenant failed: %v", err)
 	}
+
 	// Explicit configuration repair advances the generation and re-enables.
-	gate.setScope(tenantA, wsA, tenantScopeFor(cfgA4, 2))
-	if err := worker.RefreshState(context.Background()); err != nil {
-		t.Fatalf("refresh: %v", err)
-	}
-	if err := worker.Process(context.Background(), tenantJob(t, tenantA, wsA, cfgA4, 2, now)); err != nil {
+	gateFail.setScope(tenantA, wsA, tenantScopeFor(cfgA4, 2))
+	gateNew := gateFail.newInstance()
+	newInvoker := &fakeInvoker{}
+	newWriter := &fakeWriter{}
+	workerNew, _ := newTenantWorkerHarness(t, gateNew, secrets, newInvoker, newWriter)
+	if err := workerNew.Process(context.Background(), tenantJob(t, tenantA, wsA, cfgA4, 2, now)); err != nil {
 		t.Fatalf("repaired generation failed: %v", err)
 	}
-	if invoker.count() != 3 {
-		t.Fatalf("invocation count = %d, want 3", invoker.count())
+	if newInvoker.count() != 1 || newWriter.count() != 1 {
+		t.Fatalf("repaired generation egress=%d writeback=%d, want 1/1", newInvoker.count(), newWriter.count())
+	}
+	if got := newInvoker.last(); got.Job.Generation != 4 || got.Secret != "secret-a4" {
+		t.Fatalf("repaired invocation = gen %d secret-ok %v", got.Job.Generation, got.Secret == "secret-a4")
 	}
 }
 
@@ -495,10 +703,43 @@ func TestWorkerTenantModeConcurrentTenantsNoLimitOrSecretMix(t *testing.T) {
 	tenantA, tenantB := uuid.NewString(), uuid.NewString()
 	wsA, wsB := uuid.NewString(), uuid.NewString()
 	cfgA := tenantConfigFor(t, tenantA, wsA, 3, "https://a.example.com/v1", "model-a", "file:/secrets/a3")
+	cfgA.Limits = Limits{MaxConcurrency: 1, MaxRequestsPerMinute: 5, MaxCostPerCallMicros: 5000}
+	bodyA := "template body only for tenant A"
+	cfgA.Profiles[0].Model = "model-a"
+	cfgA.Profiles[0].TemplateID = "tpl-a"
+	cfgA.Profiles[0].TemplateVersion = 1
+	cfgA.Profiles[0].TemplateDigest = TemplateBodyDigest(bodyA)
+	cfgA.Profiles[0].MaxInputBytes = 1111
+	cfgA.Profiles[0].MaxOutputTokens = 222
+	cfgA.Profiles[0].MaxCostPerCallMicros = 4000
+	cfgA.Templates = []Template{{ID: "tpl-a", Version: 1, Body: bodyA, Digest: TemplateBodyDigest(bodyA)}}
+	cfgA.Normalize()
+	if err := cfgA.Validate(); err != nil {
+		t.Fatalf("tenant A config invalid: %v", err)
+	}
+
 	cfgB := tenantConfigFor(t, tenantB, wsB, 3, "https://b.example.com/v1", "model-b", "file:/secrets/b3")
-	// Each tenant allows only one in-flight call. If concurrency were global or
-	// keyed by the wrong tenant, the second tenant would wait instead of
-	// running concurrently.
+	cfgB.Limits = Limits{MaxConcurrency: 2, MaxRequestsPerMinute: 7, MaxCostPerCallMicros: 9000}
+	bodyB := "template body only for tenant B"
+	cfgB.Profiles[0].Model = "model-b"
+	cfgB.Profiles[0].TemplateID = "tpl-b"
+	cfgB.Profiles[0].TemplateVersion = 2
+	cfgB.Profiles[0].TemplateDigest = TemplateBodyDigest(bodyB)
+	cfgB.Profiles[0].MaxInputBytes = 3333
+	cfgB.Profiles[0].MaxOutputTokens = 444
+	cfgB.Profiles[0].MaxCostPerCallMicros = 7000
+	cfgB.Templates = []Template{{ID: "tpl-b", Version: 2, Body: bodyB, Digest: TemplateBodyDigest(bodyB)}}
+	cfgB.Normalize()
+	if err := cfgB.Validate(); err != nil {
+		t.Fatalf("tenant B config invalid: %v", err)
+	}
+	if cfgA.Limits == cfgB.Limits || cfgA.Profiles[0].TemplateDigest == cfgB.Profiles[0].TemplateDigest ||
+		cfgA.Profiles[0].Model == cfgB.Profiles[0].Model {
+		t.Fatal("tenant fixtures must use distinct limits, models and templates")
+	}
+
+	// Each tenant resolves and sends with its own model, template body/digest,
+	// secret and effective limits. Both must be concurrently in flight.
 	gate := newTenantGateFake()
 	gate.setScope(tenantA, wsA, tenantScopeFor(cfgA, 2))
 	gate.setScope(tenantB, wsB, tenantScopeFor(cfgB, 2))
@@ -537,12 +778,50 @@ func TestWorkerTenantModeConcurrentTenantsNoLimitOrSecretMix(t *testing.T) {
 	if invoker.count() != 2 || writer.count() != 2 {
 		t.Fatalf("invoker=%d writer=%d", invoker.count(), writer.count())
 	}
-	seen := map[string]string{}
-	for _, call := range invoker.calls {
-		seen[call.Job.TenantID] = call.Secret
+	type expectedCall struct {
+		model          string
+		templateID     string
+		templateVer    int64
+		templateDigest string
+		templateBody   string
+		maxInput       int64
+		maxOutput      int
+		maxCost        int64
+		secret         string
 	}
-	if seen[tenantA] != "secret-a3" || seen[tenantB] != "secret-b3" {
-		t.Fatalf("tenant credentials mixed: %+v", seen)
+	expected := map[string]expectedCall{
+		tenantA: {
+			model: "model-a", templateID: "tpl-a", templateVer: 1,
+			templateDigest: TemplateBodyDigest(bodyA), templateBody: bodyA,
+			maxInput: 1111, maxOutput: 222, maxCost: 4000, secret: "secret-a3",
+		},
+		tenantB: {
+			model: "model-b", templateID: "tpl-b", templateVer: 2,
+			templateDigest: TemplateBodyDigest(bodyB), templateBody: bodyB,
+			maxInput: 3333, maxOutput: 444, maxCost: 7000, secret: "secret-b3",
+		},
+	}
+	seenTenants := map[string]bool{}
+	for _, call := range invoker.calls {
+		want, ok := expected[call.Job.TenantID]
+		if !ok {
+			t.Fatalf("unexpected tenant invocation: %s", call.Job.TenantID)
+		}
+		seenTenants[call.Job.TenantID] = true
+		if call.Job.Model != want.model || call.Model != want.model ||
+			call.Job.TemplateDigest != want.templateDigest || call.TemplateDigest != want.templateDigest ||
+			call.TemplateID != want.templateID || call.TemplateVersion != want.templateVer ||
+			call.TemplateBody != want.templateBody ||
+			call.MaxInputBytes != want.maxInput || call.MaxOutputTokens != want.maxOutput ||
+			call.MaxCostPerCallMicros != want.maxCost || call.Secret != want.secret {
+			t.Fatalf("tenant %s invocation mixed fields: model=%s template=%s/%d digest-ok=%v limits=%d/%d/%d secret-ok=%v",
+				call.Job.TenantID, call.Model, call.TemplateID, call.TemplateVersion,
+				call.TemplateDigest == want.templateDigest, call.MaxInputBytes, call.MaxOutputTokens,
+				call.MaxCostPerCallMicros, call.Secret == want.secret)
+		}
+	}
+	if !seenTenants[tenantA] || !seenTenants[tenantB] {
+		t.Fatalf("invocations did not cover both tenants: %+v", seenTenants)
 	}
 }
 
@@ -552,40 +831,84 @@ func TestWorkerTenantModeNoSecretOrTemplateLeakInJobResultOrErrors(t *testing.T)
 	cfg := tenantConfigFor(t, tenantID, workspaceID, 3, "https://tenant.example.com/v1", "model-a", "file:/secrets/a3")
 	secret := "tenant-secret-plaintext-xyz"
 	templateBody := cfg.Templates[0].Body
+	var logBuf bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(oldLogger)
+
 	gate := newTenantGateFake()
 	gate.setScope(tenantID, workspaceID, tenantScopeFor(cfg, 2))
 	secrets := &tenantSecrets{values: map[string]string{"file:/secrets/a3": secret}}
+	var worker *Worker
+	var trackingDump string
 	invoker := &fakeInvoker{invoke: func(_ context.Context, _ Invocation) (Result, error) {
+		worker.mu.Lock()
+		trackingDump = fmt.Sprintf("%+v", worker.active)
+		worker.mu.Unlock()
 		return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
 	}}
 	writer := &fakeWriter{}
-	worker, _ := newTenantWorkerHarness(t, gate, secrets, invoker, writer)
+	worker, _ = newTenantWorkerHarness(t, gate, secrets, invoker, writer)
+	acker := &fakeAcker{}
+	worker.acker = acker
 	job := tenantJob(t, tenantID, workspaceID, cfg, 2, now)
+	jobJSON, err := json.Marshal(job)
+	if err != nil {
+		t.Fatalf("marshal job: %v", err)
+	}
+	jobSurface := fmt.Sprintf("%+v %s", job, string(jobJSON))
+	for _, forbidden := range []string{secret, templateBody, cfg.BaseURL, cfg.SecretRef} {
+		if strings.Contains(jobSurface, forbidden) {
+			t.Fatalf("job/queue payload leaked config material %q: %s", forbidden, jobSurface)
+		}
+	}
 	if err := worker.Process(context.Background(), job); err != nil {
 		t.Fatalf("process: %v", err)
 	}
 	written := writer.writes[0]
-	recorded := fmt.Sprintf("%+v %+v", written, writer.results[0])
-	for _, forbidden := range []string{secret, templateBody} {
-		if strings.Contains(recorded, forbidden) {
-			t.Fatalf("job/result leaked %q: %s", forbidden, recorded)
+	resultSurface := fmt.Sprintf("%+v %+v", written, writer.results[0])
+	for name, surface := range map[string]string{
+		"job/queue":       jobSurface,
+		"worker tracking": trackingDump,
+		"logs":            logBuf.String(),
+		"write-back":      resultSurface,
+	} {
+		for _, forbidden := range []string{secret, templateBody, cfg.BaseURL, cfg.SecretRef} {
+			if strings.Contains(surface, forbidden) {
+				t.Fatalf("%s leaked %q: %s", name, forbidden, surface)
+			}
 		}
 	}
-	// Error paths never echo credentials or rendered templates either.
+
+	// Error paths never echo credentials, templates or raw provider text.
 	gate.mu.Lock()
 	gate.writeErr = errors.New("write denied")
 	gate.mu.Unlock()
+	rawProviderErr := errors.New("provider saw " + secret + " while rendering " + templateBody + " at " + cfg.BaseURL)
 	badInvoker := &fakeInvoker{invoke: func(_ context.Context, _ Invocation) (Result, error) {
-		return Result{}, errors.New("provider saw " + secret)
+		return Result{}, rawProviderErr
 	}}
-	badWorker, _ := newTenantWorkerHarness(t, gate, secrets, badInvoker, &fakeWriter{})
-	err := badWorker.Process(context.Background(), tenantJob(t, tenantID, workspaceID, cfg, 2, now))
+	badWriter := &fakeWriter{}
+	badWorker, _ := newTenantWorkerHarness(t, gate, secrets, badInvoker, badWriter)
+	badAcker := &fakeAcker{}
+	badWorker.acker = badAcker
+	err = badWorker.Process(context.Background(), tenantJob(t, tenantID, workspaceID, cfg, 2, now))
 	if err == nil {
 		t.Fatal("expected invocation failure")
 	}
-	// Invoker errors come from the injected provider adapter; the worker must
-	// not add config, secret or template material to its own error wrapping.
-	if strings.Contains(err.Error(), templateBody) {
-		t.Fatalf("worker error leaked template body: %v", err)
+	if !errors.Is(err, ErrInvocationFailed) {
+		t.Fatalf("invoker error = %v, want fixed ErrInvocationFailed", err)
+	}
+	if len(badAcker.errs) != 1 || !errors.Is(badAcker.errs[0], ErrInvocationFailed) {
+		t.Fatalf("acker error = %v, want fixed ErrInvocationFailed", badAcker.errs)
+	}
+	errorSurface := err.Error() + " " + badAcker.errs[0].Error()
+	for _, forbidden := range []string{secret, templateBody, cfg.BaseURL, cfg.SecretRef, "provider saw"} {
+		if strings.Contains(errorSurface, forbidden) {
+			t.Fatalf("worker error leaked raw provider/config material %q: %s", forbidden, errorSurface)
+		}
+	}
+	if badWriter.count() != 0 {
+		t.Fatalf("failed invocation produced %d write-backs", badWriter.count())
 	}
 }

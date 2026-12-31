@@ -1,13 +1,16 @@
 package splitllm
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"strings"
@@ -46,6 +49,10 @@ var (
 	ErrInvocationRejected = errors.New("splitllm: external invocation rejected")
 	// ErrProviderOutputRejected is returned by the completion validator.
 	ErrProviderOutputRejected = ErrInvalidOutput
+	// ErrCredentialReflected reports that the provider response echoed the
+	// credential in its headers or body. The response is discarded before
+	// parsing and never returned, logged or stored.
+	ErrCredentialReflected = errors.New("splitllm: provider response reflected credential")
 )
 
 // AdapterOptions configures the controlled external adapter. Egress is
@@ -112,6 +119,9 @@ func (a *Adapter) Invoke(ctx context.Context, inv Invocation) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrInvocationRejected, err)
 	}
+	// Check every provider response for reflected credentials before the SDK
+	// parses it. A reflection hit discards the response without exposing it.
+	httpClient.Transport = &credentialReflectionTransport{base: httpClient.Transport, secret: inv.Secret}
 	noRetries, err := llm.Retries(0)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: retry configuration rejected", ErrInvocationRejected)
@@ -245,6 +255,9 @@ func validateHeaderSafeValue(field, value string, maxBytes int) error {
 }
 
 func classifyProviderError(ctx context.Context, err error) Result {
+	if errors.Is(err, ErrCredentialReflected) {
+		return Result{ErrorCode: ErrorCodeFailed, Retryable: false}
+	}
 	if errors.Is(err, ErrResponseTooLarge) {
 		return Result{ErrorCode: ErrorCodeInvalidOutput, Retryable: false}
 	}
@@ -293,6 +306,49 @@ func classifyProviderError(ctx context.Context, err error) Result {
 		return Result{ErrorCode: ErrorCodeInvalidOutput, Retryable: false}
 	}
 	return Result{ErrorCode: ErrorCodeFailed, Retryable: false}
+}
+
+// credentialReflectionTransport inspects provider response headers and body
+// before the OpenAI SDK parses them. Any reflected credential is discarded and
+// replaced with a fixed safe sentinel so raw response content never reaches
+// parsing, callers, logs or persisted results.
+type credentialReflectionTransport struct {
+	base   http.RoundTripper
+	secret string
+}
+
+func (t *credentialReflectionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t == nil || t.base == nil {
+		return nil, errors.New("splitllm: provider transport is unavailable")
+	}
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp == nil || t.secret == "" {
+		return resp, err
+	}
+	for _, values := range resp.Header {
+		for _, value := range values {
+			if strings.Contains(value, t.secret) {
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				return nil, ErrCredentialReflected
+			}
+		}
+	}
+	if resp.Body == nil {
+		return resp, nil
+	}
+	data, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if bytes.Contains(data, []byte(t.secret)) {
+		return nil, ErrCredentialReflected
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	resp.ContentLength = int64(len(data))
+	return resp, nil
 }
 
 func isTLSVerificationError(err error) bool {

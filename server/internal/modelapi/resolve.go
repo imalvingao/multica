@@ -120,7 +120,12 @@ type modelConfigRootRow struct {
 	Rev             int64
 	Generation      int64
 	PolicyDigest    string
-	RotationPending bool
+	// ProviderUnavailableGeneration is the generation whose provider
+	// authentication/configuration failure was persisted by the worker. A
+	// matching current generation fails closed; a later explicit generation
+	// advance re-enables egress.
+	ProviderUnavailableGeneration int64
+	RotationPending               bool
 }
 
 type tenantSnapshot struct {
@@ -235,13 +240,14 @@ func (r *Resolver) loadSnapshot(ctx context.Context, q Queryer, tenantID, worksp
 	var secretVersion string
 	err = q.QueryRow(ctx, `
 		SELECT base_url, environment, egress_permit, enabled, limits, default_profiles,
-		       COALESCE(secret_version::text,''), rev, generation, policy_digest, rotation_pending
+		       COALESCE(secret_version::text,''), rev, generation, policy_digest,
+		       provider_unavailable_generation, rotation_pending
 		FROM tenant_model_config
 		WHERE tenant_id=$1::uuid
 	`, tenantID).Scan(
 		&root.BaseURL, &root.Environment, &root.EgressPermit, &root.Enabled,
 		&limitsRaw, &defaultsRaw, &secretVersion, &root.Rev, &root.Generation,
-		&root.PolicyDigest, &root.RotationPending,
+		&root.PolicyDigest, &root.ProviderUnavailableGeneration, &root.RotationPending,
 	)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -466,6 +472,12 @@ func (r *Resolver) availabilityReason(snap tenantSnapshot, catalog *SecretCatalo
 	}
 	if len(tenantWorkspaceWhitelist(snap.tenantWorkspaces, policy)) == 0 {
 		return ReasonPolicyDenied
+	}
+	if root.ProviderUnavailableGeneration >= root.Generation {
+		// The worker persisted a provider authentication/configuration failure
+		// for this tenant generation. Every instance and restart fails closed
+		// until an explicit configuration change advances the generation.
+		return ReasonUpstream
 	}
 	if catalog == nil {
 		return ReasonNoSecret

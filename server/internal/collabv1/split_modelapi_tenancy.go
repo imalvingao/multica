@@ -394,6 +394,43 @@ func (g *ModelAPISplitTenantGate) LockWriteBack(ctx context.Context, job splitll
 	return g.lockTenantFence(ctx, job)
 }
 
+// MarkGenerationUnavailable implements splitllm.TenantGate. It persists the
+// provider authentication/configuration failure for the job's tenant and
+// generation under the exclusive tenant row fence so configuration writers and
+// other instances serialize with it. A configuration change that advances the
+// generation re-enables egress for the new generation only.
+func (g *ModelAPISplitTenantGate) MarkGenerationUnavailable(ctx context.Context, job splitllm.Job) error {
+	if err := g.verifyOwnership(ctx, job); err != nil {
+		return err
+	}
+	if job.Generation < 1 {
+		return splitllm.ErrStale
+	}
+	tx, err := g.DB.Begin(ctx)
+	if err != nil {
+		return errors.New("modelapi: begin generation unavailable transaction failed")
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id=$1::uuid FOR UPDATE`, job.TenantID).Scan(&status); err != nil {
+		return splitllm.ErrRevoked
+	}
+	if status != authz.TenantActive {
+		return splitllm.ErrRevoked
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE tenant_model_config
+		SET provider_unavailable_generation = GREATEST(provider_unavailable_generation, $2)
+		WHERE tenant_id = $1::uuid AND generation = $2
+	`, job.TenantID, job.Generation); err != nil {
+		return errors.New("modelapi: mark generation unavailable failed")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return errors.New("modelapi: commit generation unavailable failed")
+	}
+	return nil
+}
+
 // CheckScope implements splitllm.TenantGate.
 func (g *ModelAPISplitTenantGate) CheckScope(ctx context.Context, tenantID, workspaceID string) (splitllm.TenantScopeState, error) {
 	if g == nil || g.Resolver == nil || g.DB == nil {
