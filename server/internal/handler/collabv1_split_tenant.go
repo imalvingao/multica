@@ -70,10 +70,10 @@ func (h *Handler) modelAPICompiledPolicyDigest() string {
 // legacySplitLLMLocalConfig returns the D7 legacy deployment config loader.
 // The legacy path reads only MULTICA_SPLIT_LLM_CONFIG_FILE and
 // MULTICA_SPLIT_LLM_CONFIG and is fenced on the authoritative deployment mode
-// marker: an unreadable marker fails closed, and once tenant mode commits (or
-// scheduling is paused for a switch) the legacy config is never read again even
-// when tenant configuration is missing. Loading is lazy so a closed deployment
-// does not read legacy configuration at all.
+// marker: an unreadable or missing marker fails closed, and once tenant mode
+// commits (or scheduling is paused for a switch) the legacy config is never
+// read again even when tenant configuration is missing. Loading is lazy so a
+// closed deployment does not read legacy configuration at all.
 func (h *Handler) legacySplitLLMLocalConfig() func() (splitllm.Config, error) {
 	modeProvider := h.splitDeploymentModeProvider()
 	var loaded bool
@@ -82,10 +82,7 @@ func (h *Handler) legacySplitLLMLocalConfig() func() (splitllm.Config, error) {
 	return func() (splitllm.Config, error) {
 		if modeProvider != nil {
 			state, modeErr := modeProvider.LoadDeploymentMode(context.Background())
-			if modeErr != nil {
-				return splitllm.Config{}, errors.New("splitllm: deployment mode is unavailable")
-			}
-			if state.Found && (!state.LegacyReadable() || state.SchedulingPaused) {
+			if modeErr != nil || !state.LegacyReadable() {
 				return splitllm.Config{}, errors.New("splitllm: legacy deployment mode is closed")
 			}
 		}
@@ -145,9 +142,10 @@ func (h *Handler) buildTenantSplitLLMWiring(batches collabv1.SplitBatchStore) te
 	modeProvider := h.splitDeploymentModeProvider()
 	if modeProvider != nil {
 		modeState, modeErr := modeProvider.LoadDeploymentMode(context.Background())
-		if modeErr != nil || (modeState.Found && modeState.Mode != modelapi.DeploymentModeTenant) {
+		if modeErr != nil || !modeState.Found || modeState.Mode != modelapi.DeploymentModeTenant {
 			// A new instance in tenant mode must verify the committed primary
-			// database marker; a mismatch or unreadable marker fails closed.
+			// database marker; a missing, unreadable or mismatched marker fails
+			// closed.
 			return tenantSplitLLMWiring{
 				resolver: collabv1.UnavailableSplitTenantResolver{Reason: string(modelapi.ReasonPolicyDenied)},
 				gate: &collabv1.ModelAPISplitTenantGate{

@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +61,11 @@ func gsProtectDeploymentState(t *testing.T) {
 				INSERT INTO model_api_deployment_mode (name, mode, egress_enabled, scheduling_paused, rev, switched_at, switched_by, updated_at, updated_by)
 				VALUES ('current', $1, $2, $3, $4, $5, $6::uuid, $7, $8::uuid)
 			`, snap.mode, snap.egress, snap.paused, snap.modeRev, snap.switchedAt, snap.switchedBy, snap.updatedAt, snap.updatedBy)
+		} else {
+			_, _ = testPool.Exec(cleanupCtx, `
+				INSERT INTO model_api_deployment_mode (name, mode, egress_enabled, scheduling_paused, rev)
+				VALUES ('current', 'legacy', true, false, 1)
+			`)
 		}
 		_, _ = testPool.Exec(cleanupCtx, `DELETE FROM collab.split_llm_config WHERE name='current'`)
 		if snap.splitFound {
@@ -68,6 +75,27 @@ func gsProtectDeploymentState(t *testing.T) {
 			`, snap.splitEnabled, snap.splitGeneration, snap.splitDigest, snap.splitRev)
 		}
 	})
+}
+
+func gsSetDeploymentMode(t *testing.T, mode string, egress, paused bool) {
+	t.Helper()
+	_, err := testPool.Exec(context.Background(), `
+		INSERT INTO model_api_deployment_mode (name, mode, egress_enabled, scheduling_paused, rev, updated_at)
+		VALUES ('current', $1, $2, $3, 2, now())
+		ON CONFLICT (name) DO UPDATE SET
+			mode=EXCLUDED.mode, egress_enabled=EXCLUDED.egress_enabled,
+			scheduling_paused=EXCLUDED.scheduling_paused, rev=model_api_deployment_mode.rev+1, updated_at=now()
+	`, mode, egress, paused)
+	if err != nil {
+		t.Fatalf("set deployment mode %s: %v", mode, err)
+	}
+}
+
+func gsDeleteDeploymentMode(t *testing.T) {
+	t.Helper()
+	if _, err := testPool.Exec(context.Background(), `DELETE FROM model_api_deployment_mode WHERE name='current'`); err != nil {
+		t.Fatalf("delete deployment mode marker: %v", err)
+	}
 }
 
 func gsSeedLegacySharedState(t *testing.T, generation int64) {
@@ -102,24 +130,31 @@ func gsSeedWorkspaceSplitConfig(t *testing.T, tenantID, workspaceID string, defa
 }
 
 type gsScenario struct {
-	t          *testing.T
-	now        time.Time
-	fixture    *csFixture
-	tenantID   string
-	adminID    string
-	ownerID    string
-	wsID       string
-	baseURL    string
-	secret     string
-	verID      uuid.UUID
-	limits     modelapi.Limits
-	defaults   map[string]string
-	profiles   []modelapi.Profile
-	tplBody    string
-	policy     modelapi.DeploymentPolicy
-	catalog    *modelapi.SecretCatalog
-	operatorID string
-	spec       collabv1.ApprovedTenantSpec
+	t                 *testing.T
+	now               time.Time
+	fixture           *csFixture
+	tenantID          string
+	adminID           string
+	ownerID           string
+	wsID              string
+	baseURL           string
+	secret            string
+	verID             uuid.UUID
+	limits            modelapi.Limits
+	defaults          map[string]string
+	profiles          []modelapi.Profile
+	tplBody           string
+	policy            modelapi.DeploymentPolicy
+	catalog           *modelapi.SecretCatalog
+	operatorID        string
+	operatorPriv      ed25519.PrivateKey
+	otherOperatorID   string
+	otherOperatorPriv ed25519.PrivateKey
+	approvalPriv      ed25519.PrivateKey
+	approvalID        string
+	approvalRef       string
+	trust             *modelapi.DeploymentTrust
+	spec              collabv1.ApprovedTenantSpec
 }
 
 func gsNewScenario(t *testing.T, tenantName string) *gsScenario {
@@ -148,6 +183,32 @@ func gsNewScenario(t *testing.T, tenantName string) *gsScenario {
 	s.policy = s.buildPolicy(tplBody, []string{tenantID}, []string{wsID})
 	s.catalog = s.loadCatalog()
 	s.operatorID = uuid.NewString()
+	s.otherOperatorID = uuid.NewString()
+	operatorPub, operatorPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate operator key: %v", err)
+	}
+	otherPub, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate other operator key: %v", err)
+	}
+	approvalPub, approvalPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate approval key: %v", err)
+	}
+	s.operatorPriv = operatorPriv
+	s.otherOperatorPriv = otherPriv
+	s.approvalPriv = approvalPriv
+	trust, err := modelapi.NewDeploymentTrust(map[string]ed25519.PublicKey{
+		s.operatorID:      operatorPub,
+		s.otherOperatorID: otherPub,
+	}, []ed25519.PublicKey{approvalPub})
+	if err != nil {
+		t.Fatalf("new deployment trust: %v", err)
+	}
+	s.trust = trust
+	s.approvalID = uuid.NewString()
+	s.approvalRef = "GS-APPROVAL-" + uuid.NewString()[:8]
 	s.spec = collabv1.ApprovedTenantSpec{
 		TenantID: tenantID, BaseURL: baseURL, Environment: "production", EgressPermit: true,
 		Limits: limits, DefaultProfiles: defaults, Profiles: profiles,
@@ -176,18 +237,52 @@ func (s *gsScenario) loadCatalog() *modelapi.SecretCatalog {
 
 func (s *gsScenario) options(policy modelapi.DeploymentPolicy, operator string) collabv1.ModelAPIDeploymentOptions {
 	return collabv1.ModelAPIDeploymentOptions{
-		OperatorID:          operator,
-		AuthorizedOperators: []string{s.operatorID},
-		Policy:              policy,
-		Catalog:             s.catalog,
-		LegacyConfig:        &splitllm.Config{Profiles: []splitllm.Profile{{ID: "p1"}}},
-		Now:                 s.now,
+		OperatorID:   operator,
+		Trust:        s.trust,
+		Policy:       policy,
+		Catalog:      s.catalog,
+		LegacyConfig: &splitllm.Config{Profiles: []splitllm.Profile{{ID: "p1"}}},
+		Now:          s.now,
 	}
 }
 
-func (s *gsScenario) optionsWithLegacy(policy modelapi.DeploymentPolicy, operator string) collabv1.ModelAPIDeploymentOptions {
+func (s *gsScenario) signedList(specs ...collabv1.ApprovedTenantSpec) collabv1.ApprovedList {
+	s.t.Helper()
+	list := collabv1.ApprovedList{
+		ApprovalID:         s.approvalID,
+		ApprovedAt:         s.now.Format(time.RFC3339),
+		AuthorizationRef:   s.approvalRef,
+		DeploymentIdentity: s.operatorID,
+		Tenants:            specs,
+	}
+	signed, err := collabv1.SignApprovedList(list, s.approvalPriv)
+	if err != nil {
+		s.t.Fatalf("sign approved list: %v", err)
+	}
+	return signed
+}
+
+func (s *gsScenario) listOptions(policy modelapi.DeploymentPolicy, operator string, key ed25519.PrivateKey, action string, list collabv1.ApprovedList) collabv1.ModelAPIDeploymentOptions {
 	opts := s.options(policy, operator)
-	opts.LegacyConfig = &splitllm.Config{Profiles: []splitllm.Profile{{ID: "p1"}}}
+	if len(key) == ed25519.PrivateKeySize {
+		opts.OperatorProof = modelapi.SignDeploymentProof(key, action, collabv1.ApprovedListProofDigest(list))
+	}
+	return opts
+}
+
+func (s *gsScenario) tenantOptions(policy modelapi.DeploymentPolicy, operator string, key ed25519.PrivateKey, action string, tenantIDs []string) collabv1.ModelAPIDeploymentOptions {
+	opts := s.options(policy, operator)
+	if len(key) == ed25519.PrivateKeySize {
+		opts.OperatorProof = modelapi.SignDeploymentProof(key, action, collabv1.TenantIDsProofDigest(tenantIDs))
+	}
+	return opts
+}
+
+func (s *gsScenario) closeEgressOptions(policy modelapi.DeploymentPolicy, operator string, key ed25519.PrivateKey) collabv1.ModelAPIDeploymentOptions {
+	opts := s.options(policy, operator)
+	if len(key) == ed25519.PrivateKeySize {
+		opts.OperatorProof = modelapi.SignDeploymentProof(key, collabv1.DeploymentProofActionRollbackCloseEgress, collabv1.RollbackCloseEgressRequestDigest)
+	}
 	return opts
 }
 
@@ -241,11 +336,12 @@ func TestModelAPIGSDryRunImportIdempotencyAndIsolation(t *testing.T) {
 		map[string]string{"epic": "agent-legacy"},
 		map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
 
-	list := collabv1.ApprovedList{Tenants: []collabv1.ApprovedTenantSpec{s.spec}}
-	opts := s.options(s.policy, s.operatorID)
+	list := s.signedList(s.spec)
+	opts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionDryRun, list)
 
 	// Unauthorized dry-run is rejected and audited, with no report returned.
-	if _, err := collabv1.DryRunApprovedImport(ctx, testPool, s.options(s.policy, uuid.NewString()), list); err == nil {
+	unauthorizedDryRun := s.listOptions(s.policy, uuid.NewString(), nil, collabv1.DeploymentProofActionDryRun, list)
+	if _, err := collabv1.DryRunApprovedImport(ctx, testPool, unauthorizedDryRun, list); err == nil {
 		t.Fatal("dry-run accepted an unauthorized identity")
 	}
 	if got := gsAuditCount(t, "", collabv1.ModelAPIActionImportRejected, "denied", collabv1.DeploymentReasonUnauthorized); got < 1 {
@@ -290,7 +386,9 @@ func TestModelAPIGSDryRunImportIdempotencyAndIsolation(t *testing.T) {
 		map[string]string{"story": "p1"},
 		map[string]string{"story": ""},
 		map[string]map[string]string{"story": {"p1": ""}})
-	brokenReport, err := collabv1.DryRunApprovedImport(ctx, testPool, opts, collabv1.ApprovedList{Tenants: []collabv1.ApprovedTenantSpec{broken}})
+	brokenList := s.signedList(broken)
+	brokenOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionDryRun, brokenList)
+	brokenReport, err := collabv1.DryRunApprovedImport(ctx, testPool, brokenOpts, brokenList)
 	if err != nil {
 		t.Fatalf("dry-run broken list: %v", err)
 	}
@@ -308,7 +406,9 @@ func TestModelAPIGSDryRunImportIdempotencyAndIsolation(t *testing.T) {
 	otherTenant, _ := newModelAPITenant(t)
 	crossSpec.TenantID = otherTenant
 	crossSpec.ApprovedBy = newModelAPIUserWithTenantRole(t, otherTenant, "admin", "active")
-	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, opts, crossSpec); err == nil {
+	crossList := s.signedList(crossSpec)
+	crossOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, crossList)
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, crossOpts, crossList, crossSpec); err == nil {
 		t.Fatal("import accepted a credential version bound to another tenant")
 	}
 	if got := gsAuditCountForTarget(t, otherTenant, collabv1.ModelAPIActionImportRejected, "denied", collabv1.DeploymentReasonCredentialRejected); got != 1 {
@@ -320,7 +420,9 @@ func TestModelAPIGSDryRunImportIdempotencyAndIsolation(t *testing.T) {
 
 	// Repeated import of the approved list keeps one root per tenant with the
 	// same revision and generation; the draft stays disabled.
-	first, err := collabv1.ImportApprovedTenant(ctx, testPool, opts, s.spec)
+	importList := s.signedList(s.spec)
+	importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, importList)
+	first, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, importList, s.spec)
 	if err != nil {
 		t.Fatalf("first import: %v", err)
 	}
@@ -342,7 +444,7 @@ func TestModelAPIGSDryRunImportIdempotencyAndIsolation(t *testing.T) {
 	if storedPolicyDigest != wantDigest {
 		t.Fatalf("imported policy_digest = %q, want %q", storedPolicyDigest, wantDigest)
 	}
-	second, err := collabv1.ImportApprovedTenant(ctx, testPool, opts, s.spec)
+	second, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, importList, s.spec)
 	if err != nil {
 		t.Fatalf("repeated import: %v", err)
 	}
@@ -380,7 +482,9 @@ func TestModelAPIGSDryRunImportIdempotencyAndIsolation(t *testing.T) {
 	// A differing existing root is rejected as a conflict without overwrite.
 	changed := s.spec
 	changed.Limits = modelapi.Limits{MaxConcurrency: 3, MaxRequestsPerMinute: 60, MaxCostPerCallMicros: 12000}
-	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, opts, changed); err == nil {
+	changedList := s.signedList(changed)
+	changedOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, changedList)
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, changedOpts, changedList, changed); err == nil {
 		t.Fatal("import overwrote a differing existing root instead of rejecting conflict")
 	}
 	if got := gsAuditCount(t, s.tenantID, collabv1.ModelAPIActionImportRejected, "denied", collabv1.DeploymentReasonImportConflict); got != 1 {
@@ -415,23 +519,27 @@ func TestModelAPIGSAuthorizationAndApproval(t *testing.T) {
 	ctx := context.Background()
 	s := gsNewScenario(t, "gs-auth")
 	gsSeedLegacySharedState(t, 701)
-	list := collabv1.ApprovedList{Tenants: []collabv1.ApprovedTenantSpec{s.spec}}
-	unauthorized := s.options(s.policy, uuid.NewString())
+	list := s.signedList(s.spec)
+	unauthorizedImport := s.listOptions(s.policy, uuid.NewString(), nil, collabv1.DeploymentProofActionImport, list)
+	unauthorizedSwitch := s.listOptions(s.policy, uuid.NewString(), nil, collabv1.DeploymentProofActionSwitch, list)
+	unauthorizedRecompile := s.tenantOptions(s.policy, uuid.NewString(), nil, collabv1.DeploymentProofActionRecompile, []string{s.tenantID})
+	unauthorizedClose := s.closeEgressOptions(s.policy, uuid.NewString(), nil)
+	unauthorizedRevoke := s.tenantOptions(s.policy, uuid.NewString(), nil, collabv1.DeploymentProofActionRollbackRevokeJobs, []string{s.tenantID})
 
 	// Unauthorized import/switch/recompile/rollback are rejected and audited.
-	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, unauthorized, s.spec); err == nil {
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, unauthorizedImport, list, s.spec); err == nil {
 		t.Fatal("unauthorized import succeeded")
 	}
-	if _, err := collabv1.SwitchToTenantMode(ctx, testPool, unauthorized, list); err == nil {
+	if _, err := collabv1.SwitchToTenantMode(ctx, testPool, unauthorizedSwitch, list); err == nil {
 		t.Fatal("unauthorized switch succeeded")
 	}
-	if _, err := collabv1.RecompileTenantPolicy(ctx, testPool, unauthorized, s.tenantID); err == nil {
+	if _, err := collabv1.RecompileTenantPolicy(ctx, testPool, unauthorizedRecompile, s.tenantID); err == nil {
 		t.Fatal("unauthorized recompile succeeded")
 	}
-	if _, err := collabv1.RollbackCloseEgress(ctx, testPool, unauthorized); err == nil {
+	if _, err := collabv1.RollbackCloseEgress(ctx, testPool, unauthorizedClose); err == nil {
 		t.Fatal("unauthorized rollback close egress succeeded")
 	}
-	if _, err := collabv1.RollbackRevokeJobs(ctx, testPool, unauthorized, []string{s.tenantID}); err == nil {
+	if _, err := collabv1.RollbackRevokeJobs(ctx, testPool, unauthorizedRevoke, []string{s.tenantID}); err == nil {
 		t.Fatal("unauthorized rollback revoke jobs succeeded")
 	}
 	if gsAuditCount(t, "", collabv1.ModelAPIActionImportRejected, "denied", collabv1.DeploymentReasonUnauthorized) < 1 {
@@ -452,10 +560,14 @@ func TestModelAPIGSAuthorizationAndApproval(t *testing.T) {
 	nonAdmin := newModelAPIUserWithTenantRole(t, s.tenantID, "member", "active")
 	unapproved := s.spec
 	unapproved.ApprovedBy = nonAdmin
-	opts := s.options(s.policy, s.operatorID)
-	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, opts, unapproved); err == nil {
+	unapprovedList := s.signedList(unapproved)
+	unapprovedImport := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, unapprovedList)
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, unapprovedImport, unapprovedList, unapproved); err == nil {
 		t.Fatal("import accepted a non-admin approver")
 	}
+	importList := s.signedList(s.spec)
+	importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, importList)
+	switchOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, list)
 	if got := gsAuditCount(t, s.tenantID, collabv1.ModelAPIActionImportRejected, "denied", collabv1.DeploymentReasonAdminApproval); got != 1 {
 		t.Fatalf("admin approval rejection audit rows = %d, want 1", got)
 	}
@@ -475,10 +587,10 @@ func TestModelAPIGSAuthorizationAndApproval(t *testing.T) {
 	// profile) rejects and audits with zero marker mutation.
 	gsSeedWorkspaceSplitConfig(t, s.tenantID, s.wsID,
 		map[string]string{"epic": "missing-profile"}, nil, nil)
-	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, opts, s.spec); err != nil {
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, importList, s.spec); err != nil {
 		t.Fatalf("import approved tenant: %v", err)
 	}
-	if _, err := collabv1.SwitchToTenantMode(ctx, testPool, opts, list); err == nil {
+	if _, err := collabv1.SwitchToTenantMode(ctx, testPool, switchOpts, list); err == nil {
 		t.Fatal("switch accepted an unconvertible legacy default")
 	}
 	if got := gsAuditCount(t, "", collabv1.ModelAPIActionSwitchRejected, "denied", collabv1.DeploymentReasonDefaultConflict); got < 1 {
@@ -500,7 +612,7 @@ func TestModelAPIGSAuthorizationAndApproval(t *testing.T) {
 		map[string]string{"epic": "agent-legacy"},
 		map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
 	switchedBefore := gsAuditCount(t, "", collabv1.ModelAPIActionDeploymentSwitched, "success", "")
-	result, err := collabv1.SwitchToTenantMode(ctx, testPool, opts, list)
+	result, err := collabv1.SwitchToTenantMode(ctx, testPool, switchOpts, list)
 	if err != nil {
 		t.Fatalf("switch to tenant mode: %v", err)
 	}
@@ -513,7 +625,7 @@ func TestModelAPIGSAuthorizationAndApproval(t *testing.T) {
 	if got := gsAuditCount(t, s.tenantID, collabv1.ModelAPIActionSwitchEnabled, "success", ""); got != 1 {
 		t.Fatalf("tenant switched_enabled audit rows = %d, want 1", got)
 	}
-	again, err := collabv1.SwitchToTenantMode(ctx, testPool, opts, list)
+	again, err := collabv1.SwitchToTenantMode(ctx, testPool, switchOpts, list)
 	if err != nil {
 		t.Fatalf("repeat switch: %v", err)
 	}
@@ -638,7 +750,7 @@ func TestModelAPIGSControlledCompileAndStaleFailClosed(t *testing.T) {
 
 	// Controlled recompile under the new policy: audit + generation advance,
 	// then resolution becomes available again.
-	opts := s.options(changedPolicy, s.operatorID)
+	opts := s.tenantOptions(changedPolicy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionRecompile, []string{s.tenantID})
 	recompiled, err := collabv1.RecompileTenantPolicy(ctx, testPool, opts, s.tenantID)
 	if err != nil {
 		t.Fatalf("recompile tenant policy: %v", err)
@@ -685,10 +797,13 @@ func TestModelAPIGSSwitchAndInterruptedRollbackDrill(t *testing.T) {
 		map[string]string{"epic": "p1"},
 		map[string]string{"epic": "agent-legacy"},
 		map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
-	list := collabv1.ApprovedList{Tenants: []collabv1.ApprovedTenantSpec{s.spec}}
-	opts := s.options(s.policy, s.operatorID)
+	list := s.signedList(s.spec)
+	importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, list)
+	switchOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, list)
+	closeOpts := s.closeEgressOptions(s.policy, s.operatorID, s.operatorPriv)
+	revokeOpts := s.tenantOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionRollbackRevokeJobs, []string{s.tenantID})
 
-	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, opts, s.spec); err != nil {
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, list, s.spec); err != nil {
 		t.Fatalf("import approved tenant: %v", err)
 	}
 	// Legacy path is readable before the switch.
@@ -710,7 +825,7 @@ func TestModelAPIGSSwitchAndInterruptedRollbackDrill(t *testing.T) {
 		t.Fatalf("legacy loader failed in legacy mode without extra env: %v", err)
 	}
 
-	result, err := collabv1.SwitchToTenantMode(ctx, testPool, opts, list)
+	result, err := collabv1.SwitchToTenantMode(ctx, testPool, switchOpts, list)
 	if err != nil {
 		t.Fatalf("switch to tenant mode: %v", err)
 	}
@@ -760,8 +875,38 @@ func TestModelAPIGSSwitchAndInterruptedRollbackDrill(t *testing.T) {
 	if choiceProfile != "p1" {
 		t.Fatalf("converted epic choice = %q, want p1", choiceProfile)
 	}
-	// Legacy loader is closed after switch even with no legacy env set.
-	t.Setenv(splitllm.EnvConfigJSON, "")
+	var switchedLimits, switchedDefaults string
+	if err := testPool.QueryRow(ctx, `
+		SELECT limits::text, default_profiles::text FROM tenant_model_config WHERE tenant_id=$1::uuid
+	`, s.tenantID).Scan(&switchedLimits, &switchedDefaults); err != nil {
+		t.Fatalf("load switched config snapshot: %v", err)
+	}
+	if !strings.Contains(switchedLimits, `"max_concurrency": 2`) && !strings.Contains(switchedLimits, `"max_concurrency":2`) {
+		t.Fatalf("switched limits = %s, want approved limits", switchedLimits)
+	}
+	if !strings.Contains(switchedDefaults, `"epic": "p1"`) && !strings.Contains(switchedDefaults, `"epic":"p1"`) {
+		t.Fatalf("switched defaults = %s, want approved defaults", switchedDefaults)
+	}
+	var switchedDigest, switchedPolicyDigest string
+	if err := testPool.QueryRow(ctx, `
+		SELECT digest, policy_digest FROM tenant_model_config WHERE tenant_id=$1::uuid
+	`, s.tenantID).Scan(&switchedDigest, &switchedPolicyDigest); err != nil {
+		t.Fatalf("load switched digests: %v", err)
+	}
+	wantPolicyDigest, _ := modelapi.CompilePolicyDigest(s.policy)
+	if switchedPolicyDigest != wantPolicyDigest {
+		t.Fatalf("switched policy_digest = %q, want approved policy digest %q", switchedPolicyDigest, wantPolicyDigest)
+	}
+	expectedProfile := s.profiles[0]
+	expectedProfile.Steps = []string{"epic", "issue", "story"}
+	wantConfigDigest := modelapi.ConfigDigest(s.baseURL, "production", true, true, s.limits, s.defaults,
+		[]modelapi.Profile{expectedProfile}, s.verID.String(), wantPolicyDigest)
+	if switchedDigest != wantConfigDigest {
+		t.Fatalf("switched digest = %q, want snapshot digest %q", switchedDigest, wantConfigDigest)
+	}
+	// Legacy loader is closed after switch even with malformed legacy env set;
+	// the fence returns before any legacy config is read or parsed.
+	t.Setenv(splitllm.EnvConfigJSON, "{invalid-legacy-json")
 	t.Setenv(splitllm.EnvConfigFile, "")
 	if _, err := legacyLoader(); err == nil {
 		t.Fatal("legacy config loader remained readable after switch")
@@ -812,7 +957,7 @@ func TestModelAPIGSSwitchAndInterruptedRollbackDrill(t *testing.T) {
 
 	// Interrupted rollback: only phase 1 (close egress) commits.
 	egressClosedBefore := gsAuditCount(t, "", collabv1.ModelAPIActionEgressClosed, "success", "")
-	closeRev, err := collabv1.RollbackCloseEgress(ctx, testPool, opts)
+	closeRev, err := collabv1.RollbackCloseEgress(ctx, testPool, closeOpts)
 	if err != nil {
 		t.Fatalf("rollback close egress: %v", err)
 	}
@@ -833,11 +978,42 @@ func TestModelAPIGSSwitchAndInterruptedRollbackDrill(t *testing.T) {
 		t.Fatalf("egress closed audit rows = %d, want 1", got)
 	}
 
-	// Old job replay has zero outbound: gate revokes before resolution.
-	if _, err := gate.ResolveForJob(ctx, currentFx.job); err == nil {
-		t.Fatal("gate accepted job after rollback closed egress")
-	} else if !errors.Is(err, splitllm.ErrRevoked) {
-		t.Fatalf("gate error after rollback = %v, want revoked", err)
+	// Old-generation and current-generation job replay has zero outbound and
+	// zero write-back: resolve, send fence, write-back fence and the real worker
+	// all revoke before resolution or provider invocation.
+	for name, job := range map[string]splitllm.Job{"old-generation": oldFx.job, "current-generation": currentFx.job} {
+		if _, err := gate.ResolveForJob(ctx, job); err == nil {
+			t.Fatalf("%s job accepted after rollback closed egress", name)
+		} else if !errors.Is(err, splitllm.ErrRevoked) {
+			t.Fatalf("%s resolve error after rollback = %v, want revoked", name, err)
+		}
+		if _, err := gate.LockSend(ctx, job); err == nil {
+			t.Fatalf("%s job acquired send fence after rollback", name)
+		} else if !errors.Is(err, splitllm.ErrRevoked) {
+			t.Fatalf("%s send fence error after rollback = %v, want revoked", name, err)
+		}
+		if _, err := gate.LockWriteBack(ctx, job); err == nil {
+			t.Fatalf("%s job acquired write-back fence after rollback", name)
+		} else if !errors.Is(err, splitllm.ErrRevoked) {
+			t.Fatalf("%s write-back fence error after rollback = %v, want revoked", name, err)
+		}
+		invoker := &esFakeInvoker{}
+		writer := &esFakeWriter{}
+		worker := splitllm.NewWorker(splitllm.WorkerOptions{
+			TenantGate: gate,
+			Secrets:    s.catalog.SecretResolver(),
+			Invoker:    invoker,
+			Writer:     writer,
+			Now:        func() time.Time { return s.now },
+		})
+		if err := worker.Process(ctx, job); err == nil {
+			t.Fatalf("%s job replayed after rollback succeeded", name)
+		} else if !errors.Is(err, splitllm.ErrRevoked) && !errors.Is(err, splitllm.ErrStale) {
+			t.Fatalf("%s replay error = %v, want revoked/stale", name, err)
+		}
+		if invoker.count() != 0 || writer.count() != 0 {
+			t.Fatalf("%s replay outbound=%d writeback=%d, want 0/0", name, invoker.count(), writer.count())
+		}
 	}
 	// The tenant resolver path is fail-closed (policy denied) after egress is
 	// closed even though the stored configuration is kept.
@@ -886,7 +1062,7 @@ func TestModelAPIGSSwitchAndInterruptedRollbackDrill(t *testing.T) {
 
 	// Phase 2 revokes queued external jobs; the queue claims nothing new.
 	rolledBackBefore := gsAuditCount(t, "", collabv1.ModelAPIActionDeploymentRolled, "success", "")
-	revoked, err := collabv1.RollbackRevokeJobs(ctx, testPool, opts, []string{s.tenantID})
+	revoked, err := collabv1.RollbackRevokeJobs(ctx, testPool, revokeOpts, []string{s.tenantID})
 	if err != nil {
 		t.Fatalf("rollback revoke jobs: %v", err)
 	}
@@ -920,4 +1096,458 @@ func TestModelAPIGSSwitchAndInterruptedRollbackDrill(t *testing.T) {
 		t.Fatal("legacy config loader reopened after rollback")
 	}
 	_ = legacyCfg
+}
+
+func gsRequireDeploymentReason(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected deployment rejection %s, got nil", want)
+	}
+	var derr *collabv1.DeploymentError
+	if !errors.As(err, &derr) || derr.Reason != want {
+		t.Fatalf("deployment error = %v, want reason %s", err, want)
+	}
+}
+
+// TestModelAPIGSApprovalManifestAndIdentityBinding covers the approval chain
+// required for MAP-04 C03SG: the approved list is signed by a deployment
+// approval authority key and names the deployment identity allowed to execute
+// it; each operation carries a proof from that identity's registered key.
+// Filling any active tenant admin UUID, replacing approved content or
+// impersonating a deployment identity without the matching approval/key proof
+// is rejected and audited.
+func TestModelAPIGSApprovalManifestAndIdentityBinding(t *testing.T) {
+	ctx := context.Background()
+	s := gsNewScenario(t, "gs-approval")
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+	otherAdmin := newModelAPIUserWithTenantRole(t, s.tenantID, "admin", "active")
+	goodList := s.signedList(s.spec)
+	noConfig := func(label string) {
+		t.Helper()
+		if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid`, s.tenantID); got != 0 {
+			t.Fatalf("%s wrote %d tenant_model_config rows", label, got)
+		}
+	}
+	importRejected := func(label, reason string) {
+		t.Helper()
+		if got := gsAuditCount(t, s.tenantID, collabv1.ModelAPIActionImportRejected, "denied", reason); got < 1 {
+			t.Fatalf("%s: import rejection reason %s not audited", label, reason)
+		}
+	}
+	switchRejected := func(label, reason string) {
+		t.Helper()
+		if got := gsAuditCount(t, "", collabv1.ModelAPIActionSwitchRejected, "denied", reason); got < 1 {
+			t.Fatalf("%s: switch rejection reason %s not audited", label, reason)
+		}
+	}
+
+	// 1. Only filling another active tenant admin UUID into the signed manifest
+	// invalidates the approval signature.
+	tamperedAdmin := goodList
+	tamperedAdmin.Tenants = []collabv1.ApprovedTenantSpec{s.spec}
+	tamperedAdmin.Tenants[0].ApprovedBy = otherAdmin
+	adminImport := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, tamperedAdmin)
+	_, err := collabv1.ImportApprovedTenant(ctx, testPool, adminImport, tamperedAdmin, tamperedAdmin.Tenants[0])
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonApprovalInvalid)
+	importRejected("tampered approved_by", collabv1.DeploymentReasonApprovalInvalid)
+	noConfig("tampered approved_by import")
+	adminSwitch := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, tamperedAdmin)
+	_, err = collabv1.SwitchToTenantMode(ctx, testPool, adminSwitch, tamperedAdmin)
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonApprovalInvalid)
+	switchRejected("tampered approved_by", collabv1.DeploymentReasonApprovalInvalid)
+	noConfig("tampered approved_by switch")
+
+	// 2. Replacing approved content (limits/base_url/secret) after signing
+	// invalidates the approval signature.
+	tamperedContent := goodList
+	tamperedContent.Tenants = []collabv1.ApprovedTenantSpec{s.spec}
+	tamperedContent.Tenants[0].Limits.MaxConcurrency = 3
+	contentImport := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, tamperedContent)
+	_, err = collabv1.ImportApprovedTenant(ctx, testPool, contentImport, tamperedContent, tamperedContent.Tenants[0])
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonApprovalInvalid)
+	importRejected("replaced approved content", collabv1.DeploymentReasonApprovalInvalid)
+	noConfig("replaced approved content import")
+	contentSwitch := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, tamperedContent)
+	_, err = collabv1.SwitchToTenantMode(ctx, testPool, contentSwitch, tamperedContent)
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonApprovalInvalid)
+	switchRejected("replaced approved content", collabv1.DeploymentReasonApprovalInvalid)
+	noConfig("replaced approved content switch")
+
+	// 3. Impersonating a deployment identity fails: another authorized
+	// identity cannot execute a manifest bound to the first identity, and the
+	// first identity's UUID with another key fails the proof verification.
+	otherOperatorImport := s.listOptions(s.policy, s.otherOperatorID, s.otherOperatorPriv, collabv1.DeploymentProofActionImport, goodList)
+	_, err = collabv1.ImportApprovedTenant(ctx, testPool, otherOperatorImport, goodList, s.spec)
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonUnauthorized)
+	importRejected("identity mismatch", collabv1.DeploymentReasonUnauthorized)
+	noConfig("identity mismatch import")
+	wrongKeyImport := s.listOptions(s.policy, s.operatorID, s.otherOperatorPriv, collabv1.DeploymentProofActionImport, goodList)
+	_, err = collabv1.ImportApprovedTenant(ctx, testPool, wrongKeyImport, goodList, s.spec)
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonUnauthorized)
+	importRejected("forged operator proof", collabv1.DeploymentReasonUnauthorized)
+	noConfig("forged operator proof import")
+	otherOperatorSwitch := s.listOptions(s.policy, s.otherOperatorID, s.otherOperatorPriv, collabv1.DeploymentProofActionSwitch, goodList)
+	_, err = collabv1.SwitchToTenantMode(ctx, testPool, otherOperatorSwitch, goodList)
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonUnauthorized)
+	switchRejected("identity mismatch", collabv1.DeploymentReasonUnauthorized)
+	noConfig("identity mismatch switch")
+
+	// 4. A valid manifest signature from an untrusted approval key is rejected.
+	otherApprovalPub, _, gerr := ed25519.GenerateKey(rand.Reader)
+	if gerr != nil {
+		t.Fatalf("generate untrusted approval key: %v", gerr)
+	}
+	wrongTrust, terr := modelapi.NewDeploymentTrust(map[string]ed25519.PublicKey{
+		s.operatorID: s.operatorPriv.Public().(ed25519.PublicKey),
+	}, []ed25519.PublicKey{otherApprovalPub})
+	if terr != nil {
+		t.Fatalf("new wrong trust: %v", terr)
+	}
+	wrongTrustOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, goodList)
+	wrongTrustOpts.Trust = wrongTrust
+	_, err = collabv1.ImportApprovedTenant(ctx, testPool, wrongTrustOpts, goodList, s.spec)
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonApprovalInvalid)
+	importRejected("untrusted approval key", collabv1.DeploymentReasonApprovalInvalid)
+	noConfig("untrusted approval key import")
+
+	// 5. The valid signed manifest plus proof succeeds, and the import audit
+	// records the approval binding metadata without secret material.
+	validImport := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, goodList)
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, validImport, goodList, s.spec); err != nil {
+		t.Fatalf("valid signed import: %v", err)
+	}
+	var approvalID, approvalDigest string
+	if err := testPool.QueryRow(ctx, `
+		SELECT metadata->>'approval_id', metadata->>'approval_digest'
+		FROM audit_event
+		WHERE tenant_id=$1::uuid AND action=$2 AND result='success'
+		ORDER BY occurred_at DESC LIMIT 1
+	`, s.tenantID, collabv1.ModelAPIActionImported).Scan(&approvalID, &approvalDigest); err != nil {
+		t.Fatalf("load import approval audit metadata: %v", err)
+	}
+	if approvalID != s.approvalID || approvalDigest != collabv1.ApprovedListProofDigest(goodList) {
+		t.Fatalf("import audit approval binding = %s/%s, want %s/%s", approvalID, approvalDigest, s.approvalID, collabv1.ApprovedListProofDigest(goodList))
+	}
+}
+
+// TestModelAPIGSSwitchSnapshotValidation covers the switch preflight snapshot
+// requirements for MAP-04 C03SG: an approved list whose limits differ from the
+// stored tenant root is rejected before any marker mutation, and a concurrent
+// modification after preflight (limits or revision/generation) is rejected
+// under the lock with audit, leaving no tenant enabled and no egress restored.
+func TestModelAPIGSSwitchSnapshotValidation(t *testing.T) {
+	t.Run("approved limits mismatch rejects preflight", func(t *testing.T) {
+		ctx := context.Background()
+		s := gsNewScenario(t, "gs-limit-mismatch")
+		gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+		gsSeedLegacySharedState(t, 911)
+		gsSeedWorkspaceSplitConfig(t, s.tenantID, s.wsID,
+			map[string]string{"epic": "p1"},
+			map[string]string{"epic": "agent-legacy"},
+			map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
+		importList := s.signedList(s.spec)
+		importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, importList)
+		if _, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, importList, s.spec); err != nil {
+			t.Fatalf("import approved tenant: %v", err)
+		}
+		mismatch := s.spec
+		mismatch.Limits.MaxConcurrency = 3
+		mismatchList := s.signedList(mismatch)
+		mismatchOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, mismatchList)
+		before := gsAuditCount(t, "", collabv1.ModelAPIActionSwitchRejected, "denied", collabv1.DeploymentReasonSwitchPrecondition)
+		_, err := collabv1.SwitchToTenantMode(ctx, testPool, mismatchOpts, mismatchList)
+		gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonSwitchPrecondition)
+		if got := gsAuditCount(t, "", collabv1.ModelAPIActionSwitchRejected, "denied", collabv1.DeploymentReasonSwitchPrecondition) - before; got != 1 {
+			t.Fatalf("limits mismatch rejection audit rows = %d, want 1", got)
+		}
+		var mode string
+		var paused bool
+		if err := testPool.QueryRow(ctx, `SELECT mode, scheduling_paused FROM model_api_deployment_mode WHERE name='current'`).Scan(&mode, &paused); err != nil {
+			t.Fatalf("load marker after limits mismatch: %v", err)
+		}
+		if mode != modelapi.DeploymentModeLegacy || paused {
+			t.Fatalf("limits mismatch mutated marker = mode:%s paused:%v, want legacy/open", mode, paused)
+		}
+		var enabled bool
+		if err := testPool.QueryRow(ctx, `SELECT enabled FROM tenant_model_config WHERE tenant_id=$1::uuid`, s.tenantID).Scan(&enabled); err != nil {
+			t.Fatalf("load root enabled after limits mismatch: %v", err)
+		}
+		if enabled {
+			t.Fatal("limits mismatch enabled tenant configuration")
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		sql  string
+	}{
+		{
+			name: "limits changed after preflight",
+			sql:  `UPDATE tenant_model_config SET limits='{"max_concurrency": 3, "max_requests_per_minute": 60, "max_cost_per_call_micros": 12000}'::jsonb WHERE tenant_id=$1::uuid`,
+		},
+		{
+			name: "revision and generation changed after preflight",
+			sql:  `UPDATE tenant_model_config SET rev=rev+1, generation=generation+1 WHERE tenant_id=$1::uuid`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := gsNewScenario(t, "gs-concurrent-"+strings.ReplaceAll(tc.name, " ", "-"))
+			gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+			gsSeedLegacySharedState(t, 912)
+			gsSeedWorkspaceSplitConfig(t, s.tenantID, s.wsID,
+				map[string]string{"epic": "p1"},
+				map[string]string{"epic": "agent-legacy"},
+				map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
+			list := s.signedList(s.spec)
+			importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, list)
+			if _, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, list, s.spec); err != nil {
+				t.Fatalf("import approved tenant: %v", err)
+			}
+			switchOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, list)
+
+			// Hold the tenant row lock and change the stored configuration after
+			// preflight would read it; the switch must block at the commit lock
+			// and then reject against its preflight snapshot.
+			tx, err := testPool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin concurrent modification tx: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var lockedStatus string
+			if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id=$1::uuid FOR UPDATE`, s.tenantID).Scan(&lockedStatus); err != nil {
+				t.Fatalf("lock tenant row: %v", err)
+			}
+			if _, err := tx.Exec(ctx, tc.sql, s.tenantID); err != nil {
+				t.Fatalf("concurrent modify tenant config: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, serr := collabv1.SwitchToTenantMode(ctx, testPool, switchOpts, list)
+				done <- serr
+			}()
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				var paused bool
+				if qerr := testPool.QueryRow(ctx, `SELECT scheduling_paused FROM model_api_deployment_mode WHERE name='current'`).Scan(&paused); qerr != nil {
+					t.Fatalf("poll marker pause: %v", qerr)
+				}
+				if paused {
+					break
+				}
+				select {
+				case serr := <-done:
+					t.Fatalf("switch returned before phase 1 completion: %v", serr)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("switch did not pause scheduling before commit")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit concurrent modification: %v", err)
+			}
+			select {
+			case serr := <-done:
+				gsRequireDeploymentReason(t, serr, collabv1.DeploymentReasonSwitchPrecondition)
+			case <-time.After(10 * time.Second):
+				t.Fatal("switch did not finish after concurrent modification commit")
+			}
+
+			var mode string
+			var paused bool
+			if err := testPool.QueryRow(ctx, `SELECT mode, scheduling_paused FROM model_api_deployment_mode WHERE name='current'`).Scan(&mode, &paused); err != nil {
+				t.Fatalf("load marker after concurrent rejection: %v", err)
+			}
+			if mode != modelapi.DeploymentModeLegacy || !paused {
+				t.Fatalf("concurrent rejection marker = mode:%s paused:%v, want legacy paused fail-closed", mode, paused)
+			}
+			var enabled bool
+			if err := testPool.QueryRow(ctx, `SELECT enabled FROM tenant_model_config WHERE tenant_id=$1::uuid`, s.tenantID).Scan(&enabled); err != nil {
+				t.Fatalf("load root enabled after concurrent rejection: %v", err)
+			}
+			if enabled {
+				t.Fatal("concurrent modification rejection still enabled tenant configuration")
+			}
+			var legacyEnabled bool
+			if err := testPool.QueryRow(ctx, `SELECT enabled FROM collab.split_llm_config WHERE name='current'`).Scan(&legacyEnabled); err != nil {
+				t.Fatalf("load legacy shared state after concurrent rejection: %v", err)
+			}
+			if legacyEnabled {
+				t.Fatal("concurrent modification rejection left legacy shared state enabled")
+			}
+			var mismatchAudits int
+			if err := testPool.QueryRow(ctx, `
+				SELECT count(*) FROM audit_event
+				WHERE tenant_id=$1::uuid AND action=$2 AND result='denied' AND reason_code=$3
+				  AND metadata->>'snapshot_mismatch' = 'true'
+			`, s.tenantID, collabv1.ModelAPIActionSwitchRejected, collabv1.DeploymentReasonSwitchPrecondition).Scan(&mismatchAudits); err != nil {
+				t.Fatalf("count snapshot mismatch audits: %v", err)
+			}
+			if mismatchAudits != 1 {
+				t.Fatalf("snapshot mismatch audit rows = %d, want 1", mismatchAudits)
+			}
+			// No external path is open after the rejected switch: legacy is
+			// paused/closed, tenant resolution is unavailable and the worker
+			// gate rejects before outbound.
+			if _, err := testHandler.legacySplitLLMLocalConfig()(); err == nil {
+				t.Fatal("legacy loader remained readable after rejected switch")
+			}
+			resolver := esTestResolver(t, s.policy, s.catalog, s.now)
+			tenantResolver := &collabv1.ModelAPITenantResolver{Resolver: resolver, DeploymentMode: testHandler.splitDeploymentModeProvider()}
+			rolled, rerr := tenantResolver.ResolveSplitTenant(ctx, s.tenantID, s.wsID)
+			if rerr != nil || rolled.Policy.Available {
+				t.Fatalf("tenant resolver after rejected switch = %+v err=%v, want unavailable", rolled, rerr)
+			}
+			gate := &collabv1.ModelAPISplitTenantGate{
+				DB: testPool, Resolver: resolver, Secrets: s.catalog,
+				Batches:        &fakeSplitBatchStore{batches: map[string]collabv1.SplitBatchRecord{}},
+				DeploymentMode: testHandler.splitDeploymentModeProvider(),
+				Now:            func() time.Time { return s.now },
+			}
+			if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid AND enabled`, s.tenantID); got != 0 {
+				t.Fatalf("enabled tenant config rows after rejection = %d, want 0", got)
+			}
+			var gen int64
+			if err := testPool.QueryRow(ctx, `SELECT generation FROM tenant_model_config WHERE tenant_id=$1::uuid`, s.tenantID).Scan(&gen); err != nil {
+				t.Fatalf("load generation for gate check: %v", err)
+			}
+			fx := esBuildBatchFixture(t, s.tenantID, s.wsID, uuid.NewString(), gen, 1, "model-gs", splitllm.TemplateBodyDigest(s.tplBody), s.now)
+			gate.Batches.(*fakeSplitBatchStore).batches[fx.rec.ID] = fx.rec
+			if _, err := gate.ResolveForJob(ctx, fx.job); !errors.Is(err, splitllm.ErrRevoked) {
+				t.Fatalf("gate after rejected switch error = %v, want revoked", err)
+			}
+		})
+	}
+}
+
+// TestModelAPIGSDeploymentModeFenceFailClosed covers the deployment mode
+// marker fence across empty/missing markers, mixed legacy/tenant instances,
+// paused scheduling and rollback: legacy reads, tenant resolution, send,
+// write-back and the worker all fail closed with zero outbound/write-back.
+func TestModelAPIGSDeploymentModeFenceFailClosed(t *testing.T) {
+	ctx := context.Background()
+	s := gsNewScenario(t, "gs-fence")
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+	gsSeedLegacySharedState(t, 913)
+	gsSeedWorkspaceSplitConfig(t, s.tenantID, s.wsID,
+		map[string]string{"epic": "p1"},
+		map[string]string{"epic": "agent-legacy"},
+		map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
+	list := s.signedList(s.spec)
+	importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, list)
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, list, s.spec); err != nil {
+		t.Fatalf("import approved tenant: %v", err)
+	}
+	switchOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, list)
+	if result, err := collabv1.SwitchToTenantMode(ctx, testPool, switchOpts, list); err != nil || !result.Switched {
+		t.Fatalf("switch to tenant mode: %+v err=%v", result, err)
+	}
+	var gen int64
+	if err := testPool.QueryRow(ctx, `SELECT generation FROM tenant_model_config WHERE tenant_id=$1::uuid`, s.tenantID).Scan(&gen); err != nil {
+		t.Fatalf("load switched generation: %v", err)
+	}
+	resolver := esTestResolver(t, s.policy, s.catalog, s.now)
+	res, err := resolver.Resolve(ctx, s.tenantID, s.wsID)
+	if err != nil || !res.Available {
+		t.Fatalf("tenant-open resolution = %+v err=%v", res, err)
+	}
+	gate := &collabv1.ModelAPISplitTenantGate{
+		DB: testPool, Resolver: resolver, Secrets: s.catalog,
+		Batches:        &fakeSplitBatchStore{batches: map[string]collabv1.SplitBatchRecord{}},
+		DeploymentMode: testHandler.splitDeploymentModeProvider(),
+		Now:            func() time.Time { return s.now },
+	}
+	fx := esBuildBatchFixture(t, s.tenantID, s.wsID, uuid.NewString(), gen, res.PolicyRev, "model-gs", splitllm.TemplateBodyDigest(s.tplBody), s.now)
+	gate.Batches.(*fakeSplitBatchStore).batches[fx.rec.ID] = fx.rec
+	if _, err := gate.ResolveForJob(ctx, fx.job); err != nil {
+		t.Fatalf("tenant-open gate resolution: %v", err)
+	}
+
+	assertExternalClosed := func(name string) {
+		t.Helper()
+		t.Setenv(splitllm.EnvConfigJSON, "{invalid-legacy-json")
+		t.Setenv(splitllm.EnvConfigFile, "")
+		if _, err := testHandler.legacySplitLLMLocalConfig()(); err == nil || !strings.Contains(err.Error(), "closed") {
+			t.Fatalf("%s: legacy loader error = %v, want closed without reading legacy env", name, err)
+		}
+		tenantResolver := &collabv1.ModelAPITenantResolver{Resolver: resolver, DeploymentMode: testHandler.splitDeploymentModeProvider()}
+		projected, rerr := tenantResolver.ResolveSplitTenant(ctx, s.tenantID, s.wsID)
+		if rerr != nil || projected.Policy.Available {
+			t.Fatalf("%s: tenant resolver = %+v err=%v, want unavailable", name, projected, rerr)
+		}
+		for _, call := range []struct {
+			name string
+			fn   func() error
+		}{
+			{"resolve", func() error { _, e := gate.ResolveForJob(ctx, fx.job); return e }},
+			{"send", func() error { _, e := gate.LockSend(ctx, fx.job); return e }},
+			{"writeback", func() error { _, e := gate.LockWriteBack(ctx, fx.job); return e }},
+		} {
+			if err := call.fn(); !errors.Is(err, splitllm.ErrRevoked) {
+				t.Fatalf("%s: %s fence error = %v, want revoked", name, call.name, err)
+			}
+		}
+		invoker := &esFakeInvoker{}
+		writer := &esFakeWriter{}
+		worker := splitllm.NewWorker(splitllm.WorkerOptions{
+			TenantGate: gate,
+			Secrets:    s.catalog.SecretResolver(),
+			Invoker:    invoker,
+			Writer:     writer,
+			Now:        func() time.Time { return s.now },
+		})
+		if err := worker.Process(ctx, fx.job); !errors.Is(err, splitllm.ErrRevoked) && !errors.Is(err, splitllm.ErrStale) {
+			t.Fatalf("%s: worker error = %v, want revoked/stale", name, err)
+		}
+		if invoker.count() != 0 || writer.count() != 0 {
+			t.Fatalf("%s: worker outbound=%d writeback=%d, want 0/0", name, invoker.count(), writer.count())
+		}
+	}
+	assertLegacyOpen := func(name string) {
+		t.Helper()
+		t.Setenv(splitllm.EnvConfigJSON, "")
+		t.Setenv(splitllm.EnvConfigFile, "")
+		if _, err := testHandler.legacySplitLLMLocalConfig()(); err != nil {
+			t.Fatalf("%s: legacy loader failed while legacy mode open: %v", name, err)
+		}
+		tenantResolver := &collabv1.ModelAPITenantResolver{Resolver: resolver, DeploymentMode: testHandler.splitDeploymentModeProvider()}
+		projected, rerr := tenantResolver.ResolveSplitTenant(ctx, s.tenantID, s.wsID)
+		if rerr != nil || projected.Policy.Available {
+			t.Fatalf("%s: tenant resolver = %+v err=%v, want unavailable while legacy open", name, projected, rerr)
+		}
+		if _, err := gate.ResolveForJob(ctx, fx.job); !errors.Is(err, splitllm.ErrRevoked) {
+			t.Fatalf("%s: tenant gate error = %v, want revoked while legacy open", name, err)
+		}
+	}
+
+	// Tenant open: tenant path works, legacy is closed without reading env.
+	t.Setenv(splitllm.EnvConfigJSON, "{invalid-legacy-json")
+	t.Setenv(splitllm.EnvConfigFile, "")
+	if _, err := testHandler.legacySplitLLMLocalConfig()(); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("tenant-open legacy loader error = %v, want closed", err)
+	}
+
+	// Missing marker row: every path is closed.
+	gsDeleteDeploymentMode(t)
+	if _, err := modelapi.LoadDeploymentMode(ctx, testPool); err == nil {
+		t.Fatal("missing marker row was treated as readable")
+	}
+	assertExternalClosed("missing marker")
+
+	// Restored tenant open for baseline, then mixed legacy instance: legacy is
+	// readable while tenant resolution/send/write-back are closed.
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+	assertLegacyOpen("legacy open")
+	assertLegacyOpen("legacy-open second instance")
+
+	// Paused legacy: both modes closed.
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, true)
+	assertExternalClosed("legacy paused")
+
+	// Rollback fence (tenant mode, egress closed, scheduling paused): both
+	// external paths closed while data remains.
+	gsSetDeploymentMode(t, modelapi.DeploymentModeTenant, false, true)
+	assertExternalClosed("rollback fence")
 }

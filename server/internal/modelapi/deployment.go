@@ -3,9 +3,7 @@ package modelapi
 import (
 	"context"
 	"errors"
-	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -17,15 +15,11 @@ import (
 const (
 	DeploymentModeLegacy = "legacy"
 	DeploymentModeTenant = "tenant"
-
-	// EnvDeploymentIdentities lists the deployment operator identities
-	// (comma-separated UUIDs) authorized to run offline import, switch,
-	// rollback and recompilation commands.
-	EnvDeploymentIdentities = "MULTICA_MODEL_API_DEPLOYMENT_IDENTITIES"
 )
 
-// DeploymentModeState is the authoritative deployment mode marker. A missing
-// row reads as legacy mode with egress enabled and scheduling running.
+// DeploymentModeState is the authoritative deployment mode marker. The 1158
+// migration initializes the single current row; a missing row or unreadable
+// marker is a closed deployment and callers must fail closed.
 type DeploymentModeState struct {
 	Mode             string
 	EgressEnabled    bool
@@ -35,8 +29,9 @@ type DeploymentModeState struct {
 }
 
 // LoadDeploymentMode reads the primary database mode marker. A missing row is
-// an explicit legacy default; unreadable or malformed rows return an error so
-// callers fail closed.
+// never treated as an implicit legacy default: it returns an error so legacy
+// reads, tenant resolution, sends and write-backs all fail closed. Unreadable
+// or malformed rows return an error as well.
 func LoadDeploymentMode(ctx context.Context, q Queryer) (DeploymentModeState, error) {
 	if q == nil {
 		return DeploymentModeState{}, errors.New("modelapi: deployment mode reader is unavailable")
@@ -48,12 +43,7 @@ func LoadDeploymentMode(ctx context.Context, q Queryer) (DeploymentModeState, er
 		WHERE name = 'current'
 	`).Scan(&state.Mode, &state.EgressEnabled, &state.SchedulingPaused, &state.Rev)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return DeploymentModeState{
-			Mode:          DeploymentModeLegacy,
-			EgressEnabled: true,
-			Rev:           0,
-			Found:         false,
-		}, nil
+		return DeploymentModeState{}, errors.New("modelapi: deployment mode marker is missing")
 	}
 	if err != nil {
 		return DeploymentModeState{}, errors.New("modelapi: load deployment mode failed")
@@ -68,68 +58,19 @@ func LoadDeploymentMode(ctx context.Context, q Queryer) (DeploymentModeState, er
 	return state, nil
 }
 
-// TenantEgressOpen reports whether tenant-mode external egress may run. Both
-// the tenant mode and the egress switch must be open and scheduling must not
-// be paused.
+// TenantEgressOpen reports whether tenant-mode external egress may run. The
+// marker must be present, in tenant mode, with egress enabled and scheduling
+// not paused.
 func (s DeploymentModeState) TenantEgressOpen() bool {
-	return s.Mode == DeploymentModeTenant && s.EgressEnabled && !s.SchedulingPaused
+	return s.Found && s.Mode == DeploymentModeTenant && s.EgressEnabled && !s.SchedulingPaused
 }
 
 // LegacyReadable reports whether the legacy deployment singleton may still be
-// read. Once the marker commits tenant mode the legacy path is closed even if
-// the legacy config is present.
+// read. The marker must be present and legacy mode; once the marker commits
+// tenant mode (or is missing) the legacy path is closed even if the legacy
+// config is present.
 func (s DeploymentModeState) LegacyReadable() bool {
-	return s.Mode == DeploymentModeLegacy
-}
-
-// ParseDeploymentIdentities canonicalizes an authorized operator identity list.
-// Invalid entries are ignored so one malformed value cannot authorize or
-// break valid identities.
-func ParseDeploymentIdentities(values []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(values))
-	for _, raw := range values {
-		id := strings.ToLower(strings.TrimSpace(raw))
-		parsed, err := uuid.Parse(id)
-		if err != nil || parsed == uuid.Nil || parsed.String() != id {
-			continue
-		}
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	return out
-}
-
-// LoadDeploymentIdentitiesFromEnv parses the authorized deployment operator
-// identities from the deployment environment.
-func LoadDeploymentIdentitiesFromEnv(getenv func(string) string) []string {
-	if getenv == nil {
-		return nil
-	}
-	raw := strings.TrimSpace(getenv(EnvDeploymentIdentities))
-	if raw == "" {
-		return nil
-	}
-	return ParseDeploymentIdentities(strings.Split(raw, ","))
-}
-
-// IsAuthorizedDeploymentIdentity reports whether operatorID is one of the
-// configured deployment operator identities. Offline import, switch, rollback
-// and recompilation commands are restricted to these identities.
-func IsAuthorizedDeploymentIdentity(operatorID string, authorized []string) bool {
-	id := strings.ToLower(strings.TrimSpace(operatorID))
-	if _, err := uuid.Parse(id); err != nil {
-		return false
-	}
-	for _, allowed := range authorized {
-		if strings.ToLower(strings.TrimSpace(allowed)) == id {
-			return true
-		}
-	}
-	return false
+	return s.Found && s.Mode == DeploymentModeLegacy && !s.SchedulingPaused
 }
 
 // DeploymentModeProvider loads the authoritative deployment mode marker. Every

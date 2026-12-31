@@ -20,3 +20,10 @@ CREATE TABLE IF NOT EXISTS model_api_deployment_mode (
     CONSTRAINT model_api_deployment_mode_name_check CHECK (name = 'current'),
     CONSTRAINT model_api_deployment_mode_mode_check CHECK (mode IN ('legacy', 'tenant'))
 );
+
+-- The marker row is initialized explicitly as legacy so every running instance
+-- reads an authoritative committed mode. A runtime missing row is treated as
+-- closed (fail-closed); it never reopens legacy mode or tenant egress.
+INSERT INTO model_api_deployment_mode (name, mode, egress_enabled, scheduling_paused, rev)
+VALUES ('current', 'legacy', true, false, 1)
+ON CONFLICT (name) DO NOTHING;

@@ -38,9 +38,8 @@ type ModelAPITenantResolver struct {
 	DeploymentMode modelapi.DeploymentModeProvider
 }
 
-// tenantEgressAvailable checks the deployment mode marker. A missing marker
-// keeps the explicit environment tenant mode; a present marker must be tenant
-// mode with egress open and scheduling running.
+// tenantEgressAvailable checks the deployment mode marker. A missing,
+// unreadable or non-tenant marker is closed.
 func tenantEgressAvailable(ctx context.Context, provider modelapi.DeploymentModeProvider) bool {
 	if provider == nil {
 		return true
@@ -50,7 +49,7 @@ func tenantEgressAvailable(ctx context.Context, provider modelapi.DeploymentMode
 		return false
 	}
 	if !state.Found {
-		return true
+		return false
 	}
 	return state.TenantEgressOpen()
 }
@@ -257,20 +256,15 @@ func (g *ModelAPISplitTenantGate) ready() error {
 }
 
 // checkDeploymentMode enforces the deployment mode marker fence: once the
-// marker exists, tenant egress must be active and open. Marker read failures
-// fail closed.
+// marker provider is wired, the committed marker must be present and tenant
+// mode must be active with egress open and scheduling running. Missing markers,
+// marker read failures and closed markers all fail closed.
 func (g *ModelAPISplitTenantGate) checkDeploymentMode(ctx context.Context) error {
 	if g == nil || g.DeploymentMode == nil {
 		return nil
 	}
 	state, err := g.DeploymentMode.LoadDeploymentMode(ctx)
-	if err != nil {
-		return splitllm.ErrRevoked
-	}
-	if !state.Found {
-		return nil
-	}
-	if !state.TenantEgressOpen() {
+	if err != nil || !state.Found || !state.TenantEgressOpen() {
 		return splitllm.ErrRevoked
 	}
 	return nil

@@ -4,15 +4,19 @@
 // recompilation, the atomic legacy to tenant switch and the fail-closed
 // rollback phases.
 //
-// Every operation is restricted to the deployment operator identities listed
-// in MULTICA_MODEL_API_DEPLOYMENT_IDENTITIES; the operator running the command
-// is read from -operator or MULTICA_MODEL_API_DEPLOYMENT_IDENTITY. Output is
-// non-secret JSON. Credential material, credential file paths and credential
-// references are never printed.
+// Every operation is authenticated with an Ed25519 proof signed by the
+// deployment operator private key registered for the operator identity in
+// MULTICA_MODEL_API_DEPLOYMENT_IDENTITY_KEYS. The approved tenant manifest is
+// verified against the deployment approval public keys in
+// MULTICA_MODEL_API_APPROVAL_PUBLIC_KEYS; operator-supplied metadata cannot
+// replace approved content. Output is non-secret JSON. Credential material,
+// credential file paths and credential references are never printed.
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -48,6 +52,14 @@ func writeOutput(out output) {
 	_ = enc.Encode(out)
 }
 
+func reasonOf(err error, fallback string) string {
+	var derr *collabv1.DeploymentError
+	if errors.As(err, &derr) && derr.Reason != "" {
+		return derr.Reason
+	}
+	return fallback
+}
+
 func writeError(command string, err error) {
 	out := output{OK: false, Command: command, Error: "operation failed"}
 	var derr *collabv1.DeploymentError
@@ -59,17 +71,21 @@ func writeError(command string, err error) {
 
 func loadApprovedList(path string) (collabv1.ApprovedList, error) {
 	if strings.TrimSpace(path) == "" {
-		return collabv1.ApprovedList{}, errors.New("approved list file is required")
+		return collabv1.ApprovedList{}, collabv1DeploymentError(collabv1.DeploymentReasonInvalidManifest)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return collabv1.ApprovedList{}, errors.New("approved list file is unavailable")
+		return collabv1.ApprovedList{}, collabv1DeploymentError(collabv1.DeploymentReasonInvalidManifest)
 	}
 	list, err := collabv1.DecodeApprovedList(raw)
 	if err != nil {
-		return collabv1.ApprovedList{}, errors.New("approved list manifest is invalid")
+		return collabv1.ApprovedList{}, err
 	}
 	return list, nil
+}
+
+func collabv1DeploymentError(reason string) error {
+	return &collabv1.DeploymentError{Code: reason, Reason: reason}
 }
 
 func loadLegacyConfigIfConfigured() (*splitllm.Config, error) {
@@ -92,13 +108,15 @@ func main() {
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	var (
-		operator  string
-		listPath  string
-		tenantID  string
-		tenantCSV string
+		operator    string
+		identityKey string
+		listPath    string
+		tenantID    string
+		tenantCSV   string
 	)
 	fs.StringVar(&operator, "operator", os.Getenv("MULTICA_MODEL_API_DEPLOYMENT_IDENTITY"), "deployment operator identity UUID")
-	fs.StringVar(&listPath, "list", "", "approved tenant manifest JSON file")
+	fs.StringVar(&identityKey, "identity-key", os.Getenv(modelapi.EnvDeploymentIdentityKeyFile), "deployment operator Ed25519 private key file")
+	fs.StringVar(&listPath, "list", "", "signed approved tenant manifest JSON file")
 	fs.StringVar(&tenantID, "tenant", "", "tenant UUID for recompile")
 	fs.StringVar(&tenantCSV, "tenants", "", "comma-separated tenant UUIDs for rollback job revocation")
 	if err := fs.Parse(os.Args[2:]); err != nil {
@@ -119,11 +137,74 @@ func main() {
 	}
 	defer pool.Close()
 
-	opts := collabv1.ModelAPIDeploymentOptions{
-		OperatorID:          operator,
-		AuthorizedOperators: modelapi.LoadDeploymentIdentitiesFromEnv(os.Getenv),
-		Now:                 time.Now().UTC(),
+	// Authenticate the execution identity before any operation input or
+	// legacy configuration is consulted. A caller-supplied operator UUID does
+	// not authorize anything without the matching private key proof.
+	trust, terr := modelapi.LoadDeploymentTrustFromEnv(os.Getenv)
+	if terr != nil {
+		writeOutput(output{OK: false, Command: command, Error: "deployment trust is unavailable", Reason: collabv1.DeploymentReasonUnauthorized})
+		os.Exit(1)
 	}
+	privateKey, kerr := modelapi.LoadDeploymentIdentityPrivateKeyFromFile(identityKey)
+	if kerr != nil {
+		writeOutput(output{OK: false, Command: command, Error: "deployment identity key is unavailable", Reason: collabv1.DeploymentReasonUnauthorized})
+		os.Exit(1)
+	}
+	operator = strings.ToLower(strings.TrimSpace(operator))
+	publicKey, ok := trust.OperatorPublicKey(operator)
+	if !ok || !bytes.Equal(publicKey, privateKey.Public().(ed25519.PublicKey)) {
+		writeOutput(output{OK: false, Command: command, Error: "deployment identity is unauthorized", Reason: collabv1.DeploymentReasonUnauthorized})
+		os.Exit(1)
+	}
+
+	opts := collabv1.ModelAPIDeploymentOptions{
+		OperatorID: operator,
+		Trust:      trust,
+		Now:        time.Now().UTC(),
+	}
+
+	needsList := command == "dry-run" || command == "import" || command == "switch"
+	var list collabv1.ApprovedList
+	if needsList {
+		var lerr error
+		list, lerr = loadApprovedList(listPath)
+		if lerr != nil {
+			writeOutput(output{OK: false, Command: command, Error: "approved list manifest is invalid", Reason: reasonOf(lerr, collabv1.DeploymentReasonInvalidManifest)})
+			os.Exit(1)
+		}
+		if verr := collabv1.VerifyApprovedListApproval(list, trust); verr != nil {
+			writeOutput(output{OK: false, Command: command, Error: "approved list manifest is not authorized", Reason: reasonOf(verr, collabv1.DeploymentReasonApprovalInvalid)})
+			os.Exit(1)
+		}
+		if !strings.EqualFold(list.DeploymentIdentity, operator) {
+			writeOutput(output{OK: false, Command: command, Error: "deployment identity is not authorized for this approval", Reason: collabv1.DeploymentReasonUnauthorized})
+			os.Exit(1)
+		}
+	}
+
+	var action, digest string
+	tenantIDs := splitTenantIDs(tenantCSV)
+	switch command {
+	case "dry-run":
+		action, digest = collabv1.DeploymentProofActionDryRun, collabv1.ApprovedListProofDigest(list)
+	case "import":
+		action, digest = collabv1.DeploymentProofActionImport, collabv1.ApprovedListProofDigest(list)
+	case "switch":
+		action, digest = collabv1.DeploymentProofActionSwitch, collabv1.ApprovedListProofDigest(list)
+	case "recompile":
+		action, digest = collabv1.DeploymentProofActionRecompile, collabv1.TenantIDsProofDigest([]string{tenantID})
+	case "rollback-close-egress":
+		action, digest = collabv1.DeploymentProofActionRollbackCloseEgress, collabv1.RollbackCloseEgressRequestDigest
+	case "rollback-revoke-jobs":
+		action, digest = collabv1.DeploymentProofActionRollbackRevokeJobs, collabv1.TenantIDsProofDigest(tenantIDs)
+	case "rollback":
+		action, digest = collabv1.DeploymentProofActionRollback, collabv1.TenantIDsProofDigest(tenantIDs)
+	default:
+		usage()
+		os.Exit(2)
+	}
+	opts.OperatorProof = modelapi.SignDeploymentProof(privateKey, action, digest)
+
 	needsPolicy := command == "dry-run" || command == "import" || command == "recompile" || command == "switch"
 	if needsPolicy {
 		policy, perr := modelapi.LoadDeploymentPolicyFromEnv()
@@ -142,7 +223,16 @@ func main() {
 		}
 		opts.Catalog = catalog
 	}
+
+	// The legacy configuration may only be read after the deployment identity,
+	// approval manifest and authoritative deployment mode marker are verified.
+	// A paused or already-switched deployment reads zero legacy configuration.
 	if command == "dry-run" || command == "switch" {
+		modeState, merr := modelapi.LoadDeploymentMode(ctx, pool)
+		if merr != nil || !modeState.LegacyReadable() {
+			writeOutput(output{OK: false, Command: command, Error: "legacy deployment mode is closed", Reason: collabv1.DeploymentReasonModeClosed})
+			os.Exit(1)
+		}
 		legacy, lerr := loadLegacyConfigIfConfigured()
 		if lerr != nil {
 			writeOutput(output{OK: false, Command: command, Error: "legacy split configuration is unavailable"})
@@ -154,11 +244,6 @@ func main() {
 	var result any
 	switch command {
 	case "dry-run":
-		list, lerr := loadApprovedList(listPath)
-		if lerr != nil {
-			writeOutput(output{OK: false, Command: command, Error: lerr.Error(), Reason: collabv1.DeploymentReasonInvalidManifest})
-			os.Exit(1)
-		}
 		report, rerr := collabv1.DryRunApprovedImport(ctx, pool, opts, list)
 		if rerr != nil {
 			writeError(command, rerr)
@@ -166,14 +251,9 @@ func main() {
 		}
 		result = map[string]any{"tenants": report}
 	case "import":
-		list, lerr := loadApprovedList(listPath)
-		if lerr != nil {
-			writeOutput(output{OK: false, Command: command, Error: lerr.Error(), Reason: collabv1.DeploymentReasonInvalidManifest})
-			os.Exit(1)
-		}
 		imported := make([]collabv1.ImportResult, 0, len(list.Tenants))
 		for _, spec := range list.Tenants {
-			res, ierr := collabv1.ImportApprovedTenant(ctx, pool, opts, spec)
+			res, ierr := collabv1.ImportApprovedTenant(ctx, pool, opts, list, spec)
 			if ierr != nil {
 				writeError(command, ierr)
 				os.Exit(1)
@@ -189,11 +269,6 @@ func main() {
 		}
 		result = res
 	case "switch":
-		list, lerr := loadApprovedList(listPath)
-		if lerr != nil {
-			writeOutput(output{OK: false, Command: command, Error: lerr.Error(), Reason: collabv1.DeploymentReasonInvalidManifest})
-			os.Exit(1)
-		}
 		res, serr := collabv1.SwitchToTenantMode(ctx, pool, opts, list)
 		if serr != nil {
 			writeError(command, serr)
@@ -208,23 +283,19 @@ func main() {
 		}
 		result = map[string]any{"mode_rev": rev, "egress_enabled": false, "scheduling_paused": true}
 	case "rollback-revoke-jobs":
-		tenants := splitTenantIDs(tenantCSV)
-		revoked, rerr := collabv1.RollbackRevokeJobs(ctx, pool, opts, tenants)
+		revoked, rerr := collabv1.RollbackRevokeJobs(ctx, pool, opts, tenantIDs)
 		if rerr != nil {
 			writeError(command, rerr)
 			os.Exit(1)
 		}
-		result = map[string]any{"revoked_jobs": revoked, "tenants": len(tenants)}
+		result = map[string]any{"revoked_jobs": revoked, "tenants": len(tenantIDs)}
 	case "rollback":
-		revoked, rerr := collabv1.RollbackDeployment(ctx, pool, opts, splitTenantIDs(tenantCSV))
+		revoked, rerr := collabv1.RollbackDeployment(ctx, pool, opts, tenantIDs)
 		if rerr != nil {
 			writeError(command, rerr)
 			os.Exit(1)
 		}
 		result = map[string]any{"revoked_jobs": revoked, "egress_enabled": false, "scheduling_paused": true, "mode": modelapi.DeploymentModeTenant}
-	default:
-		usage()
-		os.Exit(2)
 	}
 	writeOutput(output{OK: true, Command: command, Result: result})
 }

@@ -44,25 +44,31 @@ func TestModelAPIDeploymentModeMigration(t *testing.T) {
 		t.Fatal("1158 up did not create model_api_deployment_mode")
 	}
 
-	operatorID := uuid.NewString()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO model_api_deployment_mode (name, mode, egress_enabled, scheduling_paused, rev, updated_by)
-		VALUES ('current', 'legacy', true, false, 1, $1::uuid)
-	`, operatorID); err != nil {
-		t.Fatalf("insert legacy marker: %v", err)
-	}
+	// 1158 up must initialize the single authoritative current marker as legacy.
+	var initialMode string
 	var egress, paused bool
 	var rev int64
 	if err := pool.QueryRow(ctx, `
-		SELECT egress_enabled, scheduling_paused, rev FROM model_api_deployment_mode WHERE name='current'
-	`).Scan(&egress, &paused, &rev); err != nil {
-		t.Fatalf("read marker defaults: %v", err)
+		SELECT mode, egress_enabled, scheduling_paused, rev FROM model_api_deployment_mode WHERE name='current'
+	`).Scan(&initialMode, &egress, &paused, &rev); err != nil {
+		t.Fatalf("read initialized marker: %v", err)
 	}
-	if !egress || paused || rev != 1 {
-		t.Fatalf("marker defaults = egress %v paused %v rev %d, want true false 1", egress, paused, rev)
+	if initialMode != "legacy" || !egress || paused || rev != 1 {
+		t.Fatalf("initialized marker = mode %q egress %v paused %v rev %d, want legacy true false 1", initialMode, egress, paused, rev)
+	}
+	var markerRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM model_api_deployment_mode`).Scan(&markerRows); err != nil {
+		t.Fatalf("count marker rows: %v", err)
+	}
+	if markerRows != 1 {
+		t.Fatalf("initialized marker rows = %d, want 1", markerRows)
+	}
+	operatorID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `UPDATE model_api_deployment_mode SET updated_by=$1::uuid WHERE name='current'`, operatorID); err != nil {
+		t.Fatalf("update legacy marker: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE model_api_deployment_mode SET mode='legacy' WHERE name='current'`); err != nil {
-		t.Fatalf("update legacy marker: %v", err)
+		t.Fatalf("keep legacy marker: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE model_api_deployment_mode SET mode='unexpected' WHERE name='current'`); err == nil {
 		t.Fatal("marker accepted an unknown mode")

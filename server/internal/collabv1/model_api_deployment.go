@@ -3,6 +3,10 @@ package collabv1
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -48,11 +52,26 @@ const (
 	DeploymentTargetMode         = "model_api_deployment_mode"
 )
 
+// Deployment proof actions. Each offline operation signature binds the action
+// name to the canonical request digest so a proof cannot be replayed across
+// operations or tenants.
+const (
+	DeploymentProofActionDryRun              = "dry-run"
+	DeploymentProofActionImport              = "import"
+	DeploymentProofActionRecompile           = "recompile"
+	DeploymentProofActionSwitch              = "switch"
+	DeploymentProofActionRollbackCloseEgress = "rollback-close-egress"
+	DeploymentProofActionRollbackRevokeJobs  = "rollback-revoke-jobs"
+	DeploymentProofActionRollback            = "rollback"
+	RollbackCloseEgressRequestDigest         = "rollback-close-egress"
+)
+
 // Fixed rejection reasons. They are safe to store in audit rows and return to
 // operators; they never embed values or errors from dependencies.
 const (
 	DeploymentReasonUnauthorized       = "UNAUTHORIZED_OPERATOR"
 	DeploymentReasonInvalidManifest    = "INVALID_MANIFEST"
+	DeploymentReasonApprovalInvalid    = "APPROVAL_INVALID"
 	DeploymentReasonPolicyUnavailable  = "POLICY_UNAVAILABLE"
 	DeploymentReasonTenantNotFound     = "TENANT_NOT_FOUND"
 	DeploymentReasonTenantInactive     = "TENANT_INACTIVE"
@@ -62,6 +81,7 @@ const (
 	DeploymentReasonImportConflict     = "IMPORT_CONFLICT"
 	DeploymentReasonSwitchPrecondition = "SWITCH_PRECONDITION_FAILED"
 	DeploymentReasonDefaultConflict    = "LEGACY_DEFAULT_CONFLICT"
+	DeploymentReasonModeClosed         = "DEPLOYMENT_MODE_CLOSED"
 	DeploymentReasonNotTenantMode      = "NOT_TENANT_MODE"
 	DeploymentReasonRollbackFailed     = "ROLLBACK_PHASE_FAILED"
 )
@@ -127,12 +147,137 @@ type ApprovedTenantSpec struct {
 	ApprovedBy      string             `json:"approved_by"`
 }
 
-// ApprovedList is the offline approved tenant manifest.
+// ApprovedList is the offline approved tenant manifest. It is a deployment
+// approval artifact signed by a deployment-controlled approval authority key:
+// the signature covers the approval metadata, the deployment identity allowed
+// to execute it and every tenant's full approved configuration (including the
+// tenant admin approver). An operator cannot replace approved content or the
+// approver by editing the file because the signature no longer verifies.
 type ApprovedList struct {
-	Tenants []ApprovedTenantSpec `json:"tenants"`
+	ApprovalID         string               `json:"approval_id"`
+	ApprovedAt         string               `json:"approved_at"`
+	AuthorizationRef   string               `json:"authorization_ref"`
+	DeploymentIdentity string               `json:"deployment_identity"`
+	Tenants            []ApprovedTenantSpec `json:"tenants"`
+	Signature          string               `json:"signature"`
 }
 
-// DecodeApprovedList strictly parses the approved tenant manifest.
+func validateApprovedListStructure(list ApprovedList) error {
+	if !ValidUUID(list.ApprovalID) || !ValidUUID(list.DeploymentIdentity) {
+		return deploymentErr(DeploymentReasonInvalidManifest)
+	}
+	if _, err := time.Parse(time.RFC3339, strings.TrimSpace(list.ApprovedAt)); err != nil {
+		return deploymentErr(DeploymentReasonInvalidManifest)
+	}
+	ref := strings.TrimSpace(list.AuthorizationRef)
+	if ref == "" || len(ref) > 256 {
+		return deploymentErr(DeploymentReasonInvalidManifest)
+	}
+	sigRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(list.Signature))
+	if err != nil || len(sigRaw) != ed25519.SignatureSize {
+		return deploymentErr(DeploymentReasonInvalidManifest)
+	}
+	seen := map[string]bool{}
+	for _, spec := range list.Tenants {
+		if !ValidUUID(spec.TenantID) || !ValidUUID(spec.ApprovedBy) || !ValidUUID(spec.SecretVersion) {
+			return deploymentErr(DeploymentReasonInvalidManifest)
+		}
+		key := strings.ToLower(spec.TenantID)
+		if seen[key] {
+			return deploymentErr(DeploymentReasonInvalidManifest)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func approvedListPayload(list ApprovedList, includeSignature bool) ([]byte, error) {
+	cp := ApprovedList{
+		ApprovalID:         list.ApprovalID,
+		ApprovedAt:         list.ApprovedAt,
+		AuthorizationRef:   list.AuthorizationRef,
+		DeploymentIdentity: list.DeploymentIdentity,
+		Tenants:            make([]ApprovedTenantSpec, len(list.Tenants)),
+	}
+	if includeSignature {
+		cp.Signature = list.Signature
+	}
+	copy(cp.Tenants, list.Tenants)
+	sort.Slice(cp.Tenants, func(i, j int) bool {
+		return strings.ToLower(cp.Tenants[i].TenantID) < strings.ToLower(cp.Tenants[j].TenantID)
+	})
+	for i := range cp.Tenants {
+		defaults := make(map[string]string, len(cp.Tenants[i].DefaultProfiles))
+		for k, v := range cp.Tenants[i].DefaultProfiles {
+			defaults[k] = v
+		}
+		cp.Tenants[i].DefaultProfiles = defaults
+		profiles := append([]modelapi.Profile{}, cp.Tenants[i].Profiles...)
+		for j := range profiles {
+			steps := append([]string{}, profiles[j].Steps...)
+			sort.Strings(steps)
+			profiles[j].Steps = steps
+		}
+		sort.Slice(profiles, func(a, b int) bool { return profiles[a].ID < profiles[b].ID })
+		cp.Tenants[i].Profiles = profiles
+	}
+	return json.Marshal(cp)
+}
+
+// SignApprovedList creates the approval signature over the canonical manifest
+// payload with the deployment approval authority private key.
+func SignApprovedList(list ApprovedList, privateKey ed25519.PrivateKey) (ApprovedList, error) {
+	if len(privateKey) != ed25519.PrivateKeySize {
+		return ApprovedList{}, deploymentErr(DeploymentReasonApprovalInvalid)
+	}
+	list.Signature = ""
+	payload, err := approvedListPayload(list, false)
+	if err != nil {
+		return ApprovedList{}, deploymentErr(DeploymentReasonInvalidManifest)
+	}
+	list.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, payload))
+	return list, nil
+}
+
+// VerifyApprovedListApproval verifies the manifest structure and approval
+// signature against the deployment trust approval keys.
+func VerifyApprovedListApproval(list ApprovedList, trust *modelapi.DeploymentTrust) error {
+	if trust == nil {
+		return deploymentErr(DeploymentReasonUnauthorized)
+	}
+	if err := validateApprovedListStructure(list); err != nil {
+		return err
+	}
+	signature, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(list.Signature))
+	payload, err := approvedListPayload(list, false)
+	if err != nil || !trust.VerifyApprovalSignature(payload, signature) {
+		return deploymentErr(DeploymentReasonApprovalInvalid)
+	}
+	return nil
+}
+
+// ApprovedListProofDigest returns the canonical digest bound into an operator
+// operation proof for a list-scoped command (dry-run, import, switch).
+func ApprovedListProofDigest(list ApprovedList) string {
+	payload, _ := approvedListPayload(list, true)
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+// TenantIDsProofDigest returns the canonical digest bound into an operator
+// operation proof for rollback job revocation commands.
+func TenantIDsProofDigest(tenantIDs []string) string {
+	canonical := make([]string, 0, len(tenantIDs))
+	for _, id := range tenantIDs {
+		canonical = append(canonical, strings.ToLower(strings.TrimSpace(id)))
+	}
+	sort.Strings(canonical)
+	raw, _ := json.Marshal(canonical)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// DecodeApprovedList strictly parses the signed approved tenant manifest.
 func DecodeApprovedList(raw []byte) (ApprovedList, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -147,29 +292,21 @@ func DecodeApprovedList(raw []byte) (ApprovedList, error) {
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return ApprovedList{}, deploymentErr(DeploymentReasonInvalidManifest)
 	}
-	seen := map[string]bool{}
-	for _, spec := range list.Tenants {
-		if !ValidUUID(spec.TenantID) || !ValidUUID(spec.ApprovedBy) {
-			return ApprovedList{}, deploymentErr(DeploymentReasonInvalidManifest)
-		}
-		if !ValidUUID(spec.SecretVersion) {
-			return ApprovedList{}, deploymentErr(DeploymentReasonInvalidManifest)
-		}
-		if seen[spec.TenantID] {
-			return ApprovedList{}, deploymentErr(DeploymentReasonInvalidManifest)
-		}
-		seen[spec.TenantID] = true
+	if err := validateApprovedListStructure(list); err != nil {
+		return ApprovedList{}, err
 	}
 	return list, nil
 }
 
-// ModelAPIDeploymentOptions carries the deployment identity, validated policy
-// and credential catalog used by every deployment operation.
+// ModelAPIDeploymentOptions carries the deployment identity proof, trust
+// roots, validated policy and credential catalog used by every deployment
+// operation.
 type ModelAPIDeploymentOptions struct {
-	OperatorID          string
-	AuthorizedOperators []string
-	Policy              modelapi.DeploymentPolicy
-	Catalog             *modelapi.SecretCatalog
+	OperatorID    string
+	Trust         *modelapi.DeploymentTrust
+	OperatorProof []byte
+	Policy        modelapi.DeploymentPolicy
+	Catalog       *modelapi.SecretCatalog
 	// LegacyConfig is optional legacy deployment config context for dry-run
 	// profile mapping. It is never read by import, switch or rollback.
 	LegacyConfig *splitllm.Config
@@ -183,10 +320,30 @@ func (o ModelAPIDeploymentOptions) now() time.Time {
 	return o.Now.UTC()
 }
 
-// DeploymentOperatorAuthorized reports whether opts carries an authorized
-// deployment identity.
-func (o ModelAPIDeploymentOptions) authorized() bool {
-	return modelapi.IsAuthorizedDeploymentIdentity(o.OperatorID, o.AuthorizedOperators)
+// authorized verifies the operation proof signed by the registered deployment
+// identity key over the action and canonical request digest. A caller-supplied
+// operator UUID without the matching private key is rejected.
+func (o ModelAPIDeploymentOptions) authorized(action, requestDigest string) bool {
+	if o.Trust == nil || !ValidUUID(o.OperatorID) {
+		return false
+	}
+	return o.Trust.VerifyOperatorProof(strings.ToLower(strings.TrimSpace(o.OperatorID)), action, requestDigest, o.OperatorProof)
+}
+
+// verifyApprovedListForExecution verifies the signed manifest and binds the
+// executing deployment identity to the identity named in the signed approval.
+func (o ModelAPIDeploymentOptions) verifyApprovedListForExecution(list ApprovedList) *DeploymentError {
+	if err := VerifyApprovedListApproval(list, o.Trust); err != nil {
+		var derr *DeploymentError
+		if errors.As(err, &derr) {
+			return derr
+		}
+		return deploymentErr(DeploymentReasonApprovalInvalid)
+	}
+	if !strings.EqualFold(strings.TrimSpace(o.OperatorID), strings.TrimSpace(list.DeploymentIdentity)) {
+		return deploymentErr(DeploymentReasonUnauthorized)
+	}
+	return nil
 }
 
 func (o ModelAPIDeploymentOptions) operatorUUID() string {
@@ -194,6 +351,23 @@ func (o ModelAPIDeploymentOptions) operatorUUID() string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(o.OperatorID))
+}
+
+func approvalAuditMeta(list ApprovedList) map[string]any {
+	return map[string]any{
+		"approval_id":         list.ApprovalID,
+		"approval_digest":     ApprovedListProofDigest(list),
+		"authorization_ref":   strings.TrimSpace(list.AuthorizationRef),
+		"deployment_identity": strings.ToLower(strings.TrimSpace(list.DeploymentIdentity)),
+	}
+}
+
+func requireLegacyDeploymentMode(ctx context.Context, db ModelAPIDeploymentDB) *DeploymentError {
+	state, err := modelapi.LoadDeploymentMode(ctx, db)
+	if err != nil || !state.LegacyReadable() {
+		return deploymentErr(DeploymentReasonModeClosed)
+	}
+	return nil
 }
 
 func deploymentAudit(ctx context.Context, execer audit.Execer, tenantID, targetType, targetID, action, result, reason, operatorID string, meta map[string]any) error {
@@ -283,9 +457,17 @@ type DryRunTenant struct {
 // policy, credential catalog and legacy configuration and returns the
 // redacted per-tenant report. It performs no writes.
 func DryRunApprovedImport(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, list ApprovedList) ([]DryRunTenant, error) {
-	if !opts.authorized() {
+	if !opts.authorized(DeploymentProofActionDryRun, ApprovedListProofDigest(list)) {
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionImportRejected, DeploymentReasonUnauthorized, nil)
 		return nil, deploymentErr(DeploymentReasonUnauthorized)
+	}
+	if derr := opts.verifyApprovedListForExecution(list); derr != nil {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionImportRejected, derr.Reason, nil)
+		return nil, derr
+	}
+	if derr := requireLegacyDeploymentMode(ctx, db); derr != nil {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionImportRejected, derr.Reason, nil)
+		return nil, derr
 	}
 	if !opts.Policy.Ready() || opts.Catalog == nil {
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionImportRejected, DeploymentReasonPolicyUnavailable, nil)
@@ -545,14 +727,19 @@ type deploymentConfigRow struct {
 	ProviderUnavailable int64
 }
 
-func loadDeploymentRootForUpdate(ctx context.Context, tx pgx.Tx, tenantID string, forUpdate bool) (*deploymentConfigRow, []modelapi.Profile, error) {
+type deploymentQueryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func loadDeploymentRootForUpdate(ctx context.Context, q deploymentQueryer, tenantID string, forUpdate bool) (*deploymentConfigRow, []modelapi.Profile, error) {
 	lock := ""
 	if forUpdate {
 		lock = " FOR UPDATE"
 	}
 	var row deploymentConfigRow
 	var limitsRaw, defaultsRaw []byte
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT base_url, environment, egress_permit, enabled, limits, default_profiles,
 		       COALESCE(secret_version::text,''), rev, generation, digest, policy_digest,
 		       rotation_pending, provider_unavailable_generation
@@ -577,7 +764,7 @@ func loadDeploymentRootForUpdate(ctx context.Context, tx pgx.Tx, tenantID string
 			return nil, nil, errors.New("modelapi deployment: tenant model defaults are malformed")
 		}
 	}
-	profiles, err := loadDeploymentProfiles(ctx, tx, tenantID)
+	profiles, err := loadDeploymentProfiles(ctx, q, tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -675,6 +862,38 @@ func mapsEquivalent(a, b map[string]string) bool {
 	return true
 }
 
+func approvedSpecsEquivalent(a, b ApprovedTenantSpec) bool {
+	if !strings.EqualFold(strings.TrimSpace(a.TenantID), strings.TrimSpace(b.TenantID)) ||
+		a.BaseURL != b.BaseURL || a.Environment != b.Environment ||
+		a.EgressPermit != b.EgressPermit || a.Limits != b.Limits ||
+		!mapsEquivalent(a.DefaultProfiles, b.DefaultProfiles) ||
+		!profilesEquivalent(a.Profiles, b.Profiles) ||
+		!strings.EqualFold(strings.TrimSpace(a.SecretVersion), strings.TrimSpace(b.SecretVersion)) ||
+		!strings.EqualFold(strings.TrimSpace(a.ApprovedBy), strings.TrimSpace(b.ApprovedBy)) {
+		return false
+	}
+	return true
+}
+
+func approvedSpecInList(list ApprovedList, spec ApprovedTenantSpec) (ApprovedTenantSpec, bool) {
+	for _, entry := range list.Tenants {
+		if strings.EqualFold(strings.TrimSpace(entry.TenantID), strings.TrimSpace(spec.TenantID)) {
+			return entry, true
+		}
+	}
+	return ApprovedTenantSpec{}, false
+}
+
+func mergeAuditMeta(meta map[string]any, extra map[string]any) map[string]any {
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	for k, v := range extra {
+		meta[k] = v
+	}
+	return meta
+}
+
 func specMatchesRoot(spec ApprovedTenantSpec, req modelapi.PutTenantRequest, root *deploymentConfigRow, profiles []modelapi.Profile) bool {
 	if root.BaseURL != spec.BaseURL || root.Environment != spec.Environment ||
 		root.EgressPermit != spec.EgressPermit || root.Limits != spec.Limits ||
@@ -732,15 +951,29 @@ func validateApprovedSpec(opts ModelAPIDeploymentOptions, spec ApprovedTenantSpe
 }
 
 // ImportApprovedTenant imports or verifies one approved tenant as a disabled
-// draft. The operation is idempotent: an identical existing root keeps one
-// row, revision and generation, while a differing existing root is rejected
-// as a conflict without overwriting administrator-maintained configuration.
-// Enabling is never performed by import; it requires later tenant admin
-// approval and the controlled deployment switch.
-func ImportApprovedTenant(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, spec ApprovedTenantSpec) (ImportResult, error) {
-	if !opts.authorized() {
+// draft. The signed approved list is verified before any write and the spec
+// must exactly match the signed entry for that tenant. The operation is
+// idempotent: an identical existing root keeps one row, revision and
+// generation, while a differing existing root is rejected as a conflict without
+// overwriting administrator-maintained configuration. Enabling is never
+// performed by import; it requires later controlled deployment switch.
+func ImportApprovedTenant(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, list ApprovedList, spec ApprovedTenantSpec) (ImportResult, error) {
+	if !opts.authorized(DeploymentProofActionImport, ApprovedListProofDigest(list)) {
 		opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportRejected, DeploymentReasonUnauthorized, nil)
 		return ImportResult{}, deploymentErr(DeploymentReasonUnauthorized)
+	}
+	if derr := opts.verifyApprovedListForExecution(list); derr != nil {
+		opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportRejected, derr.Reason, nil)
+		return ImportResult{}, derr
+	}
+	if derr := requireLegacyDeploymentMode(ctx, db); derr != nil {
+		opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportRejected, derr.Reason, nil)
+		return ImportResult{}, derr
+	}
+	approved, ok := approvedSpecInList(list, spec)
+	if !ok || !approvedSpecsEquivalent(approved, spec) {
+		opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportRejected, DeploymentReasonInvalidManifest, nil)
+		return ImportResult{}, deploymentErr(DeploymentReasonInvalidManifest)
 	}
 	if !opts.Policy.Ready() || opts.Catalog == nil {
 		opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportRejected, DeploymentReasonPolicyUnavailable, nil)
@@ -756,6 +989,7 @@ func ImportApprovedTenant(ctx context.Context, db ModelAPIDeploymentDB, opts Mod
 		return ImportResult{}, verr
 	}
 	operatorID := opts.operatorUUID()
+	approvalMeta := approvalAuditMeta(list)
 	policyDigest, derr := modelapi.CompilePolicyDigest(opts.Policy)
 	if derr != nil {
 		opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportRejected, DeploymentReasonPolicyUnavailable, nil)
@@ -797,12 +1031,12 @@ func ImportApprovedTenant(ctx context.Context, db ModelAPIDeploymentDB, opts Mod
 	}
 	if root != nil {
 		if specMatchesRoot(spec, req, root, profiles) {
-			meta := map[string]any{
+			meta := mergeAuditMeta(map[string]any{
 				"scope": "tenant", "target": DeploymentTargetTenantConfig,
 				"before_version": root.Rev, "after_version": root.Rev,
 				"changed_fields": []string{}, "changed_count": 0,
 				"repeated": true, "approved_by": spec.ApprovedBy,
-			}
+			}, approvalMeta)
 			if err := deploymentAudit(ctx, tx, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportNoop, audit.ResultSuccess, "", operatorID, meta); err != nil {
 				return ImportResult{}, errors.New("modelapi deployment: audit import noop failed")
 			}
@@ -812,12 +1046,12 @@ func ImportApprovedTenant(ctx context.Context, db ModelAPIDeploymentDB, opts Mod
 			return ImportResult{TenantID: spec.TenantID, Repeated: true, Rev: root.Rev, Generation: root.Generation}, nil
 		}
 		_ = tx.Rollback(ctx)
-		meta := map[string]any{
+		meta := mergeAuditMeta(map[string]any{
 			"scope": "tenant", "target": DeploymentTargetTenantConfig,
 			"before_version": root.Rev, "after_version": nil,
 			"changed_fields": []string{}, "changed_count": 0,
 			"repeated": false, "approved_by": spec.ApprovedBy,
-		}
+		}, approvalMeta)
 		opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImportRejected, DeploymentReasonImportConflict, meta)
 		return ImportResult{}, deploymentErr(DeploymentReasonImportConflict)
 	}
@@ -856,12 +1090,12 @@ func ImportApprovedTenant(ctx context.Context, db ModelAPIDeploymentDB, opts Mod
 	`, spec.TenantID, modelapi.OutboxTenantScope, ModelAPIActionImported); err != nil {
 		return ImportResult{}, errors.New("modelapi deployment: insert import outbox failed")
 	}
-	meta := map[string]any{
+	meta := mergeAuditMeta(map[string]any{
 		"scope": "tenant", "target": DeploymentTargetTenantConfig,
 		"before_version": 0, "after_version": 1,
 		"changed_fields": []string{"base_url", "environment", "egress_permit", "limits", "default_profiles", "profiles", "secret_version"},
 		"changed_count":  7, "repeated": false, "approved_by": spec.ApprovedBy, "enabled": false,
-	}
+	}, approvalMeta)
 	if err := deploymentAudit(ctx, tx, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionImported, audit.ResultSuccess, "", operatorID, meta); err != nil {
 		return ImportResult{}, errors.New("modelapi deployment: audit import failed")
 	}
@@ -891,7 +1125,7 @@ type RecompileResult struct {
 // event. The resolver's digest check is never relaxed: a mismatched config
 // stays STALE until this controlled operation runs.
 func RecompileTenantPolicy(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, tenantID string) (RecompileResult, error) {
-	if !opts.authorized() {
+	if !opts.authorized(DeploymentProofActionRecompile, TenantIDsProofDigest([]string{tenantID})) {
 		opts.rejectAudit(ctx, db, tenantID, DeploymentTargetTenantConfig, tenantID, ModelAPIActionRecompileRejected, DeploymentReasonUnauthorized, nil)
 		return RecompileResult{}, deploymentErr(DeploymentReasonUnauthorized)
 	}
@@ -1018,33 +1252,94 @@ type SwitchResult struct {
 	TenantIDs         []string `json:"tenant_ids"`
 }
 
+type switchTenantSnapshot struct {
+	spec     ApprovedTenantSpec
+	root     deploymentConfigRow
+	profiles []modelapi.Profile
+}
+
 type switchPreflight struct {
-	tenants     []ApprovedTenantSpec
-	profiles    map[string][]modelapi.Profile
-	conversions map[string][]DefaultConversion
-	legacyGen   int64
+	tenants      []ApprovedTenantSpec
+	snapshots    map[string]switchTenantSnapshot
+	conversions  map[string][]DefaultConversion
+	legacyGen    int64
+	policyDigest string
+}
+
+func rootMatchesApprovedSpec(root *deploymentConfigRow, profiles []modelapi.Profile, spec ApprovedTenantSpec, policyDigest string) bool {
+	if root == nil || root.RotationPending || root.PolicyDigest == "" || root.PolicyDigest != policyDigest {
+		return false
+	}
+	if root.BaseURL != spec.BaseURL || root.Environment != spec.Environment ||
+		root.EgressPermit != spec.EgressPermit || root.Limits != spec.Limits ||
+		!mapsEquivalent(root.DefaultProfiles, spec.DefaultProfiles) ||
+		!strings.EqualFold(root.SecretVersion, spec.SecretVersion) ||
+		!profilesEquivalent(profiles, spec.Profiles) {
+		return false
+	}
+	storedProfiles := sortedProfiles(profiles)
+	expected := modelapi.ConfigDigest(root.BaseURL, root.Environment, root.EgressPermit, root.Enabled,
+		root.Limits, root.DefaultProfiles, storedProfiles, strings.ToLower(root.SecretVersion), policyDigest)
+	return root.Digest != "" && root.Digest == expected
+}
+
+func switchSnapshotsEquivalent(a, b switchTenantSnapshot, c deploymentConfigRow, profiles []modelapi.Profile) bool {
+	return a.root.BaseURL == b.root.BaseURL && a.root.Environment == b.root.Environment &&
+		a.root.EgressPermit == b.root.EgressPermit && a.root.Enabled == b.root.Enabled &&
+		a.root.Limits == b.root.Limits && mapsEquivalent(a.root.DefaultProfiles, b.root.DefaultProfiles) &&
+		strings.EqualFold(a.root.SecretVersion, b.root.SecretVersion) &&
+		a.root.Rev == b.root.Rev && a.root.Generation == b.root.Generation &&
+		a.root.Digest == b.root.Digest && a.root.PolicyDigest == b.root.PolicyDigest &&
+		a.root.RotationPending == b.root.RotationPending && a.root.ProviderUnavailable == b.root.ProviderUnavailable &&
+		c.BaseURL == b.root.BaseURL && c.Environment == b.root.Environment &&
+		c.EgressPermit == b.root.EgressPermit && c.Enabled == b.root.Enabled &&
+		c.Limits == b.root.Limits && mapsEquivalent(c.DefaultProfiles, b.root.DefaultProfiles) &&
+		strings.EqualFold(c.SecretVersion, b.root.SecretVersion) &&
+		c.Rev == b.root.Rev && c.Generation == b.root.Generation &&
+		c.Digest == b.root.Digest && c.PolicyDigest == b.root.PolicyDigest &&
+		c.RotationPending == b.root.RotationPending && c.ProviderUnavailable == b.root.ProviderUnavailable &&
+		profilesEquivalent(a.profiles, b.profiles) && profilesEquivalent(profiles, b.profiles)
 }
 
 // SwitchToTenantMode performs the controlled legacy to tenant deployment
 // switch (ARC-MUL-430 3.4.5):
-//  1. preflight validates every approved tenant (policy, templates, secret
-//     binding, admin approval, complete defaults) and plans legacy default
-//     conversion; any conflict or unauthorized operator rejects with audit and
-//     zero mutation;
+//  1. preflight validates every approved tenant (signed approval, policy,
+//     templates, secret binding, admin approval, complete defaults, full
+//     stored configuration snapshot) and plans legacy default conversion; any
+//     conflict or unauthorized operator rejects with audit and zero mutation;
 //  2. scheduling is paused durably in the primary mode marker;
 //  3. the legacy deployment singleton is disabled (old generation revoked);
-//  4. one atomic transaction promotes the generation sequence, enables the
-//     approved tenant configurations under new generations, converts valid
-//     legacy defaults to explicit choices and commits the tenant mode marker
-//     with egress open and scheduling resumed.
+//  4. one atomic transaction re-locks every tenant root, re-validates the full
+//     configuration, rotation state and revision/generation against the
+//     preflight snapshot, promotes the generation sequence, enables the exact
+//     approved snapshot under new generations, converts valid legacy defaults
+//     to explicit choices and commits the tenant mode marker with egress open
+//     and scheduling resumed.
 func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, list ApprovedList) (SwitchResult, error) {
-	if !opts.authorized() {
+	if !opts.authorized(DeploymentProofActionSwitch, ApprovedListProofDigest(list)) {
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonUnauthorized, nil)
 		return SwitchResult{}, deploymentErr(DeploymentReasonUnauthorized)
+	}
+	if derr := opts.verifyApprovedListForExecution(list); derr != nil {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, derr.Reason, nil)
+		return SwitchResult{}, derr
 	}
 	if !opts.Policy.Ready() || opts.Catalog == nil || len(list.Tenants) == 0 {
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonPolicyUnavailable, nil)
 		return SwitchResult{}, deploymentErr(DeploymentReasonPolicyUnavailable)
+	}
+	modeState, modeErr := modelapi.LoadDeploymentMode(ctx, db)
+	if modeErr != nil || !modeState.Found {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonModeClosed, nil)
+		return SwitchResult{}, deploymentErr(DeploymentReasonModeClosed)
+	}
+	if modeState.Mode == modelapi.DeploymentModeTenant {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonSwitchPrecondition, map[string]any{"already_tenant": true})
+		return SwitchResult{AlreadyTenant: true, ModeRev: modeState.Rev}, nil
+	}
+	if !modeState.LegacyReadable() {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonModeClosed, nil)
+		return SwitchResult{}, deploymentErr(DeploymentReasonModeClosed)
 	}
 	preflight, verr := planSwitch(ctx, db, opts, list)
 	if verr != nil {
@@ -1052,10 +1347,12 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 		return SwitchResult{}, verr
 	}
 	operatorID := opts.operatorUUID()
+	approvalMeta := approvalAuditMeta(list)
 
 	// Phase 1: pause scheduling durably so no new scheduling starts while the
 	// old generation is drained and the marker flips.
 	if err := pauseSchedulingForSwitch(ctx, db, operatorID); err != nil {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonModeClosed, nil)
 		return SwitchResult{}, err
 	}
 	// Phase 2: revoke the old generation by disabling the legacy shared state
@@ -1064,7 +1361,7 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 		return SwitchResult{}, err
 	}
 
-	// Phase 3: atomic enable + convert + marker update + resume.
+	// Phase 3: atomic revalidation + enable + convert + marker update + resume.
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return SwitchResult{}, errors.New("modelapi deployment: begin switch failed")
@@ -1082,15 +1379,11 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonSwitchPrecondition, map[string]any{"already_tenant": true})
 		return SwitchResult{AlreadyTenant: true, ModeRev: modeRev}, nil
 	}
-	if err := promoteGenerationSequence(ctx, tx, preflight.legacyGen); err != nil {
-		return SwitchResult{}, err
+	if mode != modelapi.DeploymentModeLegacy {
+		return SwitchResult{}, errors.New("modelapi deployment: invalid deployment mode")
 	}
-	policyDigest, derr := modelapi.CompilePolicyDigest(opts.Policy)
-	if derr != nil {
-		return SwitchResult{}, deploymentErr(DeploymentReasonPolicyUnavailable)
-	}
-	tenantIDs := make([]string, 0, len(preflight.tenants))
-	totalDefaults := 0
+	policyDigest := preflight.policyDigest
+	validated := make([]switchTenantSnapshot, 0, len(preflight.tenants))
 	for _, spec := range preflight.tenants {
 		var tenantStatus string
 		if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id=$1::uuid FOR UPDATE`, spec.TenantID).Scan(&tenantStatus); err != nil || tenantStatus != authz.TenantActive {
@@ -1112,29 +1405,56 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 		if err != nil {
 			return SwitchResult{}, err
 		}
-		if root == nil || root.PolicyDigest != policyDigest || !profilesEquivalent(profiles, spec.Profiles) {
+		snapshot, ok := preflight.snapshots[spec.TenantID]
+		if !ok || root == nil || !rootMatchesApprovedSpec(root, profiles, spec, policyDigest) ||
+			!switchSnapshotsEquivalent(snapshot, snapshot, *root, profiles) {
+			_ = tx.Rollback(ctx)
+			opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonSwitchPrecondition, mergeAuditMeta(map[string]any{"snapshot_mismatch": true}, approvalMeta))
+			return SwitchResult{}, deploymentErr(DeploymentReasonSwitchPrecondition)
+		}
+		if root.Rev >= modelapi.MaxSafeInteger {
 			_ = tx.Rollback(ctx)
 			opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonSwitchPrecondition, nil)
 			return SwitchResult{}, deploymentErr(DeploymentReasonSwitchPrecondition)
 		}
-		if root.Rev >= modelapi.MaxSafeInteger {
-			return SwitchResult{}, deploymentErr(DeploymentReasonSwitchPrecondition)
-		}
-		req := specToPutRequest(spec)
+		validated = append(validated, switchTenantSnapshot{spec: spec, root: *root, profiles: profiles})
+	}
+	if err := promoteGenerationSequence(ctx, tx, preflight.legacyGen); err != nil {
+		return SwitchResult{}, err
+	}
+	tenantIDs := make([]string, 0, len(validated))
+	totalDefaults := 0
+	for _, entry := range validated {
+		spec := entry.spec
+		root := entry.root
+		profiles := entry.profiles
 		newRev := root.Rev + 1
 		var newGen int64
 		if err := tx.QueryRow(ctx, `SELECT nextval('tenant_model_generation_seq')`).Scan(&newGen); err != nil {
 			return SwitchResult{}, errors.New("modelapi deployment: allocate generation failed")
 		}
 		storedProfiles := sortedProfiles(profiles)
-		digest := modelapi.ConfigDigest(root.BaseURL, root.Environment, root.EgressPermit, true, req.Limits, req.DefaultProfiles, storedProfiles, strings.ToLower(root.SecretVersion), policyDigest)
-		if _, err := tx.Exec(ctx, `
+		digest := modelapi.ConfigDigest(root.BaseURL, root.Environment, root.EgressPermit, true,
+			root.Limits, root.DefaultProfiles, storedProfiles, strings.ToLower(root.SecretVersion), policyDigest)
+		limitsJSON, _ := json.Marshal(root.Limits)
+		defaultsJSON, _ := json.Marshal(root.DefaultProfiles)
+		tag, err := tx.Exec(ctx, `
 			UPDATE tenant_model_config SET
-				enabled=true, rev=$2, generation=$3, digest=$4, policy_digest=$5,
-				updated_at=now(), updated_by=$6::uuid
-			WHERE tenant_id=$1::uuid
-		`, spec.TenantID, newRev, newGen, digest, policyDigest, operatorID); err != nil {
+				base_url=$2, environment=$3, egress_permit=$4,
+				limits=$5::jsonb, default_profiles=$6::jsonb, secret_version=$7::uuid,
+				enabled=true, rev=$8, generation=$9, digest=$10, policy_digest=$11,
+				updated_at=now(), updated_by=$12::uuid
+			WHERE tenant_id=$1::uuid AND rev=$13 AND generation=$14
+		`, spec.TenantID, root.BaseURL, root.Environment, root.EgressPermit,
+			string(limitsJSON), string(defaultsJSON), strings.ToLower(root.SecretVersion),
+			newRev, newGen, digest, policyDigest, operatorID, root.Rev, root.Generation)
+		if err != nil {
 			return SwitchResult{}, errors.New("modelapi deployment: enable approved config failed")
+		}
+		if tag.RowsAffected() != 1 {
+			_ = tx.Rollback(ctx)
+			opts.rejectAudit(ctx, db, spec.TenantID, DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonSwitchPrecondition, mergeAuditMeta(map[string]any{"snapshot_mismatch": true}, approvalMeta))
+			return SwitchResult{}, deploymentErr(DeploymentReasonSwitchPrecondition)
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO model_change_outbox (tenant_id, workspace_scope, rev, kind)
@@ -1142,11 +1462,11 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 		`, spec.TenantID, modelapi.OutboxTenantScope, newRev, ModelAPIActionSwitchEnabled); err != nil {
 			return SwitchResult{}, errors.New("modelapi deployment: insert switch outbox failed")
 		}
-		meta := map[string]any{
+		meta := mergeAuditMeta(map[string]any{
 			"scope": "tenant", "target": DeploymentTargetTenantConfig,
 			"before_version": root.Rev, "after_version": newRev,
 			"changed_fields": []string{"enabled"}, "changed_count": 1,
-		}
+		}, approvalMeta)
 		if err := deploymentAudit(ctx, tx, spec.TenantID, DeploymentTargetTenantConfig, spec.TenantID, ModelAPIActionSwitchEnabled, audit.ResultSuccess, "", operatorID, meta); err != nil {
 			return SwitchResult{}, errors.New("modelapi deployment: audit switch enable failed")
 		}
@@ -1158,21 +1478,27 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 		tenantIDs = append(tenantIDs, spec.TenantID)
 	}
 	var newModeRev int64
-	if err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		UPDATE model_api_deployment_mode SET
 			mode='tenant', egress_enabled=true, scheduling_paused=false,
 			rev=rev+1, switched_at=now(), switched_by=$1::uuid, updated_at=now(), updated_by=$1::uuid
-		WHERE name='current'
+		WHERE name='current' AND mode='legacy'
 		RETURNING rev
-	`, operatorID).Scan(&newModeRev); err != nil {
+	`, operatorID).Scan(&newModeRev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_ = tx.Rollback(ctx)
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonSwitchPrecondition, map[string]any{"already_tenant": true})
+		return SwitchResult{AlreadyTenant: true, ModeRev: modeRev}, nil
+	}
+	if err != nil {
 		return SwitchResult{}, errors.New("modelapi deployment: update deployment mode failed")
 	}
-	meta := map[string]any{
+	meta := mergeAuditMeta(map[string]any{
 		"scope": "deployment", "target": DeploymentTargetMode,
 		"before_version": modeRev, "after_version": newModeRev,
 		"changed_fields": []string{"mode", "egress_enabled", "scheduling_paused"}, "changed_count": 3,
 		"tenants": len(tenantIDs), "defaults_converted": totalDefaults, "legacy_generation": preflight.legacyGen,
-	}
+	}, approvalMeta)
 	if err := deploymentAudit(ctx, tx, "", DeploymentTargetMode, "", ModelAPIActionDeploymentSwitched, audit.ResultSuccess, "", operatorID, meta); err != nil {
 		return SwitchResult{}, errors.New("modelapi deployment: audit switch failed")
 	}
@@ -1188,7 +1514,7 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 func planSwitch(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, list ApprovedList) (switchPreflight, *DeploymentError) {
 	plan := switchPreflight{
 		tenants:     append([]ApprovedTenantSpec{}, list.Tenants...),
-		profiles:    map[string][]modelapi.Profile{},
+		snapshots:   map[string]switchTenantSnapshot{},
 		conversions: map[string][]DefaultConversion{},
 	}
 	sort.Slice(plan.tenants, func(i, j int) bool { return plan.tenants[i].TenantID < plan.tenants[j].TenantID })
@@ -1196,6 +1522,7 @@ func planSwitch(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeplo
 	if derr != nil {
 		return switchPreflight{}, deploymentErr(DeploymentReasonPolicyUnavailable)
 	}
+	plan.policyDigest = policyDigest
 	for _, spec := range plan.tenants {
 		if err := validateApprovedSpec(opts, spec, true); err != nil {
 			return switchPreflight{}, err
@@ -1222,32 +1549,17 @@ func planSwitch(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeplo
 		if errors.Is(err, pgx.ErrNoRows) || err != nil || approvalRole != authz.TenantRoleAdmin || approvalStatus != authz.MembershipActive {
 			return switchPreflight{}, deploymentErr(DeploymentReasonAdminApproval)
 		}
-		var rootBase, rootEnv, rootSecret, rootPolicyDigest string
-		var rootPermit, rootRotation bool
-		var rootRev, rootGen int64
-		err = db.QueryRow(ctx, `
-			SELECT base_url, environment, COALESCE(secret_version::text,''), policy_digest,
-			       egress_permit, rotation_pending, rev, generation
-			FROM tenant_model_config WHERE tenant_id=$1::uuid
-		`, spec.TenantID).Scan(&rootBase, &rootEnv, &rootSecret, &rootPolicyDigest, &rootPermit, &rootRotation, &rootRev, &rootGen)
-		if errors.Is(err, pgx.ErrNoRows) {
+		root, profiles, err := loadDeploymentRootForUpdate(ctx, db, spec.TenantID, false)
+		if err != nil || root == nil {
 			return switchPreflight{}, deploymentErr(DeploymentReasonSwitchPrecondition)
 		}
-		if err != nil {
+		if !rootMatchesApprovedSpec(root, profiles, spec, policyDigest) {
 			return switchPreflight{}, deploymentErr(DeploymentReasonSwitchPrecondition)
 		}
-		if rootRotation || rootPolicyDigest != policyDigest || rootBase != spec.BaseURL ||
-			rootEnv != spec.Environment || !rootPermit || !strings.EqualFold(rootSecret, spec.SecretVersion) {
+		if root.Rev < 1 || root.Generation < 1 {
 			return switchPreflight{}, deploymentErr(DeploymentReasonSwitchPrecondition)
 		}
-		profiles, err := loadDeploymentProfiles(ctx, db, spec.TenantID)
-		if err != nil {
-			return switchPreflight{}, deploymentErr(DeploymentReasonSwitchPrecondition)
-		}
-		if !profilesEquivalent(profiles, spec.Profiles) {
-			return switchPreflight{}, deploymentErr(DeploymentReasonSwitchPrecondition)
-		}
-		plan.profiles[spec.TenantID] = profiles
+		plan.snapshots[spec.TenantID] = switchTenantSnapshot{spec: spec, root: *root, profiles: profiles}
 		tenantUUID, _ := uuid.Parse(spec.TenantID)
 		secretUUID, _ := uuid.Parse(spec.SecretVersion)
 		if opts.Catalog != nil {
@@ -1458,17 +1770,19 @@ func pauseSchedulingForSwitch(ctx context.Context, db ModelAPIDeploymentDB, oper
 		return errors.New("modelapi deployment: begin pause failed")
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO model_api_deployment_mode (name, mode, egress_enabled, scheduling_paused, rev, updated_at, updated_by)
-		VALUES ('current', 'legacy', true, true, 1, now(), $1::uuid)
-		ON CONFLICT (name) DO UPDATE SET
+	tag, err := tx.Exec(ctx, `
+		UPDATE model_api_deployment_mode SET
 			scheduling_paused = true,
-			rev = model_api_deployment_mode.rev + 1,
+			rev = rev + 1,
 			updated_at = now(),
 			updated_by = $1::uuid
-		WHERE model_api_deployment_mode.mode = 'legacy'
-	`, operatorID); err != nil {
+		WHERE name = 'current' AND mode = 'legacy' AND scheduling_paused = false
+	`, operatorID)
+	if err != nil {
 		return errors.New("modelapi deployment: pause scheduling failed")
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("modelapi deployment: deployment mode is closed or already paused")
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return errors.New("modelapi deployment: commit pause failed")
@@ -1522,10 +1836,14 @@ func promoteGenerationSequence(ctx context.Context, tx pgx.Tx, legacyGeneration 
 // It never reopens legacy mode. Because this phase commits first, an
 // interruption after it leaves the deployment fail-closed.
 func RollbackCloseEgress(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions) (int64, error) {
-	if !opts.authorized() {
+	if !opts.authorized(DeploymentProofActionRollbackCloseEgress, RollbackCloseEgressRequestDigest) {
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionRollbackRejected, DeploymentReasonUnauthorized, nil)
 		return 0, deploymentErr(DeploymentReasonUnauthorized)
 	}
+	return rollbackCloseEgressCore(ctx, db, opts)
+}
+
+func rollbackCloseEgressCore(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions) (int64, error) {
 	operatorID := opts.operatorUUID()
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -1575,10 +1893,14 @@ func RollbackCloseEgress(ctx context.Context, db ModelAPIDeploymentDB, opts Mode
 // never claimed, and the rollback is audited. The manual split path is
 // untouched and remains available.
 func RollbackRevokeJobs(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, tenantIDs []string) (int, error) {
-	if !opts.authorized() {
+	if !opts.authorized(DeploymentProofActionRollbackRevokeJobs, TenantIDsProofDigest(tenantIDs)) {
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionRollbackRejected, DeploymentReasonUnauthorized, nil)
 		return 0, deploymentErr(DeploymentReasonUnauthorized)
 	}
+	return rollbackRevokeJobsCore(ctx, db, opts, tenantIDs)
+}
+
+func rollbackRevokeJobsCore(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, tenantIDs []string) (int, error) {
 	operatorID := opts.operatorUUID()
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -1632,8 +1954,12 @@ func RollbackRevokeJobs(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 // then revoke queued jobs. Mode stays tenant as a permanent fence; data is
 // retained; legacy mode is never reopened.
 func RollbackDeployment(ctx context.Context, db ModelAPIDeploymentDB, opts ModelAPIDeploymentOptions, tenantIDs []string) (int, error) {
-	if _, err := RollbackCloseEgress(ctx, db, opts); err != nil {
+	if !opts.authorized(DeploymentProofActionRollback, TenantIDsProofDigest(tenantIDs)) {
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionRollbackRejected, DeploymentReasonUnauthorized, nil)
+		return 0, deploymentErr(DeploymentReasonUnauthorized)
+	}
+	if _, err := rollbackCloseEgressCore(ctx, db, opts); err != nil {
 		return 0, err
 	}
-	return RollbackRevokeJobs(ctx, db, opts, tenantIDs)
+	return rollbackRevokeJobsCore(ctx, db, opts, tenantIDs)
 }
