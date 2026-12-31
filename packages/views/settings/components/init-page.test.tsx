@@ -1351,4 +1351,248 @@ describe("InitPage enterprise model API entry", () => {
       expect(putCount).toBe(1);
     },
   );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C06F1/C05F invalidates a stale activation retry after the revision changes and requires reconfirmation in the %s layout",
+    async (layout) => {
+      const user = userEvent.setup();
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      const disabledView = {
+        ...BF_TENANT_VIEW,
+        enabled: false,
+        available: false,
+        reason: "DISABLED",
+      };
+      const revokedView = {
+        ...disabledView,
+        rev: 4,
+        generation: 3,
+        egress_permit: false,
+      };
+      const restoredView = {
+        ...revokedView,
+        rev: 5,
+        generation: 4,
+        egress_permit: true,
+      };
+      let tenantGets = 0;
+      let statePuts = 0;
+      const stateRequests: RequestInit[] = [];
+      installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          tenantGets += 1;
+          if (tenantGets === 1) return Response.json(disabledView);
+          if (tenantGets === 2) return Response.json(revokedView);
+          return Response.json(restoredView);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === "/api/tenants/t1/model-api/state" && init.method === "PUT") {
+          statePuts += 1;
+          stateRequests.push(init);
+          if (statePuts <= 2) {
+            return Response.json(
+              {
+                code: "DEPENDENCY_UNAVAILABLE",
+                reason: "try later",
+                request_id: "req-state-retry",
+              },
+              { status: 503 },
+            );
+          }
+          const body = JSON.parse(String(init.body));
+          return Response.json({
+            ...restoredView,
+            enabled: body.enabled,
+            rev: 6,
+            generation: 5,
+            available: true,
+            reason: null,
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const toggle = screen.getByRole("switch", { name: "Enable model API" });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      await user.click(toggle);
+      await screen.findByTestId("model-api-state-dialog");
+      await user.click(screen.getByTestId("model-api-state-confirm"));
+
+      expect(await screen.findByTestId("model-api-state-error")).toHaveTextContent(
+        "Could not update the model API status.",
+      );
+      expect(statePuts).toBe(1);
+      const firstHeaders = writeHeaders(stateRequests[0]!);
+
+      // A same-version retry is legitimate and reuses key, revision and body.
+      await user.click(screen.getByTestId("model-api-state-retry"));
+      await waitFor(() => expect(statePuts).toBe(2));
+      const retryHeaders = writeHeaders(stateRequests[1]!);
+      expect(retryHeaders["If-Match"]).toBe('"3"');
+      expect(retryHeaders["Idempotency-Key"]).toBe(firstHeaders["Idempotency-Key"]);
+      expect(String(stateRequests[1]!.body)).toBe(String(stateRequests[0]!.body));
+      await waitFor(() => {
+        expect(screen.getByTestId("model-api-state-retry")).toBeEnabled();
+      });
+      const staleRetry = screen.getByTestId("model-api-state-retry");
+
+      // Another administrator revokes egress permission; the focus refresh
+      // delivers a newer revision, which must invalidate the old retry.
+      act(() => {
+        window.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => expect(tenantGets).toBe(2));
+      expect(await screen.findByTestId("model-api-enable-blocked")).toHaveTextContent(
+        "Egress is not permitted for this tenant. Allow egress in the connection settings and save before enabling.",
+      );
+      await waitFor(() => {
+        expect(screen.queryByTestId("model-api-state-error")).not.toBeInTheDocument();
+      });
+      expect(screen.queryByTestId("model-api-state-retry")).not.toBeInTheDocument();
+      expect(toggle).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(toggle);
+      fireEvent.click(staleRetry);
+      expect(screen.queryByTestId("model-api-state-dialog")).not.toBeInTheDocument();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(statePuts).toBe(2);
+
+      // Restoring the permission must not revive the old retry; the
+      // administrator has to confirm enabling again on the newest revision.
+      act(() => {
+        window.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => expect(tenantGets).toBe(3));
+      await waitFor(() => {
+        expect(screen.queryByTestId("model-api-enable-blocked")).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(toggle).not.toHaveAttribute("aria-disabled", "true");
+      });
+      expect(statePuts).toBe(2);
+      await user.click(toggle);
+      await screen.findByTestId("model-api-state-dialog");
+      expect(statePuts).toBe(2);
+      await user.click(screen.getByTestId("model-api-state-confirm"));
+      await waitFor(() => expect(statePuts).toBe(3));
+      const restoredHeaders = writeHeaders(stateRequests[2]!);
+      expect(restoredHeaders["If-Match"]).toBe('"5"');
+      expect(restoredHeaders["Idempotency-Key"]).toMatch(INIT_UUID_RE);
+      expect(restoredHeaders["Idempotency-Key"]).not.toBe(
+        firstHeaders["Idempotency-Key"],
+      );
+      expect(
+        await screen.findByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Model API enabled");
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C06FB locks editing during a delayed save retry and keeps the original request in the %s layout",
+    async (layout) => {
+      const user = userEvent.setup();
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      let putCount = 0;
+      let resolveRetry: ((response: Response) => void) | undefined;
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(BF_TENANT_VIEW);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === "/api/tenants/t1/model-api" && init.method === "PUT") {
+          putCount += 1;
+          if (putCount === 1) {
+            return Response.json(
+              {
+                code: "DEPENDENCY_UNAVAILABLE",
+                reason: "try again shortly",
+                request_id: "req-locked-retry",
+              },
+              { status: 503 },
+            );
+          }
+          return new Promise<Response>((resolve) => {
+            resolveRetry = resolve;
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const baseUrl = screen.getByTestId("model-api-base-url");
+      const concurrency = screen.getByRole("textbox", {
+        name: "Concurrent requests",
+      });
+      await user.clear(concurrency);
+      await user.type(concurrency, "12");
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      await user.click(await screen.findByTestId("model-api-save-confirm"));
+
+      expect(await screen.findByTestId("model-api-save-error")).toBeInTheDocument();
+      expect(putCount).toBe(1);
+      await user.click(screen.getByTestId("model-api-save-retry"));
+      await waitFor(() => expect(putCount).toBe(2));
+
+      expect(baseUrl).toBeDisabled();
+      expect(concurrency).toBeDisabled();
+      expect(screen.getByTestId("model-api-add-profile")).toBeDisabled();
+      const saveButton = screen.getByTestId("model-api-save");
+      expect(saveButton).toBeDisabled();
+      expect(saveButton).toHaveTextContent("Saving");
+      const firstPut = requests.filter((request) => request.init.method === "PUT")[0]!;
+      const retryPut = requests.filter((request) => request.init.method === "PUT")[1]!;
+      expect(writeHeaders(retryPut.init)["Idempotency-Key"]).toMatch(INIT_UUID_RE);
+      expect(writeHeaders(retryPut.init)["Idempotency-Key"]).toBe(
+        writeHeaders(firstPut.init)["Idempotency-Key"],
+      );
+      expect(writeHeaders(retryPut.init)["If-Match"]).toBe('"3"');
+      expect(String(retryPut.init.body)).toBe(String(firstPut.init.body));
+
+      // Editing is locked while the retry is in flight, so later input cannot
+      // be accepted and then silently dropped by the delayed response.
+      fireEvent.change(concurrency, { target: { value: "99" } });
+      fireEvent.change(baseUrl, {
+        target: { value: "https://changed.models.example.test" },
+      });
+      expect(concurrency).toHaveValue("12");
+      expect(baseUrl).toHaveValue("https://models.example.test");
+
+      await act(async () => {
+        resolveRetry?.(
+          Response.json({
+            ...BF_TENANT_VIEW,
+            ...JSON.parse(String(retryPut.init.body)),
+            rev: 4,
+            generation: 3,
+          }),
+        );
+      });
+      expect(
+        await screen.findByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Model API configuration saved");
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("model-api-save-error"),
+        ).not.toBeInTheDocument();
+      });
+      expect(putCount).toBe(2);
+      expect(baseUrl).toHaveValue("https://models.example.test");
+      expect(concurrency).toHaveValue("12");
+      expect(concurrency).toBeEnabled();
+      expect(baseUrl).toBeEnabled();
+    },
+  );
 });

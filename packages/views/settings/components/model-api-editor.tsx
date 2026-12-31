@@ -516,6 +516,7 @@ export function ModelApiEnterpriseEditor({
 
   const pendingSaveRef = useRef<PendingSave | null>(null);
   const pendingStateRef = useRef<PendingState | null>(null);
+  const stateConfirmRevRef = useRef<number | null>(null);
   const profileKeyRef = useRef(0);
 
   const draftPayloadSignature = useMemo(() => draftSignature(draft), [draft]);
@@ -541,6 +542,21 @@ export function ModelApiEnterpriseEditor({
     setErrors({});
     setSaveError(null);
   }, [view, baseView.rev, dirty, saving, stateSaving, conflictState]);
+
+  // A newer projection invalidates any activation confirmation or retry bound
+  // to the previous revision. A stale retry must never send a new write.
+  useEffect(() => {
+    if (stateSavingRef.current || savingRef.current) return;
+    if (stateConfirm !== null && stateConfirmRevRef.current !== view.rev) {
+      stateConfirmRevRef.current = null;
+      setStateConfirm(null);
+    }
+    const pending = pendingStateRef.current;
+    if (pending && pending.ifMatch !== formatModelApiIfMatch(view.rev)) {
+      pendingStateRef.current = null;
+      setStateError(null);
+    }
+  }, [view.rev, stateConfirm, stateError, stateSaving, saving]);
 
   useEffect(() => {
     if (focusTick === 0) return;
@@ -589,6 +605,9 @@ export function ModelApiEnterpriseEditor({
     });
   };
 
+  const mutationInFlight = () =>
+    savingRef.current || stateSavingRef.current;
+
   const markEdited = () => {
     setSaveError(null);
     setSaveStatus((current) => (current === "idle" ? current : "idle"));
@@ -598,12 +617,14 @@ export function ModelApiEnterpriseEditor({
     key: "base_url" | "environment" | "egress_permit",
     value: string | boolean,
   ) => {
+    if (mutationInFlight()) return;
     setDraft((current) => ({ ...current, [key]: value }));
     clearFieldErrors(key);
     markEdited();
   };
 
   const updateLimit = (key: keyof LimitsDraft, value: string) => {
+    if (mutationInFlight()) return;
     setDraft((current) => ({
       ...current,
       limits: { ...current.limits, [key]: value },
@@ -617,6 +638,7 @@ export function ModelApiEnterpriseEditor({
     patch: Partial<ProfileDraft>,
     errorField?: string,
   ) => {
+    if (mutationInFlight()) return;
     setDraft((current) => ({
       ...current,
       profiles: current.profiles.map((profile) =>
@@ -628,6 +650,7 @@ export function ModelApiEnterpriseEditor({
   };
 
   const toggleProfileStep = (key: string, step: ModelApiStep) => {
+    if (mutationInFlight()) return;
     setDraft((current) => ({
       ...current,
       profiles: current.profiles.map((profile) => {
@@ -646,6 +669,7 @@ export function ModelApiEnterpriseEditor({
   };
 
   const addProfile = () => {
+    if (mutationInFlight()) return;
     let key = "";
     do {
       profileKeyRef.current += 1;
@@ -659,6 +683,7 @@ export function ModelApiEnterpriseEditor({
   };
 
   const removeProfile = (key: string) => {
+    if (mutationInFlight()) return;
     setDraft((current) => {
       const nextProfiles = current.profiles.filter(
         (profile) => profile.key !== key,
@@ -683,6 +708,7 @@ export function ModelApiEnterpriseEditor({
   };
 
   const updateDefault = (step: ModelApiStep, value: string) => {
+    if (mutationInFlight()) return;
     setDraft((current) => {
       const next = { ...current.default_profiles };
       if (value.length > 0) next[step] = value;
@@ -909,10 +935,45 @@ export function ModelApiEnterpriseEditor({
     setAnnouncement(t(($) => $.model_api.announce.compared));
   };
 
-  const runStateChange = (enabled: boolean) => {
+  const runStateChange = (
+    enabled: boolean,
+    options?: { confirmedRev?: number },
+  ) => {
     if (stateSavingRef.current || savingRef.current) return;
+    if (
+      options?.confirmedRev !== undefined &&
+      options.confirmedRev !== view.rev
+    ) {
+      stateConfirmRevRef.current = null;
+      setStateConfirm(null);
+      return;
+    }
     const ifMatch = formatModelApiIfMatch(view.rev);
     const existing = pendingStateRef.current;
+    if (existing && existing.ifMatch !== ifMatch) {
+      // The projection moved on; invalidate the old retry instead of sending
+      // a fresh write with the new revision.
+      pendingStateRef.current = null;
+      stateConfirmRevRef.current = null;
+      setStateConfirm(null);
+      setStateError(null);
+      return;
+    }
+    if (
+      dirty ||
+      conflictState !== "none" ||
+      stateError?.kind === "conflict" ||
+      stateError?.kind === "refresh_failed"
+    ) {
+      return;
+    }
+    if (enabled && enableBlockerFor(view) !== null) {
+      pendingStateRef.current = null;
+      stateConfirmRevRef.current = null;
+      setStateConfirm(null);
+      setStateError(null);
+      return;
+    }
     const pending: PendingState =
       existing && existing.enabled === enabled && existing.ifMatch === ifMatch
         ? existing
@@ -937,6 +998,7 @@ export function ModelApiEnterpriseEditor({
           stateSavingRef.current = false;
           setStateSaving(false);
           pendingStateRef.current = null;
+          stateConfirmRevRef.current = null;
           setStateConfirm(null);
           setStateError(null);
           onSaved(updated);
@@ -958,6 +1020,7 @@ export function ModelApiEnterpriseEditor({
         (error: unknown) => {
           stateSavingRef.current = false;
           setStateSaving(false);
+          stateConfirmRevRef.current = null;
           setStateConfirm(null);
           const info = modelApiErrorInfo(error);
           if (info.denied) {
@@ -1024,8 +1087,15 @@ export function ModelApiEnterpriseEditor({
     conflictBlocked ||
     stateConflictBlocked ||
     blocker !== null;
+  const stateRetryBlocked =
+    dirty ||
+    conflictBlocked ||
+    (stateError?.kind === "failed" &&
+      stateError.enabled &&
+      enableBlockerFor(view) !== null);
   const activationHintId = `${idBase}-activation-hint`;
   const showConflictAlert = conflictBlocked && conflictState !== "comparing";
+  const formLocked = saving || stateSaving;
 
   const saveFailureDetail = (failure: SaveFailure): string => {
     if (failure.status === 0) {
@@ -1097,6 +1167,7 @@ export function ModelApiEnterpriseEditor({
                   return;
                 }
                 setStateError(null);
+                stateConfirmRevRef.current = view.rev;
                 setStateConfirm(checked ? "enable" : "disable");
               }}
               aria-label={t(($) => $.model_api.activation.switch_label)}
@@ -1158,7 +1229,7 @@ export function ModelApiEnterpriseEditor({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={stateSaving}
+                disabled={formLocked || stateRetryBlocked}
                 onClick={() => runStateChange(stateError.enabled)}
                 data-testid="model-api-state-retry"
               >
@@ -1250,7 +1321,13 @@ export function ModelApiEnterpriseEditor({
         </>
       ) : null}
 
-      <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-2.5">
+      <form
+        ref={formRef}
+        noValidate
+        onSubmit={handleSubmit}
+        aria-busy={formLocked || undefined}
+        className="space-y-2.5"
+      >
         {errors._form ? (
           <SettingsCard>
             <div
@@ -1318,7 +1395,7 @@ export function ModelApiEnterpriseEditor({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={saving}
+                disabled={formLocked}
                 onClick={retrySave}
                 data-testid="model-api-save-retry"
               >
@@ -1351,6 +1428,7 @@ export function ModelApiEnterpriseEditor({
               type="text"
               inputMode="url"
               value={draft.base_url}
+              disabled={formLocked}
               onChange={(event) => updateConnection("base_url", event.target.value)}
               aria-invalid={errors.base_url ? true : undefined}
               aria-describedby={
@@ -1373,6 +1451,7 @@ export function ModelApiEnterpriseEditor({
               id={environmentId}
               type="text"
               value={draft.environment}
+              disabled={formLocked}
               onChange={(event) =>
                 updateConnection("environment", event.target.value)
               }
@@ -1387,6 +1466,7 @@ export function ModelApiEnterpriseEditor({
           <SettingsRow label={t(($) => $.model_api.connection.egress_permit)}>
             <Checkbox
               checked={draft.egress_permit}
+              disabled={formLocked}
               onCheckedChange={(checked) =>
                 updateConnection("egress_permit", checked === true)
               }
@@ -1428,6 +1508,7 @@ export function ModelApiEnterpriseEditor({
                   type="text"
                   inputMode="numeric"
                   value={draft.limits[key]}
+                  disabled={formLocked}
                   onChange={(event) => updateLimit(key, event.target.value)}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={error ? `${id}-error` : undefined}
@@ -1453,6 +1534,7 @@ export function ModelApiEnterpriseEditor({
               type="button"
               variant="outline"
               size="sm"
+              disabled={formLocked}
               onClick={addProfile}
               data-testid="model-api-add-profile"
             >
@@ -1501,6 +1583,7 @@ export function ModelApiEnterpriseEditor({
                       type="button"
                       variant="outline"
                       size="sm"
+                      disabled={formLocked}
                       onClick={() => removeProfile(profile.key)}
                       aria-label={`${t(($) => $.model_api.editor.remove_profile)} ${profileName}`}
                       data-testid="model-api-profile-remove"
@@ -1525,6 +1608,7 @@ export function ModelApiEnterpriseEditor({
                         type="text"
                         value={profile.id}
                         readOnly={profile.existing}
+                        disabled={formLocked}
                         onChange={(event) =>
                           updateProfile(profile.key, { id: event.target.value }, "id")
                         }
@@ -1549,6 +1633,7 @@ export function ModelApiEnterpriseEditor({
                         id={labelFieldId}
                         type="text"
                         value={profile.label}
+                        disabled={formLocked}
                         onChange={(event) =>
                           updateProfile(
                             profile.key,
@@ -1577,6 +1662,7 @@ export function ModelApiEnterpriseEditor({
                         id={modelFieldId}
                         type="text"
                         value={profile.model}
+                        disabled={formLocked}
                         onChange={(event) =>
                           updateProfile(
                             profile.key,
@@ -1611,6 +1697,7 @@ export function ModelApiEnterpriseEditor({
                           >
                             <Checkbox
                               checked={profile.steps.includes(step)}
+                              disabled={formLocked}
                               onCheckedChange={() =>
                                 toggleProfileStep(profile.key, step)
                               }
@@ -1638,6 +1725,7 @@ export function ModelApiEnterpriseEditor({
                       <Checkbox
                         id={fieldId("enabled")}
                         checked={profile.enabled}
+                        disabled={formLocked}
                         onCheckedChange={(checked) =>
                           updateProfile(profile.key, { enabled: checked === true })
                         }
@@ -1662,6 +1750,7 @@ export function ModelApiEnterpriseEditor({
                         type="text"
                         inputMode="numeric"
                         value={profile.max_input_bytes}
+                        disabled={formLocked}
                         onChange={(event) =>
                           updateProfile(
                             profile.key,
@@ -1693,6 +1782,7 @@ export function ModelApiEnterpriseEditor({
                         type="text"
                         inputMode="numeric"
                         value={profile.max_output_tokens}
+                        disabled={formLocked}
                         onChange={(event) =>
                           updateProfile(
                             profile.key,
@@ -1724,6 +1814,7 @@ export function ModelApiEnterpriseEditor({
                         type="text"
                         inputMode="numeric"
                         value={profile.max_cost_per_call_micros}
+                        disabled={formLocked}
                         onChange={(event) =>
                           updateProfile(
                             profile.key,
@@ -1782,6 +1873,7 @@ export function ModelApiEnterpriseEditor({
                 <select
                   id={id}
                   value={value}
+                  disabled={formLocked}
                   onChange={(event) => updateDefault(step, event.target.value)}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={error ? `${id}-error` : undefined}
@@ -1916,7 +2008,10 @@ export function ModelApiEnterpriseEditor({
         open={stateConfirm !== null}
         onOpenChange={(open) => {
           if (!open && stateSaving) return;
-          if (!open) setStateConfirm(null);
+          if (!open) {
+            stateConfirmRevRef.current = null;
+            setStateConfirm(null);
+          }
         }}
         title={
           stateConfirm === "disable"
@@ -1936,7 +2031,11 @@ export function ModelApiEnterpriseEditor({
         cancelLabel={t(($) => $.model_api.editor.cancel)}
         pending={stateSaving}
         onConfirm={() => {
-          if (stateConfirm !== null) runStateChange(stateConfirm === "enable");
+          if (stateConfirm !== null) {
+            runStateChange(stateConfirm === "enable", {
+              confirmedRev: stateConfirmRevRef.current ?? -1,
+            });
+          }
         }}
         testId="model-api-state-dialog"
         confirmTestId="model-api-state-confirm"
