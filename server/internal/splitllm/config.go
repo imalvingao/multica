@@ -14,8 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -70,20 +68,40 @@ type Profile struct {
 	MaxCostPerCallMicros int64    `json:"max_cost_per_call_micros,omitempty"`
 }
 
+// ProviderControls attests provider-side controls that must be enforced for
+// the configured endpoint. All five capabilities must be disableable at the
+// provider; an endpoint that cannot disable tools, browsing, code execution,
+// persistent sessions or delegated answers is rejected at configuration
+// validation so external egress never starts against it.
+type ProviderControls struct {
+	ToolsDisabled              bool `json:"tools_disabled"`
+	BrowsingDisabled           bool `json:"browsing_disabled"`
+	CodeExecutionDisabled      bool `json:"code_execution_disabled"`
+	PersistentSessionsDisabled bool `json:"persistent_sessions_disabled"`
+	DelegatedAnswersDisabled   bool `json:"delegated_answers_disabled"`
+}
+
+// AllDisabled reports whether every required provider control is attested.
+func (p ProviderControls) AllDisabled() bool {
+	return p.ToolsDisabled && p.BrowsingDisabled && p.CodeExecutionDisabled &&
+		p.PersistentSessionsDisabled && p.DelegatedAnswersDisabled
+}
+
 // Config is the deployment-admin controlled splitllm configuration. Enabled
 // defaults to false; every other field is validated when enabled.
 type Config struct {
-	Enabled                bool       `json:"enabled"`
-	Environment            string     `json:"environment"`
-	ProductionEgressPermit bool       `json:"production_egress_permit"`
-	TenantWhitelist        []string   `json:"tenant_whitelist"`
-	WorkspaceWhitelist     []string   `json:"workspace_whitelist"`
-	BaseURL                string     `json:"base_url"`
-	SecretRef              string     `json:"secret_ref"`
-	Generation             int64      `json:"generation"`
-	Limits                 Limits     `json:"limits"`
-	Templates              []Template `json:"templates"`
-	Profiles               []Profile  `json:"profiles"`
+	Enabled                bool             `json:"enabled"`
+	Environment            string           `json:"environment"`
+	ProductionEgressPermit bool             `json:"production_egress_permit"`
+	ProviderControls       ProviderControls `json:"provider_controls"`
+	TenantWhitelist        []string         `json:"tenant_whitelist"`
+	WorkspaceWhitelist     []string         `json:"workspace_whitelist"`
+	BaseURL                string           `json:"base_url"`
+	SecretRef              string           `json:"secret_ref"`
+	Generation             int64            `json:"generation"`
+	Limits                 Limits           `json:"limits"`
+	Templates              []Template       `json:"templates"`
+	Profiles               []Profile        `json:"profiles"`
 
 	// secretFingerprint is the non-secret fingerprint of the credential resolved
 	// for this generation when the configuration was loaded. It binds the
@@ -298,6 +316,9 @@ func (c Config) Validate() error {
 	if !c.ProductionEgressPermit {
 		return errors.New("splitllm: production_egress_permit is required to enable egress")
 	}
+	if !c.ProviderControls.AllDisabled() {
+		return errors.New("splitllm: provider_controls must attest that tools, browsing, code execution, persistent sessions and delegated answers are disabled")
+	}
 	if len(c.TenantWhitelist) == 0 || len(c.WorkspaceWhitelist) == 0 {
 		return errors.New("splitllm: tenant_whitelist and workspace_whitelist are required")
 	}
@@ -397,34 +418,8 @@ func (c Config) Validate() error {
 }
 
 func validateBaseURL(raw string) error {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw != strings.TrimRight(raw, "/") {
-		return errors.New("splitllm: base_url must be a single HTTPS URL without a trailing slash")
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Opaque != "" {
-		return errors.New("splitllm: base_url must be an absolute HTTPS URL")
-	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("splitllm: base_url must not contain credentials, query or fragment")
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return errors.New("splitllm: base_url must not target localhost")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-			return errors.New("splitllm: base_url must not target a private or metadata address")
-		}
-	}
-	if port := parsed.Port(); port != "" {
-		for _, r := range port {
-			if r < '0' || r > '9' {
-				return errors.New("splitllm: base_url port is invalid")
-			}
-		}
-	}
-	return nil
+	_, err := NewEgressPolicy(raw)
+	return err
 }
 
 func validateSecretRef(ref string) error {
@@ -500,24 +495,26 @@ func (c Config) BindSecretFingerprint(fingerprint string) Config {
 func (c Config) Digest() string {
 	normalized := c.clone()
 	type canonical struct {
-		Enabled                bool       `json:"enabled"`
-		Environment            string     `json:"environment"`
-		ProductionEgressPermit bool       `json:"production_egress_permit"`
-		TenantWhitelist        []string   `json:"tenant_whitelist"`
-		WorkspaceWhitelist     []string   `json:"workspace_whitelist"`
-		BaseURL                string     `json:"base_url"`
-		SecretRef              string     `json:"secret_ref"`
-		SecretFingerprint      string     `json:"secret_fingerprint,omitempty"`
-		Generation             int64      `json:"generation"`
-		Limits                 Limits     `json:"limits"`
-		Templates              []Template `json:"templates"`
-		Profiles               []Profile  `json:"profiles"`
+		Enabled                bool             `json:"enabled"`
+		Environment            string           `json:"environment"`
+		ProductionEgressPermit bool             `json:"production_egress_permit"`
+		ProviderControls       ProviderControls `json:"provider_controls"`
+		TenantWhitelist        []string         `json:"tenant_whitelist"`
+		WorkspaceWhitelist     []string         `json:"workspace_whitelist"`
+		BaseURL                string           `json:"base_url"`
+		SecretRef              string           `json:"secret_ref"`
+		SecretFingerprint      string           `json:"secret_fingerprint,omitempty"`
+		Generation             int64            `json:"generation"`
+		Limits                 Limits           `json:"limits"`
+		Templates              []Template       `json:"templates"`
+		Profiles               []Profile        `json:"profiles"`
 	}
 	normalized.Normalize()
 	payload, _ := json.Marshal(canonical{
 		Enabled:                normalized.Enabled,
 		Environment:            normalized.Environment,
 		ProductionEgressPermit: normalized.ProductionEgressPermit,
+		ProviderControls:       normalized.ProviderControls,
 		TenantWhitelist:        normalized.TenantWhitelist,
 		WorkspaceWhitelist:     normalized.WorkspaceWhitelist,
 		BaseURL:                normalized.BaseURL,

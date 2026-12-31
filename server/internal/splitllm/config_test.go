@@ -20,11 +20,18 @@ func validConfig() Config {
 		Enabled:                true,
 		Environment:            "test",
 		ProductionEgressPermit: true,
-		TenantWhitelist:        []string{testTenant},
-		WorkspaceWhitelist:     []string{testWorkspace},
-		BaseURL:                "https://api.example.com/v1",
-		SecretRef:              "env:SPLIT_LLM_API_KEY",
-		Generation:             3,
+		ProviderControls: ProviderControls{
+			ToolsDisabled:              true,
+			BrowsingDisabled:           true,
+			CodeExecutionDisabled:      true,
+			PersistentSessionsDisabled: true,
+			DelegatedAnswersDisabled:   true,
+		},
+		TenantWhitelist:    []string{testTenant},
+		WorkspaceWhitelist: []string{testWorkspace},
+		BaseURL:            "https://api.example.com/v1",
+		SecretRef:          "env:SPLIT_LLM_API_KEY",
+		Generation:         3,
 		Limits: Limits{
 			MaxConcurrency:       2,
 			MaxRequestsPerMinute: 60,
@@ -107,6 +114,48 @@ func TestConfigLoadEnvInlineAndFile(t *testing.T) {
 	}
 }
 
+func TestConfigProviderControlsJSONRequiredWhenEnabled(t *testing.T) {
+	cfg := validConfig()
+	cfg.Normalize()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal valid config: %v", err)
+	}
+	decoded, err := DecodeConfig(raw)
+	if err != nil {
+		t.Fatalf("decode valid config: %v", err)
+	}
+	if !decoded.ProviderControls.AllDisabled() {
+		t.Fatalf("decoded provider controls = %+v, want all disabled", decoded.ProviderControls)
+	}
+	// An enabled config without the provider_controls attestation is refused.
+	var generic map[string]any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		t.Fatalf("unmarshal generic: %v", err)
+	}
+	delete(generic, "provider_controls")
+	missing, err := json.Marshal(generic)
+	if err != nil {
+		t.Fatalf("marshal missing controls: %v", err)
+	}
+	if _, err := DecodeConfig(missing); err == nil || !strings.Contains(err.Error(), "provider_controls") {
+		t.Fatalf("enabled config without provider_controls error = %v", err)
+	}
+	// Partial attestation is refused as well.
+	partial := validConfig()
+	partial.Normalize()
+	partial.ProviderControls.DelegatedAnswersDisabled = false
+	if err := partial.Validate(); err == nil || !strings.Contains(err.Error(), "provider_controls") {
+		t.Fatalf("partial provider_controls error = %v", err)
+	}
+	// A disabled configuration needs no attestation and permits no egress.
+	disabled := Config{Enabled: false}
+	disabled.Normalize()
+	if err := disabled.Validate(); err != nil {
+		t.Fatalf("disabled config rejected: %v", err)
+	}
+}
+
 func TestConfigValidationMatrix(t *testing.T) {
 	base := validConfig()
 	base.Normalize()
@@ -120,6 +169,12 @@ func TestConfigValidationMatrix(t *testing.T) {
 	}{
 		{"missing permit", func(c *Config) { c.ProductionEgressPermit = false }, "permit"},
 		{"missing environment", func(c *Config) { c.Environment = "" }, "environment"},
+		{"provider tools not disabled", func(c *Config) { c.ProviderControls.ToolsDisabled = false }, "provider_controls"},
+		{"provider browsing not disabled", func(c *Config) { c.ProviderControls.BrowsingDisabled = false }, "provider_controls"},
+		{"provider code execution not disabled", func(c *Config) { c.ProviderControls.CodeExecutionDisabled = false }, "provider_controls"},
+		{"provider persistent sessions not disabled", func(c *Config) { c.ProviderControls.PersistentSessionsDisabled = false }, "provider_controls"},
+		{"provider delegated answers not disabled", func(c *Config) { c.ProviderControls.DelegatedAnswersDisabled = false }, "provider_controls"},
+		{"provider controls omitted", func(c *Config) { c.ProviderControls = ProviderControls{} }, "provider_controls"},
 		{"missing tenant whitelist", func(c *Config) { c.TenantWhitelist = nil }, "whitelist"},
 		{"invalid workspace whitelist", func(c *Config) { c.WorkspaceWhitelist = []string{"not-a-uuid"} }, "whitelist"},
 		{"http base url", func(c *Config) { c.BaseURL = "http://api.example.com/v1" }, "https"},
@@ -214,6 +269,7 @@ func TestConfigProfileAndDigestRotation(t *testing.T) {
 		{"whitelist", func(c *Config) {
 			c.WorkspaceWhitelist = append(c.WorkspaceWhitelist, "33333333-3333-4333-8333-333333333333")
 		}},
+		{"provider controls", func(c *Config) { c.ProviderControls.BrowsingDisabled = false }},
 		{"enabled", func(c *Config) { c.Enabled = false }},
 	}
 	for _, rot := range rotations {
