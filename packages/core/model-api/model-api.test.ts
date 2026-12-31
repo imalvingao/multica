@@ -375,11 +375,21 @@ describe("workspace choices write (ARC-MUL-430 §3.2 PUT W/choices)", () => {
     expect(JSON.parse(String(requests[0]!.init.body))).toEqual({ choices: {} });
   });
 
-  it("generates a distinct idempotency key when none is supplied", () => {
+  it("generates a distinct UUID idempotency key when none is supplied", () => {
+    const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     const first = createModelApiIdempotencyKey();
     const second = createModelApiIdempotencyKey();
-    expect(first.length).toBeGreaterThan(0);
+    expect(first).toMatch(uuidV4);
+    expect(second).toMatch(uuidV4);
     expect(first).not.toBe(second);
+  });
+
+  it("still generates a UUID idempotency key when randomUUID is unavailable", () => {
+    vi.stubGlobal("crypto", {});
+    const key = createModelApiIdempotencyKey();
+    expect(key).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
   });
 
   it("falls back to an empty workspace projection on a malformed response", async () => {
