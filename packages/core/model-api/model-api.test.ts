@@ -1,0 +1,313 @@
+// @vitest-environment node
+import { QueryClient } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClient } from "../api/client";
+import { setApiInstance } from "../api";
+import { ApiError } from "../api/errors";
+import {
+  clearModelApiQuery,
+  modelApiApi,
+  modelApiKeys,
+  tenantModelApiOptions,
+  workspaceModelApiOptions,
+} from "./index";
+
+interface CapturedRequest {
+  url: string;
+  init: RequestInit;
+}
+
+function installFetch(...responses: Response[]) {
+  const requests: CapturedRequest[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(input), init: init ?? {} });
+    const next = responses.shift();
+    if (!next) throw new Error("unexpected fetch call");
+    return next;
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new ApiClient("https://api.example.test");
+  client.setToken("token-1");
+  setApiInstance(client);
+  return { requests, fetchMock };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const TENANT_VIEW = {
+  configured: true,
+  rev: 3,
+  generation: 2,
+  enabled: true,
+  base_url: "https://models.example.test",
+  environment: "production",
+  egress_permit: true,
+  limits: {
+    max_concurrency: 8,
+    max_requests_per_minute: 120,
+    max_cost_per_call_micros: 5000,
+  },
+  default_profiles: { issue: "fast", story: "balanced" },
+  profiles: [
+    {
+      id: "fast",
+      label: "Fast",
+      model: "model-fast",
+      steps: ["issue"],
+      enabled: true,
+      max_input_bytes: 12000,
+      max_output_tokens: 2048,
+      max_cost_per_call_micros: 3000,
+    },
+  ],
+  secret_configured: true,
+  available: true,
+  reason: null,
+};
+
+const WORKSPACE_VIEW = {
+  configured: true,
+  rev: 7,
+  generation: 4,
+  enabled: true,
+  base_url: "https://models.example.test",
+  environment: "production",
+  limits: TENANT_VIEW.limits,
+  default_profiles: { issue: "fast" },
+  profiles: TENANT_VIEW.profiles,
+  available: true,
+  reason: null,
+  choice_rev: 9,
+  choices: { issue: "fast" },
+  invalid_steps: [],
+};
+
+describe("modelApiApi", () => {
+  it("reads the tenant projection from the §3.2 endpoint and forwards the abort signal", async () => {
+    const controller = new AbortController();
+    const { requests } = installFetch(Response.json(TENANT_VIEW));
+    const result = await modelApiApi.getTenant("ten 1", controller.signal);
+    expect(result).toMatchObject({
+      configured: true,
+      rev: 3,
+      generation: 2,
+      enabled: true,
+      base_url: "https://models.example.test",
+      environment: "production",
+      egress_permit: true,
+      secret_configured: true,
+      available: true,
+      reason: null,
+    });
+    expect(result.limits).toEqual(TENANT_VIEW.limits);
+    expect(result.profiles[0]).toMatchObject({ id: "fast", steps: ["issue"] });
+    expect(requests).toHaveLength(1);
+    expect(new URL(requests[0]!.url).pathname).toBe(
+      "/api/tenants/ten%201/model-api",
+    );
+    expect(requests[0]!.init.method).toBe("GET");
+    expect(requests[0]!.init.signal).toBe(controller.signal);
+  });
+
+  it("reads the workspace projection with choices and invalid steps", async () => {
+    const { requests } = installFetch(
+      Response.json({
+        ...WORKSPACE_VIEW,
+        choices: { issue: "fast", epic: "" },
+        invalid_steps: ["epic"],
+      }),
+    );
+    const result = await modelApiApi.getWorkspace("ws-1");
+    expect(result.choice_rev).toBe(9);
+    expect(result.choices).toEqual({ issue: "fast", epic: "" });
+    expect(result.invalid_steps).toEqual(["epic"]);
+    expect(result).not.toHaveProperty("secret_configured");
+    expect(result).not.toHaveProperty("egress_permit");
+    expect(new URL(requests[0]!.url).pathname).toBe(
+      "/api/workspaces/ws-1/model-api",
+    );
+  });
+
+  it("falls back to the empty unconfigured view when the payload is malformed", async () => {
+    installFetch(Response.json(null), Response.json(null));
+    const tenant = await modelApiApi.getTenant("t1");
+    expect(tenant).toMatchObject({
+      configured: false,
+      rev: 0,
+      generation: 0,
+      enabled: false,
+      base_url: "",
+      environment: "",
+      egress_permit: false,
+      limits: null,
+      default_profiles: {},
+      profiles: [],
+      secret_configured: false,
+      available: false,
+      reason: "MISSING",
+    });
+    const workspace = await modelApiApi.getWorkspace("ws1");
+    expect(workspace).toMatchObject({
+      configured: false,
+      rev: 0,
+      generation: 0,
+      enabled: false,
+      choices: {},
+      invalid_steps: [],
+      reason: "MISSING",
+    });
+    expect(workspace).not.toHaveProperty("secret_configured");
+  });
+
+  it("tolerates unknown enum values and malformed nested fields without throwing", async () => {
+    installFetch(
+      Response.json({
+        configured: "yes",
+        rev: "3",
+        profiles: [
+          {
+            id: "fast",
+            steps: ["issue", 42, "unknown-step"],
+            enabled: "true",
+            max_input_bytes: "large",
+          },
+        ],
+        default_profiles: { issue: "fast", epic: 7 },
+        limits: { max_concurrency: "8" },
+        reason: "NEW_SERVER_REASON",
+      }),
+    );
+    const view = await modelApiApi.getTenant("t1");
+    expect(view.configured).toBe(false);
+    expect(view.rev).toBe(0);
+    expect(view.profiles).toEqual([
+      {
+        id: "fast",
+        label: "",
+        model: "",
+        steps: ["issue", "unknown-step"],
+        enabled: false,
+        max_input_bytes: 0,
+        max_output_tokens: 0,
+        max_cost_per_call_micros: 0,
+      },
+    ]);
+    expect(view.default_profiles).toEqual({ issue: "fast" });
+    expect(view.limits).toEqual({
+      max_concurrency: 0,
+      max_requests_per_minute: 0,
+      max_cost_per_call_micros: 0,
+    });
+    expect(view.reason).toBeNull();
+  });
+
+  it("surfaces the structured API error envelope for denied reads", async () => {
+    installFetch(
+      Response.json(
+        {
+          code: "FORBIDDEN",
+          reason: "NOT_TENANT_ADMIN",
+          request_id: "req-1",
+          field: "tenant_id",
+        },
+        { status: 403 },
+      ),
+    );
+    await expect(modelApiApi.getTenant("t1")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("modelApiQueries", () => {
+  it("scopes cache keys by viewer, tenant, workspace, and endpoint", () => {
+    expect(modelApiKeys.tenant("u1", "t1")).toEqual([
+      "model-api",
+      "tenant",
+      "view",
+      "u1",
+      "t1",
+    ]);
+    expect(modelApiKeys.workspace("u1", "t1", "ws1")).toEqual([
+      "model-api",
+      "workspace",
+      "view",
+      "u1",
+      "t1",
+      "ws1",
+    ]);
+    expect(tenantModelApiOptions({ userId: "u1", tenantId: "t1" })).toMatchObject({
+      queryKey: modelApiKeys.tenant("u1", "t1"),
+      enabled: true,
+      staleTime: 0,
+      refetchOnWindowFocus: true,
+      retry: false,
+    });
+    expect(
+      tenantModelApiOptions({ userId: null, tenantId: "t1" }).enabled,
+    ).toBe(false);
+    expect(
+      workspaceModelApiOptions({
+        userId: "u1",
+        tenantId: "t1",
+        workspaceId: "ws1",
+      }),
+    ).toMatchObject({
+      queryKey: modelApiKeys.workspace("u1", "t1", "ws1"),
+      enabled: true,
+    });
+    expect(
+      workspaceModelApiOptions({
+        userId: "u1",
+        tenantId: "t1",
+        workspaceId: "ws1",
+        enabled: false,
+      }).enabled,
+    ).toBe(false);
+  });
+
+  it("cancels and removes the cached projection when access is revoked", async () => {
+    const qc = new QueryClient();
+    const key = modelApiKeys.workspace("u1", "t1", "ws1");
+    qc.setQueryData(key, WORKSPACE_VIEW);
+    qc.setQueryData(modelApiKeys.tenant("u2", "t2"), TENANT_VIEW);
+    expect(qc.getQueryData(key)).toEqual(WORKSPACE_VIEW);
+
+    clearModelApiQuery(qc, key);
+
+    expect(qc.getQueryData(key)).toBeUndefined();
+    expect(qc.getQueryData(modelApiKeys.tenant("u2", "t2"))).toEqual(TENANT_VIEW);
+  });
+
+  it("aborts an in-flight projection request when the cache is cleared", async () => {
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }),
+    );
+    const client = new ApiClient("https://api.example.test");
+    client.setToken("token-1");
+    setApiInstance(client);
+
+    const qc = new QueryClient();
+    const key = modelApiKeys.tenant("u1", "t1");
+    const pending = qc
+      .fetchQuery(tenantModelApiOptions({ userId: "u1", tenantId: "t1" }))
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(signal).toBeDefined());
+
+    clearModelApiQuery(qc, key);
+
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    expect(qc.getQueryData(key)).toBeUndefined();
+    await pending;
+    expect(signal?.aborted).toBe(true);
+  });
+});
