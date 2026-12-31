@@ -750,7 +750,8 @@
       "voice_input": "语音输入",
       "multica_mcp": "Multica MCP",
       "access": "开发者接入",
-      "taxonomy": "标签与属性"
+      "taxonomy": "标签与属性",
+      "model_api": "模型 API"
     },
     "groups": {
       "personal": "个人",
@@ -769,7 +770,8 @@
       "title": "初始化",
       "groups": {
         "integrations": "集成 / 接入",
-        "device": "本设备"
+        "device": "本设备",
+        "enterprise": "企业基础配置"
       },
       "reset_order": "恢复默认顺序",
       "reorder_item": "拖动排序 {{name}}"
@@ -2864,6 +2866,99 @@
       "issue_labels": "任务标签",
       "skill_labels": "Skill 标签",
       "properties": "自定义属性"
+    }
+  },
+  "model_api": {
+    "title": "模型 API",
+    "description": "查看租户级模型 API 配置与工作区投影。",
+    "loading": "正在加载模型 API 配置",
+    "load_failed": "无法加载模型 API 配置。",
+    "retry": "重试",
+    "forbidden_title": "你没有查看模型 API 设置的权限",
+    "forbidden_description": "仅租户管理员和工作区所有者或管理员可以查看此配置。",
+    "empty_title": "模型 API 尚未配置",
+    "empty_description": "此范围还没有模型 API 配置。企业管理员可在企业控制台创建，其他成员请联系企业管理员。",
+    "section_enterprise_title": "企业配置",
+    "section_enterprise_description": "由租户管理员维护的租户级模型 API 配置。",
+    "section_workspace_title": "工作区投影",
+    "section_workspace_description": "当前工作区生效的只读视图。",
+    "workspace_read_only_notice": "此视图为只读。请在企业控制台更新模型 API 配置。",
+    "meta": {
+      "scope": "范围",
+      "status": "状态",
+      "availability": "可用性",
+      "revision": "修订版本",
+      "generation": "代数",
+      "reason": "原因",
+      "not_set": "未设置",
+      "yes": "是",
+      "no": "否"
+    },
+    "status": {
+      "enabled": "已启用",
+      "disabled": "已停用",
+      "available": "可用",
+      "unavailable": "不可用"
+    },
+    "scope": {
+      "enterprise": "企业",
+      "workspace": "工作区"
+    },
+    "connection": {
+      "base_url": "接口地址",
+      "environment": "环境",
+      "egress_permit": "允许出网",
+      "secret": "密钥",
+      "secret_configured": "已配置",
+      "secret_not_configured": "未配置",
+      "limits": "限制",
+      "limit_concurrency": "并发请求数",
+      "limit_rpm": "每分钟请求数",
+      "limit_cost": "单次调用成本上限（微单位）"
+    },
+    "profiles": {
+      "enabled": "已启用",
+      "disabled": "已停用",
+      "empty": "尚未配置档位。",
+      "model": "模型",
+      "steps": "适用步骤",
+      "limit_input": "输入字节数",
+      "limit_output": "输出 token 数",
+      "limit_cost": "单次调用成本（微单位）",
+      "defaults_title": "默认档位",
+      "defaults_empty": "尚未设置默认档位。"
+    },
+    "choices": {
+      "title": "步骤选择",
+      "description": "覆盖当前工作区企业默认值的档位选择。",
+      "empty": "尚未设置工作区覆盖。",
+      "inherited": "继承企业默认值",
+      "invalid_title": "部分步骤无效",
+      "invalid_steps": "无效步骤"
+    },
+    "steps": {
+      "epic": "史诗",
+      "story": "故事",
+      "issue": "任务"
+    },
+    "reasons": {
+      "MISSING": "尚未配置",
+      "DISABLED": "已停用",
+      "INVALID": "配置无效",
+      "NO_SECRET": "密钥未配置",
+      "POLICY_DENIED": "被出网策略拒绝",
+      "STALE": "配置已过期",
+      "NO_BINDING": "没有绑定",
+      "LIMIT": "已达到限制",
+      "UPSTREAM": "上游不可用",
+      "UNKNOWN": "不可用"
+    },
+    "announce": {
+      "retrying": "正在重试模型 API 请求",
+      "failed": "无法加载模型 API 配置",
+      "loaded": "模型 API 配置已加载",
+      "empty": "模型 API 尚未配置",
+      "loading": "正在加载模型 API 配置"
     }
   }
 }

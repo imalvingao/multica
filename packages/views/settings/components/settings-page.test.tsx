@@ -15,6 +15,17 @@ const stub = vi.hoisted(() => (name: string) => () => ({
   [name]: () => <div>{name}</div>,
 }));
 const tabs = vi.hoisted(() => ({ channelDetail: false }));
+vi.mock("./model-api-access", () => ({
+  useModelApiAccess: () => ({
+    status: "resolved",
+    userId: "user-1",
+    tenantId: null,
+    workspaceId: "ws-1",
+    canViewTenant: false,
+    canViewWorkspace: false,
+    canViewAny: false,
+  }),
+}));
 vi.mock("./account-tab", async () => {
   const { SettingsTab } = await import("./settings-layout");
   return {

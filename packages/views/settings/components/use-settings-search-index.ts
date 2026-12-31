@@ -71,6 +71,7 @@ const PAGE_ENGLISH_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   channels: [enSettings.page.tabs.channels],
   mcp: [enSettings.page.tabs.mcp],
   plugins: [enSettings.page.tabs.plugins],
+  "model-api": [enSettings.page.tabs.model_api, "model API"],
   daemon: [enSettings.desktop.daemon.title],
   "voice-input": [enSettings.page.tabs.voice_input],
   storage: [enSettings.desktop.storage.title],
@@ -568,6 +569,11 @@ export function useSettingsSearchIndex(
         tab: "mcp",
         title: tr(($) => $.page.tabs.mcp),
         description: tr(($) => $.mcp.description),
+      },
+      {
+        tab: "model-api",
+        title: tr(($) => $.model_api.title),
+        description: tr(($) => $.model_api.description),
       },
       // Device (desktop only; dropped on web when not in `pages`)
       {

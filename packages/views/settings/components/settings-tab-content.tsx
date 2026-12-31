@@ -19,6 +19,7 @@ import { VoiceInputTab } from "./voice-input-tab";
 import { PluginsTab } from "./plugins-tab";
 import { McpTab } from "./mcp-tab";
 import { BillingTab } from "./billing-tab";
+import { ModelApiTab } from "./model-api-tab";
 
 export interface ExtraSettingsTab {
   value: string;
@@ -72,6 +73,8 @@ export function renderSettingsTabContent(
       return <McpTab />;
     case "plugins":
       return <PluginsTab />;
+    case "model-api":
+      return <ModelApiTab />;
     default: {
       const secretScanning = getSecretScanningExtension()?.settings;
       if (secretScanning && tabValue === secretScanning.value) {

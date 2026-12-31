@@ -750,7 +750,8 @@
       "voice_input": "語音輸入",
       "multica_mcp": "Multica MCP",
       "access": "開發者存取",
-      "taxonomy": "標籤與屬性"
+      "taxonomy": "標籤與屬性",
+      "model_api": "模型 API"
     },
     "groups": {
       "personal": "個人",
@@ -769,7 +770,8 @@
       "title": "初始化",
       "groups": {
         "integrations": "整合 / 接入",
-        "device": "本裝置"
+        "device": "本裝置",
+        "enterprise": "企業基礎配置"
       },
       "reset_order": "恢復預設順序",
       "reorder_item": "拖曳排序 {{name}}"
@@ -2864,6 +2866,99 @@
       "issue_labels": "任務標籤",
       "skill_labels": "技能標籤",
       "properties": "自訂屬性"
+    }
+  },
+  "model_api": {
+    "title": "模型 API",
+    "description": "檢視租戶層級模型 API 設定與工作區投影。",
+    "loading": "正在載入模型 API 設定",
+    "load_failed": "無法載入模型 API 設定。",
+    "retry": "重試",
+    "forbidden_title": "你沒有檢視模型 API 設定的權限",
+    "forbidden_description": "僅租戶管理員與工作區擁有者或管理員可以檢視此設定。",
+    "empty_title": "模型 API 尚未設定",
+    "empty_description": "此範圍尚無模型 API 設定。企業管理員可在企業控制台建立，其他成員請聯絡企業管理員。",
+    "section_enterprise_title": "企業設定",
+    "section_enterprise_description": "由租戶管理員維護的租戶層級模型 API 設定。",
+    "section_workspace_title": "工作區投影",
+    "section_workspace_description": "目前工作區生效的唯讀檢視。",
+    "workspace_read_only_notice": "此檢視為唯讀。請在企業控制台更新模型 API 設定。",
+    "meta": {
+      "scope": "範圍",
+      "status": "狀態",
+      "availability": "可用性",
+      "revision": "修訂版本",
+      "generation": "代數",
+      "reason": "原因",
+      "not_set": "未設定",
+      "yes": "是",
+      "no": "否"
+    },
+    "status": {
+      "enabled": "已啟用",
+      "disabled": "已停用",
+      "available": "可用",
+      "unavailable": "不可用"
+    },
+    "scope": {
+      "enterprise": "企業",
+      "workspace": "工作區"
+    },
+    "connection": {
+      "base_url": "介面位址",
+      "environment": "環境",
+      "egress_permit": "允許對外連線",
+      "secret": "密鑰",
+      "secret_configured": "已設定",
+      "secret_not_configured": "未設定",
+      "limits": "限制",
+      "limit_concurrency": "並行請求數",
+      "limit_rpm": "每分鐘請求數",
+      "limit_cost": "單次呼叫成本上限（微單位）"
+    },
+    "profiles": {
+      "enabled": "已啟用",
+      "disabled": "已停用",
+      "empty": "尚未設定設定檔。",
+      "model": "模型",
+      "steps": "適用步驟",
+      "limit_input": "輸入位元組數",
+      "limit_output": "輸出 token 數",
+      "limit_cost": "單次呼叫成本（微單位）",
+      "defaults_title": "預設設定檔",
+      "defaults_empty": "尚未設定預設設定檔。"
+    },
+    "choices": {
+      "title": "步驟選擇",
+      "description": "覆寫目前工作區企業預設值的設定檔選擇。",
+      "empty": "尚未設定工作區覆寫。",
+      "inherited": "繼承企業預設值",
+      "invalid_title": "部分步驟無效",
+      "invalid_steps": "無效步驟"
+    },
+    "steps": {
+      "epic": "史詩",
+      "story": "故事",
+      "issue": "任務"
+    },
+    "reasons": {
+      "MISSING": "尚未設定",
+      "DISABLED": "已停用",
+      "INVALID": "設定無效",
+      "NO_SECRET": "密鑰未設定",
+      "POLICY_DENIED": "被對外連線原則拒絕",
+      "STALE": "設定已過期",
+      "NO_BINDING": "沒有綁定",
+      "LIMIT": "已達限制",
+      "UPSTREAM": "上游不可用",
+      "UNKNOWN": "不可用"
+    },
+    "announce": {
+      "retrying": "正在重試模型 API 請求",
+      "failed": "無法載入模型 API 設定",
+      "loaded": "模型 API 設定已載入",
+      "empty": "模型 API 尚未設定",
+      "loading": "正在載入模型 API 設定"
     }
   }
 }
