@@ -394,54 +394,61 @@ func TestSplitCandidateRegistrationCapabilitiesPerRuntime(t *testing.T) {
 	if ids["claude"] == "" || ids["codex"] == "" {
 		t.Fatalf("register response runtimes = %+v", resp.Runtimes)
 	}
-	for provider, wantSplit := range map[string]bool{"claude": true, "codex": false} {
-		runtimeID := ids[provider]
-		var metadata []byte
-		if err := testPool.QueryRow(ctx, `SELECT metadata FROM agent_runtime WHERE id = $1::uuid`, runtimeID).Scan(&metadata); err != nil {
-			t.Fatalf("load %s runtime metadata: %v", provider, err)
-		}
-		var meta struct {
-			Capabilities []string `json:"capabilities"`
-		}
-		if err := json.Unmarshal(metadata, &meta); err != nil {
-			t.Fatalf("decode %s metadata: %v", provider, err)
-		}
-		hasSplit := false
-		for _, capability := range meta.Capabilities {
-			if capability == splitRestrictedCapabilities {
-				hasSplit = true
+	// Each runtime runs in its own subtest so the fixtures it creates (including
+	// the seed helper's fixed requirement title) are cleaned up before the next
+	// runtime starts, independent of iteration order.
+	for _, tc := range []struct {
+		provider  string
+		wantSplit bool
+	}{
+		{provider: "claude", wantSplit: true},
+		{provider: "codex", wantSplit: false},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			provider, wantSplit := tc.provider, tc.wantSplit
+			runtimeID := ids[provider]
+			var metadata []byte
+			if err := testPool.QueryRow(ctx, `SELECT metadata FROM agent_runtime WHERE id = $1::uuid`, runtimeID).Scan(&metadata); err != nil {
+				t.Fatalf("load %s runtime metadata: %v", provider, err)
 			}
-		}
-		if hasSplit != wantSplit {
-			t.Fatalf("%s stored capabilities = %v, want split=%t", provider, meta.Capabilities, wantSplit)
-		}
-		agentID := dbfx.Agent(t, "split registered "+provider+" agent", runtimeID, testutil.Cols{
-			"lifecycle_status": "active",
-			"visibility":       "workspace",
-			"permission_mode":  "public_to",
+			var meta struct {
+				Capabilities []string `json:"capabilities"`
+			}
+			if err := json.Unmarshal(metadata, &meta); err != nil {
+				t.Fatalf("decode %s metadata: %v", provider, err)
+			}
+			hasSplit := false
+			for _, capability := range meta.Capabilities {
+				if capability == splitRestrictedCapabilities {
+					hasSplit = true
+				}
+			}
+			if hasSplit != wantSplit {
+				t.Fatalf("%s stored capabilities = %v, want split=%t", provider, meta.Capabilities, wantSplit)
+			}
+			agentID := dbfx.Agent(t, "split registered "+provider+" agent", runtimeID, testutil.Cols{
+				"lifecycle_status": "active",
+				"visibility":       "workspace",
+				"permission_mode":  "public_to",
+			})
+			seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
+			rec := callSplitClaim(t, splitClaimRequest(runtimeID, splitRestrictedCapabilities))
+			if wantSplit {
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s claim status = %d body=%s", provider, rec.Code, rec.Body.String())
+				}
+				var claim splitClaimTestResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &claim); err != nil {
+					t.Fatalf("decode %s claim: %v", provider, err)
+				}
+				if claim.Task == nil || claim.Task.ID != seed.taskID || claim.Task.SplitCandidate == nil {
+					t.Fatalf("%s claim did not deliver candidate: %s", provider, rec.Body.String())
+				}
+				return
+			}
+			assertSplitTaskNotDelivered(t, rec)
+			assertSplitTaskBlocked(t, ctx, seed.taskID)
 		})
-		seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
-		rec := callSplitClaim(t, splitClaimRequest(runtimeID, splitRestrictedCapabilities))
-		if wantSplit {
-			if rec.Code != http.StatusOK {
-				t.Fatalf("%s claim status = %d body=%s", provider, rec.Code, rec.Body.String())
-			}
-			var claim splitClaimTestResponse
-			if err := json.Unmarshal(rec.Body.Bytes(), &claim); err != nil {
-				t.Fatalf("decode %s claim: %v", provider, err)
-			}
-			if claim.Task == nil || claim.Task.ID != seed.taskID || claim.Task.SplitCandidate == nil {
-				t.Fatalf("%s claim did not deliver candidate: %s", provider, rec.Body.String())
-			}
-			// The shared seed helper uses one fixed requirement title per
-			// workspace; clear it before seeding the next runtime's task.
-			if _, err := testPool.Exec(ctx, `DELETE FROM collab.requirement WHERE workspace_id = $1::uuid AND title = 'Split source requirement'`, testWorkspaceID); err != nil {
-				t.Fatalf("clear seeded requirement: %v", err)
-			}
-			continue
-		}
-		assertSplitTaskNotDelivered(t, rec)
-		assertSplitTaskBlocked(t, ctx, seed.taskID)
 	}
 }
 
