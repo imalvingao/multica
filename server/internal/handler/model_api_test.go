@@ -13,10 +13,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/audit"
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/modelapi"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
@@ -171,6 +174,72 @@ func assertModelAPIHeaders(t *testing.T, resp *testutil.Response, wantETag strin
 	}
 }
 
+func assertModelAPIResultVersion(t *testing.T, resp *testutil.Response, want string) {
+	t.Helper()
+	if got := resp.Header().Get(modelAPIIdempotencyResultVersionHeader); got != want {
+		t.Errorf("%s = %q, want %q", modelAPIIdempotencyResultVersionHeader, got, want)
+	}
+}
+
+// beginModelAPIPut starts a PUT T request in a goroutine. Tests use it when
+// the request must block on a row lock while another transaction commits a
+// revocation or suspension.
+func beginModelAPIPut(t *testing.T, opts modelAPIRequestOptions) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	req := newTenantModelAPIReq(t, http.MethodPut, opts)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		testHandler.PutTenantModelAPI(rec, req)
+		done <- rec
+	}()
+	return done
+}
+
+func awaitModelAPIPut(t *testing.T, done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	select {
+	case rec := <-done:
+		return rec
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for concurrent PUT T result")
+		return nil
+	}
+}
+
+func waitForModelAPILockWaiter(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiters int
+		err := testPool.QueryRow(context.Background(), `
+			SELECT count(*)
+			FROM pg_stat_activity
+			WHERE datname = current_database()
+			  AND state = 'active'
+			  AND wait_event_type = 'Lock'
+			  AND query ILIKE '%from tenant where id%for update%'
+		`).Scan(&waiters)
+		if err == nil && waiters > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for PUT T to block on the tenant row lock")
+}
+
+func decodeModelAPIRecorderError(t *testing.T, rec *httptest.ResponseRecorder) modelapi.ErrorResponse {
+	t.Helper()
+	var out modelapi.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode error envelope: %v: %s", err, rec.Body.String())
+	}
+	if err := modelapi.ValidateErrorResponse(out); err != nil {
+		t.Fatalf("invalid error envelope: %v: %s", err, rec.Body.String())
+	}
+	return out
+}
+
 func TestModelAPIFirstCreateReadReplayAndAudit(t *testing.T) {
 	tenantID, adminID := newModelAPITenant(t)
 	body := modelAPISample(t, "positive/put_tenant_first_create_request.json")
@@ -196,6 +265,7 @@ func TestModelAPIFirstCreateReadReplayAndAudit(t *testing.T) {
 		userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: key,
 	})).Want(http.StatusOK)
 	assertModelAPIHeaders(t, created, `"1"`)
+	assertModelAPIResultVersion(t, created, "1")
 	var createdResp modelapi.TenantConfigResponse
 	created.JSON(&createdResp)
 	if err := modelapi.ValidateTenantConfigResponse(createdResp); err != nil {
@@ -283,6 +353,7 @@ func TestModelAPIFirstCreateReadReplayAndAudit(t *testing.T) {
 		userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: key,
 	})).Want(http.StatusOK)
 	assertModelAPIHeaders(t, replay, `"1"`)
+	assertModelAPIResultVersion(t, replay, "1")
 	var replayResp modelapi.TenantConfigResponse
 	replay.JSON(&replayResp)
 	if !reflect.DeepEqual(replayResp, createdResp) {
@@ -408,9 +479,10 @@ func TestModelAPIConcurrentFirstCreateSingleWinner(t *testing.T) {
 	body := modelAPISample(t, "positive/put_tenant_first_create_request.json")
 
 	type result struct {
-		status int
-		etag   string
-		body   []byte
+		status        int
+		etag          string
+		resultVersion string
+		body          []byte
 	}
 	keys := []string{uuid.NewString(), uuid.NewString()}
 	results := make([]result, len(keys))
@@ -426,7 +498,12 @@ func TestModelAPIConcurrentFirstCreateSingleWinner(t *testing.T) {
 			rec := httptest.NewRecorder()
 			<-start
 			testHandler.PutTenantModelAPI(rec, req)
-			results[i] = result{status: rec.Code, etag: rec.Header().Get("ETag"), body: rec.Body.Bytes()}
+			results[i] = result{
+				status:        rec.Code,
+				etag:          rec.Header().Get("ETag"),
+				resultVersion: rec.Header().Get(modelAPIIdempotencyResultVersionHeader),
+				body:          rec.Body.Bytes(),
+			}
 		}(i, key)
 	}
 	close(start)
@@ -443,6 +520,9 @@ func TestModelAPIConcurrentFirstCreateSingleWinner(t *testing.T) {
 	}
 	if results[winnerIndex].etag != `"1"` {
 		t.Fatalf("winner ETag = %q, want \"1\"", results[winnerIndex].etag)
+	}
+	if results[winnerIndex].resultVersion != "1" {
+		t.Fatalf("winner %s = %q, want 1", modelAPIIdempotencyResultVersionHeader, results[winnerIndex].resultVersion)
 	}
 	var winner modelapi.TenantConfigResponse
 	if err := json.Unmarshal(results[winnerIndex].body, &winner); err != nil {
@@ -541,6 +621,9 @@ func TestModelAPITenantPermissionMatrix(t *testing.T) {
 			})).Want(tc.wantPut)
 			assertModelAPIHeaders(t, put, "")
 			if tc.wantPut == 200 {
+				assertModelAPIResultVersion(t, put, "1")
+			}
+			if tc.wantPut == 200 {
 				var out modelapi.TenantConfigResponse
 				put.JSON(&out)
 				if err := modelapi.ValidateTenantConfigResponse(out); err != nil {
@@ -603,6 +686,64 @@ func TestModelAPITenantPermissionMatrix(t *testing.T) {
 		}
 		if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid`, tenantID); got != 0 {
 			t.Fatalf("mismatch wrote root rows = %d", got)
+		}
+	})
+
+	t.Run("workspace_owner_admin_without_tenant_admin_direct_T", func(t *testing.T) {
+		tenantID, _ := newModelAPITenant(t)
+		owner := newModelAPIUserWithTenantRole(t, tenantID, "member", "active")
+		wsAdmin := newModelAPIUserWithTenantRole(t, tenantID, "member", "active")
+		wsID := newModelAPIWorkspace(t, tenantID, "ws-t-matrix", map[string]string{
+			owner:   "owner",
+			wsAdmin: "admin",
+		})
+		for _, tc := range []struct {
+			name   string
+			userID string
+		}{
+			{name: "workspace_owner", userID: owner},
+			{name: "workspace_admin", userID: wsAdmin},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// The caller has W read access but no tenant admin role.
+				w := testutil.Call(t, testHandler.GetWorkspaceModelAPI, newWorkspaceModelAPIReq(t, modelAPIRequestOptions{
+					userID: tc.userID, workspace: wsID,
+				})).Want(http.StatusOK)
+				assertModelAPIHeaders(t, w, `"0-0"`)
+				readT := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+					userID: tc.userID, tenantID: tenantID,
+				})).Want(http.StatusForbidden)
+				if ce := decodeModelAPIError(t, readT); ce.Code != modelapi.CodeForbidden {
+					t.Fatalf("GET T error = %+v", ce)
+				}
+				putT := testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
+					userID: tc.userID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: uuid.NewString(),
+				})).Want(http.StatusForbidden)
+				if ce := decodeModelAPIError(t, putT); ce.Code != modelapi.CodeForbidden {
+					t.Fatalf("PUT T error = %+v", ce)
+				}
+			})
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid`, tenantID); got != 0 {
+			t.Fatalf("workspace admin direct T wrote root rows = %d", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_profile WHERE tenant_id=$1::uuid`, tenantID); got != 0 {
+			t.Fatalf("workspace admin direct T wrote profiles = %d", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID); got != 0 {
+			t.Fatalf("workspace admin direct T wrote commands = %d", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID); got != 0 {
+			t.Fatalf("workspace admin direct T wrote outbox = %d", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionPutRejected); got != 2 {
+			t.Fatalf("workspace admin direct T put denials = %d, want 2", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionTenantReadDeny); got != 2 {
+			t.Fatalf("workspace admin direct T read denials = %d, want 2", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='success'`, tenantID); got != 0 {
+			t.Fatalf("workspace admin direct T success audits = %d, want 0", got)
 		}
 	})
 }
@@ -691,6 +832,400 @@ func TestModelAPIWorkspacePermissionMatrix(t *testing.T) {
 	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='success'`, tenantID); got != 0 {
 		t.Fatalf("unexpected success audit rows = %d", got)
 	}
+}
+
+func TestModelAPIIdempotentReplayPreservesOriginalResultVersion(t *testing.T) {
+	tenantID, adminID := newModelAPITenant(t)
+	createBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
+	updateBody := modelAPISample(t, "positive/put_tenant_request.json")
+
+	createKey := uuid.NewString()
+	created := testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID, body: createBody, ifMatch: `"0"`, idemKey: createKey,
+	})).Want(http.StatusOK)
+	assertModelAPIHeaders(t, created, `"1"`)
+	assertModelAPIResultVersion(t, created, "1")
+	var createdResp modelapi.TenantConfigResponse
+	created.JSON(&createdResp)
+	if err := modelapi.ValidateTenantConfigResponse(createdResp); err != nil {
+		t.Fatalf("created projection invalid: %v", err)
+	}
+	if createdResp.Rev != 1 || createdResp.Generation < 1 {
+		t.Fatalf("created versions = %+v", createdResp)
+	}
+
+	updateKey := uuid.NewString()
+	updated := testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID, body: updateBody, ifMatch: `"1"`, idemKey: updateKey,
+	})).Want(http.StatusOK)
+	assertModelAPIHeaders(t, updated, `"2"`)
+	assertModelAPIResultVersion(t, updated, "2")
+	var updatedResp modelapi.TenantConfigResponse
+	updated.JSON(&updatedResp)
+	if err := modelapi.ValidateTenantConfigResponse(updatedResp); err != nil {
+		t.Fatalf("updated projection invalid: %v", err)
+	}
+	if updatedResp.Rev != 2 || updatedResp.Generation <= createdResp.Generation {
+		t.Fatalf("updated versions = %+v, created generation = %d", updatedResp, createdResp.Generation)
+	}
+
+	var updatedAtBefore string
+	if err := testPool.QueryRow(context.Background(), `SELECT updated_at::text FROM tenant_model_config WHERE tenant_id=$1::uuid`, tenantID).Scan(&updatedAtBefore); err != nil {
+		t.Fatalf("read updated_at: %v", err)
+	}
+	successAuditBefore := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='success'`, tenantID)
+	modelAuditBefore := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api'`, tenantID)
+	outboxBefore := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID)
+	commandBefore := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID)
+	if successAuditBefore != 2 || modelAuditBefore != 2 || outboxBefore != 2 || commandBefore != 2 {
+		t.Fatalf("unexpected baseline audit=%d/%d outbox=%d commands=%d, want 2 each", successAuditBefore, modelAuditBefore, outboxBefore, commandBefore)
+	}
+
+	// Replay the original first-create key, body and precondition after the
+	// config advanced to rev 2. The body and ETag describe the current rev 2
+	// projection, while the header carries the original command result version 1.
+	replay := testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID, body: createBody, ifMatch: `"0"`, idemKey: createKey,
+	})).Want(http.StatusOK)
+	assertModelAPIHeaders(t, replay, `"2"`)
+	assertModelAPIResultVersion(t, replay, "1")
+	var replayResp modelapi.TenantConfigResponse
+	replay.JSON(&replayResp)
+	if err := modelapi.ValidateTenantConfigResponse(replayResp); err != nil {
+		t.Fatalf("replayed projection invalid: %v", err)
+	}
+	if replayResp.Rev != 2 || replayResp.Generation != updatedResp.Generation {
+		t.Fatalf("replayed projection versions = rev %d gen %d, want rev 2 gen %d", replayResp.Rev, replayResp.Generation, updatedResp.Generation)
+	}
+	if !reflect.DeepEqual(replayResp, updatedResp) {
+		t.Fatalf("replay projection = %+v, want current projection %+v", replayResp, updatedResp)
+	}
+
+	var updatedAtAfter string
+	if err := testPool.QueryRow(context.Background(), `SELECT updated_at::text FROM tenant_model_config WHERE tenant_id=$1::uuid`, tenantID).Scan(&updatedAtAfter); err != nil {
+		t.Fatalf("read updated_at after replay: %v", err)
+	}
+	if updatedAtAfter != updatedAtBefore {
+		t.Fatalf("replay changed config updated_at: %q -> %q", updatedAtBefore, updatedAtAfter)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='success'`, tenantID); got != successAuditBefore {
+		t.Fatalf("replay changed success audits: %d -> %d", successAuditBefore, got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api'`, tenantID); got != modelAuditBefore {
+		t.Fatalf("replay added audit rows: %d -> %d", modelAuditBefore, got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2`, tenantID, modelAPIActionNoop); got != 0 {
+		t.Fatalf("replay wrote noop audit rows = %d, want 0", got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID); got != outboxBefore {
+		t.Fatalf("replay changed outbox rows: %d -> %d", outboxBefore, got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID); got != commandBefore {
+		t.Fatalf("replay changed command rows: %d -> %d", commandBefore, got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND route_scope=$3 AND key=$4::uuid AND status='succeeded' AND result_version=1`, tenantID, adminID, modelAPITenantRouteScope, createKey); got != 1 {
+		t.Fatalf("original command result_version changed, rows matching = %d", got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid AND rev=2`, tenantID); got != 1 {
+		t.Fatalf("replay changed root rev: %d", got)
+	}
+}
+
+func TestModelAPIPutRechecksAuthorizationUnderLock(t *testing.T) {
+	body := modelAPISample(t, "positive/put_tenant_first_create_request.json")
+	ctx := context.Background()
+
+	assertNoModelAPIBusinessWrites := func(t *testing.T, tenantID string) {
+		t.Helper()
+		for _, q := range []struct {
+			name string
+			sql  string
+		}{
+			{"tenant_model_config", `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid`},
+			{"tenant_model_profile", `SELECT count(*) FROM tenant_model_profile WHERE tenant_id=$1::uuid`},
+			{"model_command", `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`},
+			{"model_change_outbox", `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`},
+		} {
+			if got := modelAPICount(t, q.sql, tenantID); got != 0 {
+				t.Fatalf("%s rows = %d, want 0", q.name, got)
+			}
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='success'`, tenantID); got != 0 {
+			t.Fatalf("success audit rows = %d, want 0", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionPutRejected); got != 1 {
+			t.Fatalf("put rejection audit rows = %d, want 1", got)
+		}
+	}
+
+	lockHeldBy := func(t *testing.T, tenantID string) pgx.Tx {
+		t.Helper()
+		tx, err := testPool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin lock holder: %v", err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		var lockedID string
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM tenant WHERE id=$1::uuid FOR UPDATE`, tenantID).Scan(&lockedID); err != nil {
+			t.Fatalf("lock tenant row: %v", err)
+		}
+		return tx
+	}
+
+	t.Run("first_create_revoked_while_waiting_for_lock", func(t *testing.T) {
+		tenantID, adminID := newModelAPITenant(t)
+		read := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, read, `"0"`)
+
+		lockTx := lockHeldBy(t, tenantID)
+		done := beginModelAPIPut(t, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: uuid.NewString(),
+		})
+		waitForModelAPILockWaiter(t)
+		if _, err := lockTx.Exec(ctx, `
+			UPDATE tenant_membership SET status='removed', left_at=now(), updated_at=now()
+			WHERE tenant_id=$1::uuid AND user_id=$2::uuid
+		`, tenantID, adminID); err != nil {
+			t.Fatalf("revoke tenant admin while PUT waits: %v", err)
+		}
+		if err := lockTx.Commit(ctx); err != nil {
+			t.Fatalf("commit revocation: %v", err)
+		}
+		rec := awaitModelAPIPut(t, done)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("PUT after waited revocation = %d %s, want 403", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", got)
+		}
+		if got := rec.Header().Get("ETag"); got != "" {
+			t.Errorf("ETag = %q, want empty on rejection", got)
+		}
+		if got := rec.Header().Get(modelAPIIdempotencyResultVersionHeader); got != "" {
+			t.Errorf("%s = %q, want empty on rejection", modelAPIIdempotencyResultVersionHeader, got)
+		}
+		if ce := decodeModelAPIRecorderError(t, rec); ce.Code != modelapi.CodeForbidden {
+			t.Fatalf("error = %+v, want FORBIDDEN", ce)
+		}
+		assertNoModelAPIBusinessWrites(t, tenantID)
+	})
+
+	t.Run("first_create_suspended_while_waiting_for_lock", func(t *testing.T) {
+		tenantID, adminID := newModelAPITenant(t)
+		read := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, read, `"0"`)
+
+		lockTx := lockHeldBy(t, tenantID)
+		done := beginModelAPIPut(t, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: uuid.NewString(),
+		})
+		waitForModelAPILockWaiter(t)
+		if _, err := lockTx.Exec(ctx, `
+			UPDATE tenant SET status='suspended', suspended_at=now(), updated_at=now()
+			WHERE id=$1::uuid
+		`, tenantID); err != nil {
+			t.Fatalf("suspend tenant while PUT waits: %v", err)
+		}
+		if err := lockTx.Commit(ctx); err != nil {
+			t.Fatalf("commit suspension: %v", err)
+		}
+		rec := awaitModelAPIPut(t, done)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("PUT after waited suspension = %d %s, want 403", rec.Code, rec.Body.String())
+		}
+		if ce := decodeModelAPIRecorderError(t, rec); ce.Code != modelapi.CodeForbidden {
+			t.Fatalf("error = %+v, want FORBIDDEN", ce)
+		}
+		assertNoModelAPIBusinessWrites(t, tenantID)
+	})
+
+	t.Run("replay_revoked_while_waiting_for_lock", func(t *testing.T) {
+		tenantID, adminID := newModelAPITenant(t)
+		key := uuid.NewString()
+		created := testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: key,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, created, `"1"`)
+		assertModelAPIResultVersion(t, created, "1")
+
+		lockTx := lockHeldBy(t, tenantID)
+		done := beginModelAPIPut(t, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: key,
+		})
+		waitForModelAPILockWaiter(t)
+		if _, err := lockTx.Exec(ctx, `
+			UPDATE tenant_membership SET role='member', updated_at=now()
+			WHERE tenant_id=$1::uuid AND user_id=$2::uuid
+		`, tenantID, adminID); err != nil {
+			t.Fatalf("demote tenant admin while replay waits: %v", err)
+		}
+		if err := lockTx.Commit(ctx); err != nil {
+			t.Fatalf("commit demotion: %v", err)
+		}
+		rec := awaitModelAPIPut(t, done)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("replay after waited revocation = %d %s, want 403", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("ETag"); got != "" {
+			t.Errorf("ETag = %q, want empty on rejection", got)
+		}
+		if ce := decodeModelAPIRecorderError(t, rec); ce.Code != modelapi.CodeForbidden {
+			t.Fatalf("error = %+v, want FORBIDDEN", ce)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid AND rev=1`, tenantID); got != 1 {
+			t.Fatalf("replay rejection changed config root rows = %d, want 1", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_profile WHERE tenant_id=$1::uuid AND deleted_at IS NULL`, tenantID); got != 2 {
+			t.Fatalf("replay rejection changed profiles = %d, want 2", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid AND status='succeeded' AND result_version=1`, tenantID); got != 1 {
+			t.Fatalf("replay rejection changed command rows = %d, want 1", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID); got != 1 {
+			t.Fatalf("replay rejection changed outbox rows = %d, want 1", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionCreated); got != 1 {
+			t.Fatalf("creation success audit rows = %d, want 1", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2`, tenantID, modelAPIActionNoop); got != 0 {
+			t.Fatalf("replay rejection wrote noop audits = %d, want 0", got)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionPutRejected); got != 1 {
+			t.Fatalf("replay rejection audit rows = %d, want 1", got)
+		}
+	})
+
+	t.Run("read_then_revoke_rejects_old_session", func(t *testing.T) {
+		tenantID, adminID := newModelAPITenant(t)
+		read := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, read, `"0"`)
+		if _, err := testPool.Exec(ctx, `
+			UPDATE tenant_membership SET status='removed', left_at=now(), updated_at=now()
+			WHERE tenant_id=$1::uuid AND user_id=$2::uuid
+		`, tenantID, adminID); err != nil {
+			t.Fatalf("revoke tenant admin after read: %v", err)
+		}
+		put := testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: uuid.NewString(),
+		})).Want(http.StatusForbidden)
+		if ce := decodeModelAPIError(t, put); ce.Code != modelapi.CodeForbidden {
+			t.Fatalf("PUT after read+revoke error = %+v", ce)
+		}
+		readAfter := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID,
+		})).Want(http.StatusForbidden)
+		if ce := decodeModelAPIError(t, readAfter); ce.Code != modelapi.CodeForbidden {
+			t.Fatalf("GET after read+revoke error = %+v", ce)
+		}
+		assertNoModelAPIBusinessWrites(t, tenantID)
+		if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionTenantReadDeny); got != 1 {
+			t.Fatalf("tenant read denial audit rows = %d, want 1", got)
+		}
+	})
+
+	t.Run("workspace_management_revoked_reread_denied", func(t *testing.T) {
+		for _, initialRole := range []string{"owner", "admin"} {
+			t.Run(initialRole, func(t *testing.T) {
+				tenantID, _ := newModelAPITenant(t)
+				userID := newModelAPIUserWithTenantRole(t, tenantID, "member", "active")
+				wsID := newModelAPIWorkspace(t, tenantID, "ws-revoke-"+initialRole, map[string]string{userID: initialRole})
+				before := testutil.Call(t, testHandler.GetWorkspaceModelAPI, newWorkspaceModelAPIReq(t, modelAPIRequestOptions{
+					userID: userID, workspace: wsID,
+				})).Want(http.StatusOK)
+				assertModelAPIHeaders(t, before, `"0-0"`)
+				if _, err := testPool.Exec(ctx, `
+					UPDATE member SET role='member' WHERE workspace_id=$1::uuid AND user_id=$2::uuid
+				`, wsID, userID); err != nil {
+					t.Fatalf("demote workspace manager: %v", err)
+				}
+				after := testutil.Call(t, testHandler.GetWorkspaceModelAPI, newWorkspaceModelAPIReq(t, modelAPIRequestOptions{
+					userID: userID, workspace: wsID,
+				})).Want(http.StatusForbidden)
+				assertModelAPIHeaders(t, after, "")
+				if ce := decodeModelAPIError(t, after); ce.Code != modelapi.CodeForbidden {
+					t.Fatalf("GET W after workspace demotion error = %+v", ce)
+				}
+				if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionWSReadDenied); got != 1 {
+					t.Fatalf("workspace read denial audit rows = %d, want 1", got)
+				}
+				if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='success'`, tenantID); got != 0 {
+					t.Fatalf("workspace read success audit rows = %d, want 0", got)
+				}
+			})
+		}
+	})
+}
+
+func TestModelAPITenantAdminWithoutWorkspaceLacksProjectAccess(t *testing.T) {
+	tenantID, adminID := newModelAPITenant(t)
+	owner := newModelAPIUserWithTenantRole(t, tenantID, "member", "active")
+	wsID := newModelAPIWorkspace(t, tenantID, "ws-project-access", map[string]string{owner: "owner"})
+	membersProject := dbfx.Project(t, "model api members project "+uuid.NewString()[:6], testutil.Cols{
+		"workspace_id": wsID,
+		"visibility":   "members",
+	})
+	workspaceProject := dbfx.Project(t, "model api workspace project "+uuid.NewString()[:6], testutil.Cols{
+		"workspace_id": wsID,
+	})
+
+	readMembersProject := func() int {
+		req := newRequest(http.MethodGet, "/api/projects/"+membersProject, nil)
+		req.Header.Set("X-User-ID", adminID)
+		req.Header.Set("X-Workspace-ID", wsID)
+		req.Header.Set("X-Tenant-ID", tenantID)
+		req = withURLParam(req, "id", membersProject)
+		rec := httptest.NewRecorder()
+		testHandler.GetProject(rec, req)
+		return rec.Code
+	}
+	canAccessWorkspaceProject := func() bool {
+		ctx := context.Background()
+		var tenantStatus, tenantRole, membershipStatus, wsRole, visibility string
+		var legacy bool
+		err := testPool.QueryRow(ctx, `
+			SELECT t.status, tm.role, tm.status,
+			       COALESCE((SELECT m.role FROM member m WHERE m.workspace_id=$2::uuid AND m.user_id=$3::uuid), ''),
+			       p.visibility, p.legacy_access
+			FROM tenant t
+			JOIN tenant_membership tm ON tm.tenant_id = t.id AND tm.user_id = $3::uuid
+			JOIN project p ON p.id = $4::uuid AND p.workspace_id = $2::uuid
+			WHERE t.id = $1::uuid
+		`, tenantID, wsID, adminID, workspaceProject).Scan(&tenantStatus, &tenantRole, &membershipStatus, &wsRole, &visibility, &legacy)
+		if err != nil {
+			t.Fatalf("load project access facts: %v", err)
+		}
+		return authz.CanAccessProject(
+			authz.Actor{UserID: adminID, ActorType: authz.ActorUser},
+			authz.TenantScope{TenantID: tenantID, Status: tenantStatus, Role: tenantRole, MembershipStatus: membershipStatus},
+			authz.WorkspaceScope{WorkspaceID: wsID, Role: wsRole},
+			authz.ProjectScope{ProjectID: workspaceProject, WorkspaceID: wsID, Visibility: visibility, LegacyAccess: legacy},
+		)
+	}
+	assertNoProjectAccess := func(stage string) {
+		t.Helper()
+		if got := readMembersProject(); got != http.StatusNotFound {
+			t.Fatalf("%s: GET members project = %d, want 404", stage, got)
+		}
+		if canAccessWorkspaceProject() {
+			t.Fatalf("%s: tenant admin without workspace can access workspace project", stage)
+		}
+		if got := modelAPICount(t, `SELECT count(*) FROM member WHERE workspace_id=$1::uuid AND user_id=$2::uuid`, wsID, adminID); got != 0 {
+			t.Fatalf("%s: tenant admin gained workspace membership rows = %d", stage, got)
+		}
+	}
+
+	assertNoProjectAccess("before first create")
+	body := modelAPISample(t, "positive/put_tenant_first_create_request.json")
+	testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID, body: body, ifMatch: `"0"`, idemKey: uuid.NewString(),
+	})).Want(http.StatusOK)
+	assertNoProjectAccess("after first create")
 }
 
 func TestModelAPIFourProjectsShareGenerationAndOtherTenantUnchanged(t *testing.T) {
