@@ -56,6 +56,8 @@ export function splitErrorMessage(t: SplitT, error: unknown): string {
       return t(($) => $.errors.RATE_LIMITED);
     case "PORT_UNAVAILABLE":
       return t(($) => $.errors.PORT_UNAVAILABLE);
+    case "SPLIT_LLM_UNAVAILABLE":
+      return t(($) => $.errors.SPLIT_LLM_UNAVAILABLE);
     case "NETWORK":
       return t(($) => $.errors.NETWORK);
     default:
@@ -117,7 +119,10 @@ export function splitGenerationErrorMessage(
   t: SplitT,
   code: string | null | undefined,
 ): string {
-  const normalized = (code ?? "").trim().toUpperCase();
+  let normalized = (code ?? "").trim().toUpperCase();
+  if (normalized.startsWith("AGENT_ERROR.")) {
+    normalized = normalized.slice("AGENT_ERROR.".length);
+  }
   switch (normalized) {
     case "AGENT_INVALID_OUTPUT":
       return t(($) => $.generate.error.AGENT_INVALID_OUTPUT);
@@ -127,6 +132,12 @@ export function splitGenerationErrorMessage(
       return t(($) => $.generate.error.AGENT_FAILED);
     case "CANCELLED":
       return t(($) => $.generate.error.CANCELLED);
+    case "PROVIDER_NETWORK":
+      return t(($) => $.generate.error.PROVIDER_NETWORK);
+    case "PROVIDER_SERVER_ERROR":
+      return t(($) => $.generate.error.PROVIDER_SERVER_ERROR);
+    case "PROVIDER_CAPACITY_OR_RATE_LIMIT":
+      return t(($) => $.generate.error.PROVIDER_CAPACITY_OR_RATE_LIMIT);
     default:
       return t(($) => $.generate.error.GENERIC, { code: code || "-" });
   }

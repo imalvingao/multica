@@ -20,6 +20,7 @@ export const SPLIT_ERROR_CODES = [
   "SOLUTION_REQUIRED",
   "RATE_LIMITED",
   "PORT_UNAVAILABLE",
+  "SPLIT_LLM_UNAVAILABLE",
 ] as const;
 export type SplitErrorCode = (typeof SPLIT_ERROR_CODES)[number];
 
@@ -39,6 +40,7 @@ export const SPLIT_ERROR_KEYS: Record<string, string> = {
   SOLUTION_REQUIRED: "errors.SOLUTION_REQUIRED",
   RATE_LIMITED: "errors.RATE_LIMITED",
   PORT_UNAVAILABLE: "errors.PORT_UNAVAILABLE",
+  SPLIT_LLM_UNAVAILABLE: "errors.SPLIT_LLM_UNAVAILABLE",
   NETWORK: "errors.NETWORK",
 };
 
@@ -71,6 +73,9 @@ export function isSplitOfflineError(error: unknown): boolean {
 export function isSplitRetryableError(error: unknown): boolean {
   if (isSplitOfflineError(error)) return true;
   const code = splitErrorCode(error);
+  // Fail-closed external configuration is not transient; retrying the write
+  // would replay the same rejection. Surface it so configuration can be fixed.
+  if (code === "SPLIT_LLM_UNAVAILABLE") return false;
   if (code === "RATE_LIMITED" || code === "PORT_UNAVAILABLE") return true;
   if (error instanceof ApiError && (error.status === 429 || error.status === 503)) return true;
   return false;

@@ -31,7 +31,8 @@
     "notRdAllowedState": "Esta fuente no ha completado la revisión y aún no puede pasar a I+D.",
     "notRdAllowedTemplate": "Esta plantilla no está abierta a I+D. Activa I+D en la plantilla primero.",
     "roleUnmapped": "Un rol obligatorio no tiene responsable. Asigna los roles antes de dividir.",
-    "solutionRequired": "Selecciona una solución antes de dividir."
+    "solutionRequired": "Selecciona una solución antes de dividir.",
+    "NO_ELIGIBLE_PROFILE": "No hay ningún perfil de modelo elegible configurado para esta capa."
   },
   "title": "Dividir y crear",
   "title_epic": "Crear o dividir épicas",
@@ -226,8 +227,24 @@
       "AGENT_TIMEOUT": "El agente agotó el tiempo de espera. Reintenta esta capa o continúa manualmente.",
       "AGENT_FAILED": "El agente falló al ejecutarse. Reintenta esta capa o continúa manualmente.",
       "CANCELLED": "La generación se canceló.",
-      "GENERIC": "La generación falló ({{code}}). Reintenta esta capa o continúa manualmente."
-    }
+      "GENERIC": "La generación falló ({{code}}). Reintenta esta capa o continúa manualmente.",
+      "PROVIDER_NETWORK": "Falló la solicitud de red al proveedor externo. Reintenta esta capa o continúa manualmente.",
+      "PROVIDER_SERVER_ERROR": "El proveedor externo devolvió un error del servidor. Reintenta esta capa o continúa manualmente.",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "El proveedor externo no tiene capacidad temporalmente o está limitando solicitudes. Reintenta más tarde o continúa manualmente."
+    },
+    "attempt_pending": "Pendiente",
+    "attempt_label": "Intento",
+    "call_title": "Detalles de la llamada",
+    "call_link": "Ver detalles de la llamada",
+    "call_id": "ID de llamada",
+    "call_status": "Estado",
+    "call_error": "Motivo del fallo",
+    "call_profile": "Perfil de modelo",
+    "call_model": "Modelo",
+    "call_template": "Versión de plantilla",
+    "call_agent": "Agente vinculado",
+    "call_generation": "Generación de configuración",
+    "reselect_staged": "El perfil seleccionado se usará en el próximo reintento o generación de esta capa."
   },
   "offline": {
     "title": "Estás sin conexión",
@@ -260,7 +277,8 @@
     "RATE_LIMITED": "Demasiadas solicitudes. Reintenta en un momento.",
     "PORT_UNAVAILABLE": "El servicio no está disponible temporalmente. Reintentar es seguro.",
     "NETWORK": "Red no disponible. Los cambios se conservaron para recuperación.",
-    "GENERIC": "Algo salió mal. Inténtalo de nuevo."
+    "GENERIC": "Algo salió mal. Inténtalo de nuevo.",
+    "SPLIT_LLM_UNAVAILABLE": "La generación externa de modelos no está disponible. Revisa la configuración del espacio de trabajo e inténtalo de nuevo."
   },
   "epics_section_title": "Épicas vinculadas",
   "epics_empty": "Aún no hay épicas vinculadas a este requisito.",
@@ -357,7 +375,16 @@
     "saved": "Política de división guardada.",
     "saveError": "No se pudo guardar la política de división",
     "conflict": "La política de división cambió en otro lugar. Recarga la versión más reciente antes de volver a guardar.",
-    "reload": "Recargar"
+    "reload": "Recargar",
+    "legacyAgents": "Asignaciones de agentes heredadas",
+    "legacyAgentsHint": "Se guardan en esta política de plantilla como agentes epic, story e issue. Al guardar se mantienen sin cambios y nunca se borran.",
+    "profileMapping": "Asignación de perfiles de modelo externos (solo lectura)",
+    "profileMappingHint": "Se gestiona en la configuración del espacio de trabajo. Este editor de plantillas solo la lee; guardar la política de plantilla nunca cambia ni borra las asignaciones de perfiles.",
+    "profileMappingEmpty": "No hay ninguna asignación de perfiles configurada en el espacio de trabajo.",
+    "profileMappingEnabled": "La ejecución externa del espacio de trabajo está activada.",
+    "profileMappingDisabled": "La ejecución externa del espacio de trabajo está desactivada o no configurada.",
+    "profileMappingBans": "Agentes prohibidos: {{agents}}; grupos prohibidos: {{groups}}.",
+    "notSet": "Sin configurar"
   },
   "summary": {
     "title": "Estado de desarrollo",
@@ -393,5 +420,16 @@
   },
   "list": {
     "failureEntry": "Error de sincronización · abrir para reintentar"
-  }
+  },
+  "step_switch_external": "Elige un perfil de modelo para cada capa o cambia una capa a relleno manual para pausar la generación.",
+  "step_egress_hint": "Las capas de agentes usan el proveedor externo de modelos configurado. Los datos de conexión y el contenido de plantillas nunca se muestran aquí.",
+  "step_choose_profile": "Elige un perfil de modelo para la capa {{kind}}",
+  "step_profile_option": "{{label}} · {{model}} · plantilla v{{version}}",
+  "step_profile_model": "Modelo: {{model}}",
+  "step_profile_template": "Versión de plantilla: {{version}}",
+  "step_profile_bound_agent": "Agente vinculado: {{agent}}",
+  "step_profile_manual": "Relleno manual (no se envía ningún perfil)",
+  "step_profile_unavailable": "El perfil de este paso ya no es elegible. Actualiza las opciones y elige un perfil o continúa manualmente.",
+  "start_external_unavailable": "La generación externa no está disponible hasta que las opciones se carguen con la configuración actual. Continúa manualmente o actualiza.",
+  "step_profile_generation_changed": "La configuración cambió (generación {{current}} a {{latest}}). Elige un perfil y reintenta para usar la generación actual."
 }

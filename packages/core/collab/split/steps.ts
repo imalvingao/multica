@@ -1,8 +1,10 @@
 import type {
   SplitAttempt,
   SplitBatch,
+  SplitExecutor,
   SplitKind,
   SplitOptions,
+  SplitOptionsStep,
   SplitSourceKind,
   SplitStep,
 } from "./schema";
@@ -10,8 +12,9 @@ import { childKindOf, rootKindForSource } from "./tree";
 
 /**
  * Step selection, layer chaining and generation failure helpers for the split
- * sidebar (ARC-MUL-372 §3.4). `steps` runs contiguously from the layer below
- * the source; an `agent_id` of `null` means manual prefill and generation
+ * sidebar (ARC-MUL-372 §3.4, D7). `steps` runs contiguously from the layer
+ * below the source. A layer is manual prefill when both binding fields are
+ * empty (`agent_id` and, for external executions, `profile_id`); generation
  * pauses at that layer, so every later layer is manual too.
  */
 
@@ -19,6 +22,9 @@ export const SPLIT_GENERATION_ERROR_CODES = [
   "AGENT_INVALID_OUTPUT",
   "AGENT_TIMEOUT",
   "AGENT_FAILED",
+  "PROVIDER_NETWORK",
+  "PROVIDER_SERVER_ERROR",
+  "PROVIDER_CAPACITY_OR_RATE_LIMIT",
 ] as const;
 export type SplitGenerationErrorCode = (typeof SPLIT_GENERATION_ERROR_CODES)[number];
 
@@ -46,12 +52,14 @@ export function splitStepKindsForSource(
  * `include_children: true`).
  */
 export function splitAvailableStepOptions(
-  options: Pick<SplitOptions, "steps"> | null | undefined,
+  options: (Pick<SplitOptions, "steps"> & { executor?: SplitExecutor }) | null | undefined,
   sourceKind: SplitSourceKind,
   includeChildren: boolean,
   existingPrimaryId?: string | null,
 ): SplitOptions["steps"] {
   const base = options?.steps ?? [];
+  // The external executor does not support execution sub-issue generation.
+  if (options?.executor === "external") return base;
   if (!includeChildren || existingPrimaryId || base.length === 0) return base;
   if (base.some((step) => step.kind === "sub_issue")) return base;
   const expected = splitStepKindsForSource(sourceKind, false, existingPrimaryId);
@@ -62,15 +70,27 @@ export function splitAvailableStepOptions(
 
 /** Default step choices for every available layer, before endpoint slicing. */
 export function splitAvailableSteps(
-  options: Pick<SplitOptions, "steps"> | null | undefined,
+  options: (Pick<SplitOptions, "steps"> & { executor?: SplitExecutor }) | null | undefined,
   sourceKind: SplitSourceKind,
   includeChildren: boolean,
   existingPrimaryId?: string | null,
 ): SplitStep[] {
-  return splitAvailableStepOptions(options, sourceKind, includeChildren, existingPrimaryId).map((step) => ({
+  const steps = splitAvailableStepOptions(options, sourceKind, includeChildren, existingPrimaryId);
+  if (options?.executor === "external") {
+    return steps.map((step) => externalSplitStepFromOptions(step));
+  }
+  return steps.map((step) => ({
     kind: step.kind,
     agent_id: step.default_agent_id ?? null,
   }));
+}
+
+function externalSplitStepFromOptions(step: SplitOptionsStep): SplitStep {
+  return {
+    kind: step.kind,
+    agent_id: step.default_agent_id ?? null,
+    profile_id: step.default_profile_id ?? null,
+  };
 }
 
 /** Default endpoint is the layer directly below the source (ARC-MUL-372 §3.4). */
@@ -96,15 +116,30 @@ export function splitStepsToEndpoint(
  * layers the user did not opt into.
  */
 export function defaultSplitSteps(
-  options: Pick<SplitOptions, "steps"> | null | undefined,
+  options: (Pick<SplitOptions, "steps"> & { executor?: SplitExecutor }) | null | undefined,
 ): SplitStep[] {
   return splitStepsToEndpoint(
-    (options?.steps ?? []).map((step) => ({
-      kind: step.kind,
-      agent_id: step.default_agent_id ?? null,
-    })),
+    (options?.steps ?? []).map((step) =>
+      options?.executor === "external"
+        ? externalSplitStepFromOptions(step)
+        : { kind: step.kind, agent_id: step.default_agent_id ?? null },
+    ),
     defaultSplitEndpoint(options),
   );
+}
+
+/** Whether a step is manual prefill (no agent/profile binding, D7 "手工双空"). */
+export function splitStepIsManual(step: Pick<SplitStep, "agent_id" | "profile_id">): boolean {
+  return !step.agent_id && !step.profile_id;
+}
+
+function isExternalStepShape(step: SplitStep): boolean {
+  return step.profile_id !== undefined;
+}
+
+/** Canonical manual step; external steps keep the double-empty shape. */
+export function manualSplitStep(kind: SplitKind, external = false): SplitStep {
+  return external ? { kind, agent_id: null, profile_id: null } : { kind, agent_id: null };
 }
 
 /**
@@ -117,9 +152,40 @@ export function setSplitStepAgent(
   kind: SplitKind,
   agentId: string | null,
 ): SplitStep[] {
-  return steps.map((step) =>
-    step.kind === kind ? { ...step, agent_id: agentId ?? null } : { ...step, agent_id: step.agent_id ?? null },
-  );
+  return steps.map((step) => {
+    if (step.kind !== kind) return { ...step, agent_id: step.agent_id ?? null };
+    if (agentId === null && isExternalStepShape(step)) {
+      return { kind, agent_id: null, profile_id: null };
+    }
+    return isExternalStepShape(step)
+      ? { ...step, agent_id: agentId ?? null, profile_id: null }
+      : { ...step, agent_id: agentId ?? null };
+  });
+}
+
+/** Select a model profile (external executor) or clear it to manual prefill. */
+export function setSplitStepProfile(
+  steps: readonly SplitStep[],
+  kind: SplitKind,
+  profileId: string | null,
+  agentId: string | null,
+): SplitStep[] {
+  return steps.map((step) => {
+    if (step.kind !== kind) return { ...step };
+    if (!profileId) return { kind, agent_id: null, profile_id: null };
+    const { generation: _g, model: _m, template_digest: _d, policy_rev: _p, ...rest } = step;
+    return { ...rest, kind, agent_id: agentId ?? null, profile_id: profileId };
+  });
+}
+
+/** Explicitly switch an external step to manual prefill (double-empty). */
+export function setSplitStepManual(steps: readonly SplitStep[], kind: SplitKind): SplitStep[] {
+  return steps.map((step) => {
+    if (step.kind !== kind) return { ...step };
+    return isExternalStepShape(step)
+      ? { kind, agent_id: null, profile_id: null }
+      : { kind, agent_id: null };
+  });
 }
 
 /**
@@ -129,10 +195,15 @@ export function setSplitStepAgent(
 export function effectiveSplitSteps(steps: readonly SplitStep[]): SplitStep[] {
   let paused = false;
   return steps.map((step) => {
-    if (paused) return { kind: step.kind, agent_id: null };
-    if (!step.agent_id) {
+    if (paused) {
+      return manualSplitStep(step.kind, isExternalStepShape(step));
+    }
+    if (splitStepIsManual(step) || !step.agent_id) {
       paused = true;
-      return { kind: step.kind, agent_id: null };
+      return manualSplitStep(step.kind, isExternalStepShape(step));
+    }
+    if (isExternalStepShape(step)) {
+      return { ...step, kind: step.kind, agent_id: step.agent_id, profile_id: step.profile_id ?? null };
     }
     return { kind: step.kind, agent_id: step.agent_id };
   });
@@ -140,18 +211,18 @@ export function effectiveSplitSteps(steps: readonly SplitStep[]): SplitStep[] {
 
 /** First layer configured for manual prefill, or null when every layer has an agent. */
 export function splitStepsPausedAt(steps: readonly SplitStep[]): SplitKind | null {
-  const paused = effectiveSplitSteps(steps).find((step) => step.agent_id === null);
+  const paused = effectiveSplitSteps(steps).find((step) => splitStepIsManual(step));
   return paused ? paused.kind : null;
 }
 
 /** Whether the user can still let agents generate at least the first layer. */
 export function canStartWithAgents(steps: readonly SplitStep[]): boolean {
-  return effectiveSplitSteps(steps).some((step) => step.agent_id !== null);
+  return effectiveSplitSteps(steps).some((step) => !splitStepIsManual(step));
 }
 
 /** Whether every layer is manual prefill. */
 export function isManualOnlySteps(steps: readonly SplitStep[]): boolean {
-  return effectiveSplitSteps(steps).every((step) => step.agent_id === null);
+  return effectiveSplitSteps(steps).every((step) => splitStepIsManual(step));
 }
 
 export function splitStepForKind(
@@ -193,8 +264,10 @@ export function splitLatestFailedAttempt(
 
 /** Agent-backed steps that have not completed yet, used to offer generation. */
 export function splitPendingAgentSteps(batch: SplitBatch): SplitStep[] {
-  return batch.steps.filter(
-    (step) => step.agent_id !== null && splitLatestAttempt(batch.attempts, step.kind)?.status !== "succeeded",
+  return effectiveSplitSteps(batch.steps).filter(
+    (step) =>
+      !splitStepIsManual(step) &&
+      splitLatestAttempt(batch.attempts, step.kind)?.status !== "succeeded",
   );
 }
 
@@ -204,16 +277,31 @@ export function splitPendingAgentSteps(batch: SplitBatch): SplitStep[] {
  * to the generic message that still renders the code.
  */
 export function splitGenerationErrorKey(code: string | null | undefined): string {
-  const normalized = (code ?? "").trim().toUpperCase();
+  let normalized = (code ?? "").trim().toUpperCase();
+  if (normalized.startsWith("AGENT_ERROR.")) {
+    normalized = normalized.slice("AGENT_ERROR.".length);
+  }
   if (
     normalized === "AGENT_INVALID_OUTPUT" ||
     normalized === "AGENT_TIMEOUT" ||
     normalized === "AGENT_FAILED" ||
-    normalized === "CANCELLED"
+    normalized === "CANCELLED" ||
+    normalized === "PROVIDER_NETWORK" ||
+    normalized === "PROVIDER_SERVER_ERROR" ||
+    normalized === "PROVIDER_CAPACITY_OR_RATE_LIMIT"
   ) {
     return `generate.error.${normalized}`;
   }
   return "generate.error.GENERIC";
+}
+
+/** In-batch call reference for external attempts (no agent run exists). */
+export function splitAttemptCall(attempt: SplitAttempt): string | null {
+  return attempt.call_id ?? null;
+}
+
+export function splitBatchExecutor(batch: Pick<SplitBatch, "executor"> | null | undefined): SplitExecutor {
+  return batch?.executor === "external" ? "external" : "local";
 }
 
 export interface SplitRunLinkTarget {

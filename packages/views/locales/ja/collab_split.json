@@ -31,7 +31,8 @@
     "notRdAllowedState": "このソースはレビューが完了していないため、まだ R&D に進めません。",
     "notRdAllowedTemplate": "このテンプレートは R&D に開放されていません。先にテンプレートで R&D を有効にしてください。",
     "roleUnmapped": "必須ロールに担当者がいません。分割する前にロールを割り当ててください。",
-    "solutionRequired": "分割する前にソリューションを選択してください。"
+    "solutionRequired": "分割する前にソリューションを選択してください。",
+    "NO_ELIGIBLE_PROFILE": "このレイヤーに利用可能なモデルプロファイルはありません。"
   },
   "title": "分割と作成",
   "title_epic": "エピックを作成/分割",
@@ -226,8 +227,24 @@
       "AGENT_TIMEOUT": "エージェントがタイムアウトしました。このレイヤーを再試行するか、手動で続行してください。",
       "AGENT_FAILED": "エージェントの実行に失敗しました。このレイヤーを再試行するか、手動で続行してください。",
       "CANCELLED": "生成はキャンセルされました。",
-      "GENERIC": "生成に失敗しました（{{code}}）。このレイヤーを再試行するか、手動で続行してください。"
-    }
+      "GENERIC": "生成に失敗しました（{{code}}）。このレイヤーを再試行するか、手動で続行してください。",
+      "PROVIDER_NETWORK": "外部プロバイダーへのネットワーク要求に失敗しました。再試行するか手動で続行してください。",
+      "PROVIDER_SERVER_ERROR": "外部プロバイダーがサーバーエラーを返しました。再試行するか手動で続行してください。",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "外部プロバイダーの容量不足またはレート制限です。後で再試行するか手動で続行してください。"
+    },
+    "attempt_pending": "待機中",
+    "attempt_label": "試行",
+    "call_title": "呼び出しの詳細",
+    "call_link": "呼び出しの詳細を表示",
+    "call_id": "呼び出し ID",
+    "call_status": "状態",
+    "call_error": "失敗理由",
+    "call_profile": "モデルプロファイル",
+    "call_model": "モデル",
+    "call_template": "テンプレートバージョン",
+    "call_agent": "バインド先",
+    "call_generation": "設定世代",
+    "reselect_staged": "選択したプロファイルはこのレイヤーの次回の再試行または生成で使用されます。"
   },
   "offline": {
     "title": "オフラインです",
@@ -260,7 +277,8 @@
     "RATE_LIMITED": "リクエストが多すぎます。しばらくしてから再試行してください。",
     "PORT_UNAVAILABLE": "サービスが一時的に利用できません。安全に再試行できます。",
     "NETWORK": "ネットワークが利用できません。変更は復旧用に保持されました。",
-    "GENERIC": "問題が発生しました。再試行してください。"
+    "GENERIC": "問題が発生しました。再試行してください。",
+    "SPLIT_LLM_UNAVAILABLE": "外部モデル生成は利用できません。ワークスペース設定を確認して再試行してください。"
   },
   "epics_section_title": "関連エピック",
   "epics_empty": "この要件にはまだエピックが関連付けられていません。",
@@ -357,7 +375,16 @@
     "saved": "分割ポリシーを保存しました。",
     "saveError": "分割ポリシーを保存できませんでした",
     "conflict": "分割ポリシーは別の場所で変更されました。最新版を再読み込みしてから保存してください。",
-    "reload": "再読み込み"
+    "reload": "再読み込み",
+    "legacyAgents": "従来のエージェント設定",
+    "legacyAgentsHint": "テンプレートポリシーに保存された epic、story、issue のエージェント設定です。保存しても変更・削除されません。",
+    "profileMapping": "外部モデルプロファイルマッピング（読み取り専用）",
+    "profileMappingHint": "ワークスペース設定で管理されます。テンプレートエディターは参照のみで、保存してもマッピングは変更・削除されません。",
+    "profileMappingEmpty": "ワークスペースのプロファイルマッピングは未設定です。",
+    "profileMappingEnabled": "ワークスペースの外部実行は有効です。",
+    "profileMappingDisabled": "ワークスペースの外部実行は無効または未設定です。",
+    "profileMappingBans": "禁止エージェント: {{agents}}、禁止グループ: {{groups}}。",
+    "notSet": "未設定"
   },
   "summary": {
     "title": "開発ステータス",
@@ -393,5 +420,16 @@
   },
   "list": {
     "failureEntry": "同期に失敗 · 開いて再試行"
-  }
+  },
+  "step_switch_external": "各レイヤーでモデルプロファイルを選択するか、手動入力に切り替えて生成を一時停止します。",
+  "step_egress_hint": "エージェントレイヤーはワークスペースで設定された外部モデルプロバイダーを使用します。接続情報やテンプレート本文はここに表示されません。",
+  "step_choose_profile": "{{kind}} レイヤーのモデルプロファイルを選択",
+  "step_profile_option": "{{label}} · {{model}} · テンプレート v{{version}}",
+  "step_profile_model": "モデル: {{model}}",
+  "step_profile_template": "テンプレートバージョン: {{version}}",
+  "step_profile_bound_agent": "バインド先: {{agent}}",
+  "step_profile_manual": "手動入力（プロファイルは送信されません）",
+  "step_profile_unavailable": "このステップのプロファイルは現在利用できません。オプションを更新して再選択するか、手動で続行してください。",
+  "start_external_unavailable": "外部生成は最新設定のオプションが読み込まれるまで利用できません。手動で続行するか更新してください。",
+  "step_profile_generation_changed": "設定が変更されました（世代 {{current}} から {{latest}}）。現在の世代を使うにはプロファイルを選び直して再試行してください。"
 }
