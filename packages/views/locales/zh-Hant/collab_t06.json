@@ -32,11 +32,11 @@
     "title": "篩選",
     "entityType": "實體類型",
     "entityId": "實體 ID",
-    "entityIdPlaceholder": "穩定 ID（UUID）",
+    "entityIdPlaceholder": "按名稱搜尋，或貼上完整 ID",
     "source": "來源",
     "actorType": "操作者類型",
     "actorId": "操作者 ID",
-    "actorIdPlaceholder": "使用者或 Agent UUID",
+    "actorIdPlaceholder": "按名稱或 ID 搜尋，或貼上完整 ID",
     "eventType": "事件類型",
     "since": "開始日期",
     "until": "結束日期",
@@ -44,7 +44,7 @@
     "failuresOnly": "僅看失敗",
     "clear": "清除篩選",
     "taskId": "任務 ID",
-    "taskIdPlaceholder": "任務 UUID",
+    "taskIdPlaceholder": "按名稱或 ID 搜尋，或貼上完整 ID",
     "asOf": "生效時間",
     "load": "載入上下文",
     "asOfPlaceholder": "YYYY-MM-DD 或 RFC3339 時間戳",
@@ -76,8 +76,8 @@
     "exportTruncatedTitle": "匯出已截斷",
     "exportTruncated": "匯出達到 2,000 行上限，請縮小篩選範圍後匯出其餘記錄。",
     "exportBlockedTitle": "無法匯出",
-    "exportBlockedEntity": "匯出前請同時選擇實體類型並填寫有效的 UUID 實體 ID，或清除實體篩選。",
-    "exportBlockedActor": "匯出前請為操作者 ID 填寫有效的 UUID，或清除操作者 ID。",
+    "exportBlockedEntity": "匯出前請選擇實體類型與有效實體，或清除實體篩選。",
+    "exportBlockedActor": "匯出前請選擇有效的操作者，或清除操作者 ID。",
     "exportBlockedEmptyIntersection": "所選事件類型不是失敗事件，沒有事件能同時滿足兩個篩選條件。請清除其中一個篩選後再匯出。"
   },
   "detail": {
@@ -276,7 +276,7 @@
       "action": "動作",
       "actorType": "操作者類型",
       "actorId": "操作者 ID",
-      "actorIdPlaceholder": "使用者或 Agent UUID",
+      "actorIdPlaceholder": "按名稱或 ID 搜尋，或貼上完整 ID",
       "result": "結果",
       "from": "開始日期",
       "to": "結束日期"
@@ -343,8 +343,8 @@
       "validTo": "生效結束",
       "fields": "詳情"
     },
-    "promptTitle": "請輸入任務 ID",
-    "promptDescription": "輸入任務 ID 載入依權限預先過濾的任務上下文包，可選查看歷史日期或時間點的內容。"
+    "promptTitle": "選擇任務",
+    "promptDescription": "按任務載入經權限預先過濾的上下文包，可指定歷史日期或時間戳。"
   },
   "status": {
     "pending": "待處理",

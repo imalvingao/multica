@@ -32,11 +32,11 @@
     "title": "Filters",
     "entityType": "Entity type",
     "entityId": "Entity ID",
-    "entityIdPlaceholder": "Stable ID (UUID)",
+    "entityIdPlaceholder": "Search by name, or paste a full ID",
     "source": "Source",
     "actorType": "Actor type",
     "actorId": "Actor ID",
-    "actorIdPlaceholder": "User or agent UUID",
+    "actorIdPlaceholder": "Search by name or ID, or paste a full ID",
     "eventType": "Event type",
     "since": "From date",
     "until": "To date",
@@ -44,7 +44,7 @@
     "failuresOnly": "Failures only",
     "clear": "Clear filters",
     "taskId": "Task ID",
-    "taskIdPlaceholder": "Task UUID",
+    "taskIdPlaceholder": "Search by name or ID, or paste a full ID",
     "asOf": "Valid at",
     "load": "Load context",
     "asOfPlaceholder": "YYYY-MM-DD or RFC3339 timestamp",
@@ -76,8 +76,8 @@
     "exportTruncatedTitle": "Export truncated",
     "exportTruncated": "The export reached the 2,000-row limit. Narrow the filters to export the remaining records.",
     "exportBlockedTitle": "Export blocked",
-    "exportBlockedEntity": "Select an entity type and a valid UUID entity ID, or clear the entity filter, before exporting.",
-    "exportBlockedActor": "Enter a valid UUID for the actor ID, or clear the actor ID, before exporting.",
+    "exportBlockedEntity": "Select an entity type and a valid entity, or clear the entity filter, before exporting.",
+    "exportBlockedActor": "Select a valid actor, or clear the actor ID, before exporting.",
     "exportBlockedEmptyIntersection": "The selected event type is not a failure event, so no events can match both filters. Clear one filter to export."
   },
   "detail": {
@@ -276,7 +276,7 @@
       "action": "Action",
       "actorType": "Actor type",
       "actorId": "Actor ID",
-      "actorIdPlaceholder": "User or agent UUID",
+      "actorIdPlaceholder": "Search by name or ID, or paste a full ID",
       "result": "Result",
       "from": "From date",
       "to": "To date"
@@ -343,8 +343,8 @@
       "validTo": "Valid to",
       "fields": "Details"
     },
-    "promptTitle": "Enter a task ID",
-    "promptDescription": "Load the permission-prefiltered context pack for a task by its ID, optionally as of a past date or timestamp."
+    "promptTitle": "Select a task",
+    "promptDescription": "Load the permission-prefiltered context pack for a task, optionally as of a past date or timestamp."
   },
   "status": {
     "pending": "Pending",

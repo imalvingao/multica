@@ -259,14 +259,17 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
 
       const createDialog = await screen.findByRole("dialog");
       await user.type(within(createDialog).getByLabelText("Title"), title);
+      await user.click(
+        within(createDialog).getByRole("combobox", { name: "Requirement baseline" }),
+      );
+      const baselineOption = await screen.findByRole("option", {
+        name: /1 · 史诗与方案版本管理需求/,
+      });
+      await user.click(baselineOption);
       await waitFor(() =>
         expect(
-          within(createDialog).getByRole("option", { name: /1 · 史诗与方案版本管理需求/ }),
-        ).toBeInTheDocument(),
-      );
-      await user.selectOptions(
-        within(createDialog).getByLabelText("Requirement baseline"),
-        config.baseline_id,
+          within(createDialog).getByRole("combobox", { name: "Requirement baseline" }),
+        ).toHaveTextContent(/史诗与方案版本管理需求/),
       );
       vi.mocked(toast.success).mockClear();
       await user.click(within(createDialog).getByRole("button", { name: "Create" }));

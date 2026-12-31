@@ -782,7 +782,7 @@ describe("CollabChecksPage submit deliverables", () => {
     expect(within(dialog).getByText("Submit stage deliverables")).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
-    expect(await within(dialog).findByText("Enter a subject ID.")).toBeInTheDocument();
+    expect(await within(dialog).findByText("Select a subject.")).toBeInTheDocument();
 
     await user.click(within(dialog).getByLabelText("Subject ID"));
     await user.click(await screen.findByRole("option", { name: /Architecture requirement/ }));

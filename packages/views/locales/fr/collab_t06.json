@@ -32,11 +32,11 @@
     "title": "Filtres",
     "entityType": "Type d'entité",
     "entityId": "ID d'entité",
-    "entityIdPlaceholder": "ID stable (UUID)",
+    "entityIdPlaceholder": "Recherchez par nom ou collez un ID complet",
     "source": "Source",
     "actorType": "Type d'acteur",
     "actorId": "ID d'acteur",
-    "actorIdPlaceholder": "UUID utilisateur ou agent",
+    "actorIdPlaceholder": "Recherchez par nom ou ID, ou collez un ID complet",
     "eventType": "Type d'événement",
     "since": "Date de début",
     "until": "Date de fin",
@@ -44,7 +44,7 @@
     "failuresOnly": "Échecs uniquement",
     "clear": "Effacer les filtres",
     "taskId": "ID de tâche",
-    "taskIdPlaceholder": "UUID de tâche",
+    "taskIdPlaceholder": "Recherchez par nom ou ID, ou collez un ID complet",
     "asOf": "Valide au",
     "load": "Charger le contexte",
     "asOfPlaceholder": "AAAA-MM-JJ ou horodatage RFC3339",
@@ -76,8 +76,8 @@
     "exportTruncatedTitle": "Export tronqué",
     "exportTruncated": "L'export a atteint la limite de 2 000 lignes. Affinez les filtres pour exporter les enregistrements restants.",
     "exportBlockedTitle": "Export bloqué",
-    "exportBlockedEntity": "Sélectionnez un type d'entité et un ID d'entité UUID valide, ou effacez le filtre d'entité, avant d'exporter.",
-    "exportBlockedActor": "Saisissez un UUID valide pour l'ID d'acteur, ou effacez l'ID d'acteur, avant d'exporter.",
+    "exportBlockedEntity": "Sélectionnez un type d'entité et une entité valide, ou effacez le filtre d'entité, avant d'exporter.",
+    "exportBlockedActor": "Sélectionnez un acteur valide ou effacez l'ID d'acteur avant d'exporter.",
     "exportBlockedEmptyIntersection": "Le type d'événement sélectionné n'est pas un événement d'échec, aucun événement ne peut donc correspondre aux deux filtres. Effacez un filtre pour exporter."
   },
   "detail": {
@@ -276,7 +276,7 @@
       "action": "Action",
       "actorType": "Type d'acteur",
       "actorId": "ID d'acteur",
-      "actorIdPlaceholder": "UUID utilisateur ou agent",
+      "actorIdPlaceholder": "Recherchez par nom ou ID, ou collez un ID complet",
       "result": "Résultat",
       "from": "Date de début",
       "to": "Date de fin"
@@ -343,8 +343,8 @@
       "validTo": "Valide jusqu'à",
       "fields": "Détails"
     },
-    "promptTitle": "Saisir un ID de tâche",
-    "promptDescription": "Chargez le paquet de contexte prétraité selon les permissions pour une tâche par son ID, éventuellement à une date ou un horodatage passé."
+    "promptTitle": "Sélectionner une tâche",
+    "promptDescription": "Charge le pack de contexte préfiltré par permissions pour une tâche, éventuellement à une date ou un horodatage passé."
   },
   "status": {
     "pending": "En attente",

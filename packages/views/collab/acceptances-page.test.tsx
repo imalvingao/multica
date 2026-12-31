@@ -679,7 +679,7 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
     await user.click(screen.getByRole("button", { name: "Start acceptance" }));
     let dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
-    expect(await within(dialog).findByText("Enter a requirement ID.")).toBeInTheDocument();
+    expect(await within(dialog).findByText("Select a requirement.")).toBeInTheDocument();
 
     await pickEntity(
       user,
@@ -757,7 +757,7 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
 
     const flowInput = screen.getByLabelText("Requirement ID");
     await user.click(screen.getByRole("button", { name: "Load progress" }));
-    expect(await screen.findByText("Enter a requirement ID.")).toBeInTheDocument();
+    expect(await screen.findByText("Select a requirement.")).toBeInTheDocument();
     await pickEntity(user, flowInput, /Checkout flow/);
     await user.click(screen.getByRole("button", { name: "Load progress" }));
 

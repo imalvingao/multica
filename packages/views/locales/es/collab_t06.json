@@ -32,11 +32,11 @@
     "title": "Filtros",
     "entityType": "Tipo de entidad",
     "entityId": "ID de entidad",
-    "entityIdPlaceholder": "ID estable (UUID)",
+    "entityIdPlaceholder": "Busca por nombre o pega un ID completo",
     "source": "Origen",
     "actorType": "Tipo de actor",
     "actorId": "ID de actor",
-    "actorIdPlaceholder": "UUID de usuario o agent",
+    "actorIdPlaceholder": "Busca por nombre o ID, o pega un ID completo",
     "eventType": "Tipo de evento",
     "since": "Fecha inicial",
     "until": "Fecha final",
@@ -44,7 +44,7 @@
     "failuresOnly": "Solo fallos",
     "clear": "Limpiar filtros",
     "taskId": "ID de tarea",
-    "taskIdPlaceholder": "UUID de tarea",
+    "taskIdPlaceholder": "Busca por nombre o ID, o pega un ID completo",
     "asOf": "Válido en",
     "load": "Cargar contexto",
     "asOfPlaceholder": "AAAA-MM-DD o marca de tiempo RFC3339",
@@ -76,8 +76,8 @@
     "exportTruncatedTitle": "Exportación truncada",
     "exportTruncated": "La exportación alcanzó el límite de 2 000 filas. Acota los filtros para exportar los registros restantes.",
     "exportBlockedTitle": "Exportación bloqueada",
-    "exportBlockedEntity": "Selecciona un tipo de entidad y un ID de entidad UUID válido, o borra el filtro de entidad, antes de exportar.",
-    "exportBlockedActor": "Introduce un UUID válido para el ID de actor, o borra el ID de actor, antes de exportar.",
+    "exportBlockedEntity": "Selecciona un tipo de entidad y una entidad válida, o borra el filtro de entidad, antes de exportar.",
+    "exportBlockedActor": "Selecciona un actor válido o borra el ID de actor antes de exportar.",
     "exportBlockedEmptyIntersection": "El tipo de evento seleccionado no es un evento de fallo, por lo que ningún evento puede coincidir con ambos filtros. Borra un filtro para exportar."
   },
   "detail": {
@@ -276,7 +276,7 @@
       "action": "Acción",
       "actorType": "Tipo de actor",
       "actorId": "ID de actor",
-      "actorIdPlaceholder": "UUID de usuario o agent",
+      "actorIdPlaceholder": "Busca por nombre o ID, o pega un ID completo",
       "result": "Resultado",
       "from": "Fecha inicial",
       "to": "Fecha final"
@@ -343,8 +343,8 @@
       "validTo": "Válido hasta",
       "fields": "Detalles"
     },
-    "promptTitle": "Introduce un ID de tarea",
-    "promptDescription": "Carga el paquete de contexto prefiltrado por permisos de una tarea por su ID, opcionalmente en una fecha u hora pasada."
+    "promptTitle": "Selecciona una tarea",
+    "promptDescription": "Carga el paquete de contexto prefilterado por permisos para una tarea, opcionalmente en una fecha o marca de tiempo pasada."
   },
   "status": {
     "pending": "Pendiente",

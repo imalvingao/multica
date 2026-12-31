@@ -507,7 +507,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
 
     const blocked = screen.getByTestId("collab-export-blocked");
     expect(blocked).toHaveTextContent("Export blocked");
-    expect(blocked).toHaveTextContent(/valid UUID entity ID/);
+    expect(blocked).toHaveTextContent(/Select an entity type and a valid entity/);
     const exportButton = screen.getByRole("button", { name: "Export CSV" });
     expect(exportButton).toBeDisabled();
     fireEvent.click(exportButton);
@@ -902,7 +902,7 @@ describe("T-13-C03@13b-M task context pack and permission-prefiltered display", 
       valid_at: "2027-01-01T00:00:00Z",
     });
     renderView(<CollabContextView workspaceId={WS} projectId={PROJECT} />);
-    expect(await screen.findByText("Enter a task ID")).toBeInTheDocument();
+    expect(await screen.findByText("Select a task")).toBeInTheDocument();
     expect(api.getContext).not.toHaveBeenCalled();
 
     await pickEntity(

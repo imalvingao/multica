@@ -32,11 +32,11 @@
     "title": "Filtros",
     "entityType": "Tipo de entidade",
     "entityId": "ID da entidade",
-    "entityIdPlaceholder": "ID estável (UUID)",
+    "entityIdPlaceholder": "Pesquise por nome ou cole um ID completo",
     "source": "Origem",
     "actorType": "Tipo de ator",
     "actorId": "ID do ator",
-    "actorIdPlaceholder": "UUID do usuário ou agent",
+    "actorIdPlaceholder": "Pesquise por nome ou ID, ou cole um ID completo",
     "eventType": "Tipo de evento",
     "since": "Data inicial",
     "until": "Data final",
@@ -44,7 +44,7 @@
     "failuresOnly": "Somente falhas",
     "clear": "Limpar filtros",
     "taskId": "ID da tarefa",
-    "taskIdPlaceholder": "UUID da tarefa",
+    "taskIdPlaceholder": "Pesquise por nome ou ID, ou cole um ID completo",
     "asOf": "Válido em",
     "load": "Carregar contexto",
     "asOfPlaceholder": "AAAA-MM-DD ou carimbo de data/hora RFC3339",
@@ -76,8 +76,8 @@
     "exportTruncatedTitle": "Exportação truncada",
     "exportTruncated": "A exportação atingiu o limite de 2.000 linhas. Restrinja os filtros para exportar os registros restantes.",
     "exportBlockedTitle": "Exportação bloqueada",
-    "exportBlockedEntity": "Selecione um tipo de entidade e um ID de entidade UUID válido, ou limpe o filtro de entidade, antes de exportar.",
-    "exportBlockedActor": "Informe um UUID válido para o ID do ator, ou limpe o ID do ator, antes de exportar.",
+    "exportBlockedEntity": "Selecione um tipo de entidade e uma entidade válida, ou limpe o filtro de entidade, antes de exportar.",
+    "exportBlockedActor": "Selecione um ator válido ou limpe o ID do ator antes de exportar.",
     "exportBlockedEmptyIntersection": "O tipo de evento selecionado não é um evento de falha, então nenhum evento pode corresponder aos dois filtros. Limpe um filtro para exportar."
   },
   "detail": {
@@ -276,7 +276,7 @@
       "action": "Ação",
       "actorType": "Tipo de ator",
       "actorId": "ID do ator",
-      "actorIdPlaceholder": "UUID do usuário ou agent",
+      "actorIdPlaceholder": "Pesquise por nome ou ID, ou cole um ID completo",
       "result": "Resultado",
       "from": "Data inicial",
       "to": "Data final"
@@ -343,8 +343,8 @@
       "validTo": "Válido até",
       "fields": "Detalhes"
     },
-    "promptTitle": "Informe um ID de tarefa",
-    "promptDescription": "Carregue o pacote de contexto pré-filtrado por permissões de uma tarefa pelo ID, opcionalmente em uma data ou hora passada."
+    "promptTitle": "Selecione uma tarefa",
+    "promptDescription": "Carrega o pacote de contexto pré-filtrado por permissões para uma tarefa, opcionalmente em uma data ou timestamp passado."
   },
   "status": {
     "pending": "Pendente",

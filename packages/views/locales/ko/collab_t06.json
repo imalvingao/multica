@@ -32,11 +32,11 @@
     "title": "필터",
     "entityType": "엔티티 유형",
     "entityId": "엔티티 ID",
-    "entityIdPlaceholder": "안정 ID(UUID)",
+    "entityIdPlaceholder": "이름으로 검색하거나 전체 ID 붙여넣기",
     "source": "출처",
     "actorType": "행위자 유형",
     "actorId": "행위자 ID",
-    "actorIdPlaceholder": "사용자 또는 Agent UUID",
+    "actorIdPlaceholder": "이름 또는 ID로 검색하거나 전체 ID 붙여넣기",
     "eventType": "이벤트 유형",
     "since": "시작 날짜",
     "until": "종료 날짜",
@@ -44,7 +44,7 @@
     "failuresOnly": "실패만 보기",
     "clear": "필터 지우기",
     "taskId": "작업 ID",
-    "taskIdPlaceholder": "작업 UUID",
+    "taskIdPlaceholder": "이름 또는 ID로 검색하거나 전체 ID 붙여넣기",
     "asOf": "기준 시각",
     "load": "컨텍스트 불러오기",
     "asOfPlaceholder": "YYYY-MM-DD 또는 RFC3339 타임스탬프",
@@ -76,8 +76,8 @@
     "exportTruncatedTitle": "내보내기 잘림",
     "exportTruncated": "내보내기가 2,000행 제한에 도달했습니다. 필터를 좁혀 나머지 레코드를 내보내세요.",
     "exportBlockedTitle": "내보낼 수 없음",
-    "exportBlockedEntity": "내보내기 전에 엔터티 유형과 유효한 UUID 엔터티 ID를 모두 선택하거나 엔터티 필터를 지우세요.",
-    "exportBlockedActor": "내보내기 전에 액터 ID에 유효한 UUID를 입력하거나 액터 ID를 지우세요.",
+    "exportBlockedEntity": "내보내기 전에 엔터티 유형과 유효한 엔터티를 선택하거나 엔터티 필터를 지우세요.",
+    "exportBlockedActor": "내보내기 전에 유효한 액터를 선택하거나 액터 ID를 지우세요.",
     "exportBlockedEmptyIntersection": "선택한 이벤트 유형이 실패 이벤트가 아니므로 두 필터를 모두 만족하는 이벤트가 없습니다. 내보내려면 필터 하나를 지우세요."
   },
   "detail": {
@@ -276,7 +276,7 @@
       "action": "작업",
       "actorType": "행위자 유형",
       "actorId": "행위자 ID",
-      "actorIdPlaceholder": "사용자 또는 Agent UUID",
+      "actorIdPlaceholder": "이름 또는 ID로 검색하거나 전체 ID 붙여넣기",
       "result": "결과",
       "from": "시작 날짜",
       "to": "종료 날짜"
@@ -343,8 +343,8 @@
       "validTo": "유효 종료",
       "fields": "상세"
     },
-    "promptTitle": "작업 ID 입력",
-    "promptDescription": "작업 ID를 입력해 권한으로 사전 필터링된 작업 컨텍스트 팩을 불러오세요. 과거 날짜나 시각을 선택할 수 있습니다."
+    "promptTitle": "작업 선택",
+    "promptDescription": "작업에 대해 권한으로 사전 필터링된 컨텍스트 팩을 불러옵니다. 선택적으로 과거 날짜나 타임스탬프를 지정할 수 있습니다."
   },
   "status": {
     "pending": "대기",
