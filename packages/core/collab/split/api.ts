@@ -3,19 +3,26 @@ import { api } from "../../api";
 import { parseWithFallback } from "../../api/schema";
 import {
   SplitBatchSchema,
+  SplitCallDetailSchema,
+  SplitCallListSchema,
   SplitOptionsSchema,
   SplitTraceSchema,
   emptySplitBatch,
+  emptySplitCallDetail,
+  emptySplitCallList,
   emptySplitOptions,
   emptySplitTrace,
   unwrapSplitEnvelope,
+  wireSplitStepsForExecutor,
   type SplitBatch,
   type SplitBatchCreateInput,
+  type SplitBindingInput,
+  type SplitCallDetail,
+  type SplitCallList,
   type SplitKind,
   type SplitNode,
   type SplitOptions,
   type SplitSourceKind,
-  type SplitStep,
   type SplitTraceKind,
   type SplitTrace,
   type SplitTreeInput,
@@ -136,14 +143,10 @@ export function wireSplitNode(node: SplitNode): Record<string, unknown> {
   };
 }
 
-function wireSteps(steps: SplitStep[]): Array<{ kind: SplitKind; agent_id: string | null }> {
-  return steps.map((step) => ({ kind: step.kind, agent_id: step.agent_id ?? null }));
-}
-
 function wireTreeBody(input: SplitTreeInput): Record<string, unknown> {
   return {
     nodes: input.nodes.map(wireSplitNode),
-    steps: wireSteps(input.steps),
+    steps: wireSplitStepsForExecutor(input.steps, input.executor),
     include_children: input.include_children,
   };
 }
@@ -152,10 +155,14 @@ function wireCreateBody(input: SplitBatchCreateInput): Record<string, unknown> {
   const body: Record<string, unknown> = {
     source: { kind: input.source.kind, id: input.source.id, rev: input.source.rev },
     snapshot_hash: input.snapshot_hash,
-    steps: wireSteps(input.steps),
+    steps: wireSplitStepsForExecutor(input.steps, input.executor),
     include_children: input.include_children,
   };
   if (input.existing_primary_id) body.existing_primary_id = input.existing_primary_id;
+  if (input.executor === "external") {
+    body.executor = "external";
+    if (input.generation !== undefined) body.generation = input.generation;
+  }
   return body;
 }
 
@@ -234,11 +241,18 @@ export const collabSplitApi = {
 
   async generate(
     id: string,
-    input: { step: SplitKind; retry_of?: number },
+    input: { step: SplitKind; retry_of?: number; binding?: SplitBindingInput },
     options?: SplitWriteOptions,
   ): Promise<SplitBatch> {
     const body: Record<string, unknown> = { step: input.step };
     if (input.retry_of !== undefined) body.retry_of = input.retry_of;
+    if (input.binding) {
+      body.binding = {
+        profile_id: input.binding.profile_id,
+        agent_id: input.binding.agent_id,
+        generation: input.binding.generation,
+      };
+    }
     const raw = await api.request(batchPath(id, "/generate"), {
       method: "POST",
       headers: writeHeaders(options?.tenantId, {
@@ -298,6 +312,41 @@ export const collabSplitApi = {
       SplitTraceSchema,
       emptySplitTrace(),
       "GET /api/collab/v1/split/trace",
+    );
+  },
+
+  /** In-batch call details for every attempt (D7.1; no content or credentials). */
+  async listBatchCalls(
+    batchId: string,
+    options?: SplitRequestOptions,
+  ): Promise<SplitCallList> {
+    const raw = await api.request(batchPath(batchId, "/calls"), {
+      signal: options?.signal,
+      headers: readHeaders(options?.tenantId),
+    });
+    return parseRead(
+      raw,
+      SplitCallListSchema,
+      emptySplitCallList(),
+      "GET /api/collab/v1/split/batches/{b}/calls",
+    );
+  },
+
+  /** One call detail addressed by external call_id or attempt_id. */
+  async getBatchCall(
+    batchId: string,
+    callRef: string,
+    options?: SplitRequestOptions,
+  ): Promise<SplitCallDetail> {
+    const raw = await api.request(
+      batchPath(batchId, `/calls/${encodeURIComponent(callRef)}`),
+      { signal: options?.signal, headers: readHeaders(options?.tenantId) },
+    );
+    return parseRead(
+      raw,
+      SplitCallDetailSchema,
+      emptySplitCallDetail(),
+      "GET /api/collab/v1/split/batches/{b}/calls/{callRef}",
     );
   },
 };
