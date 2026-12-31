@@ -627,25 +627,21 @@ func (r *Resolver) buildConfig(snap tenantSnapshot, catalog *SecretCatalog) (spl
 		}
 		secretRef = ref
 	}
-	maxConcurrency, ok := intLimit(minInt64(root.Limits.MaxConcurrency, int64(policy.Limits.MaxConcurrency)))
+	// Deployment-wide ceilings stay separate from this tenant's effective
+	// allowance so one tenant's smaller root limits cannot tighten the shared
+	// deployment ceiling for other tenants. The tenant ceiling is its root
+	// limit capped by the deployment per-tenant and global ceilings.
+	perTenantConcurrency, ok := intLimit(minInt64(root.Limits.MaxConcurrency, int64(policy.Limits.MaxConcurrencyPerTenant)))
 	if !ok {
 		return cfg, errors.New("max_concurrency is out of range")
 	}
-	maxRequests, ok := intLimit(minInt64(root.Limits.MaxRequestsPerMinute, int64(policy.Limits.MaxRequestsPerMinute)))
+	perTenantRequests, ok := intLimit(minInt64(root.Limits.MaxRequestsPerMinute, int64(policy.Limits.MaxRequestsPerMinutePerTenant)))
 	if !ok {
 		return cfg, errors.New("max_requests_per_minute is out of range")
 	}
-	perTenantConcurrency := policy.Limits.MaxConcurrencyPerTenant
-	if perTenantConcurrency > maxConcurrency {
-		perTenantConcurrency = maxConcurrency
-	}
-	perTenantRequests := policy.Limits.MaxRequestsPerMinutePerTenant
-	if perTenantRequests > maxRequests {
-		perTenantRequests = maxRequests
-	}
 	limits := splitllm.Limits{
-		MaxConcurrency:                maxConcurrency,
-		MaxRequestsPerMinute:          maxRequests,
+		MaxConcurrency:                policy.Limits.MaxConcurrency,
+		MaxRequestsPerMinute:          policy.Limits.MaxRequestsPerMinute,
 		MaxCostPerCallMicros:          minInt64(root.Limits.MaxCostPerCallMicros, policy.Limits.MaxCostPerCallMicros),
 		MaxConcurrencyPerTenant:       perTenantConcurrency,
 		MaxRequestsPerMinutePerTenant: perTenantRequests,

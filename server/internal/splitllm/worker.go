@@ -874,14 +874,11 @@ func (w *Worker) registerInvocation(job Job, cfg Config, state SharedState, poli
 		w.mu.Unlock()
 		return reject(ErrRevoked)
 	}
-	if tenantMode {
-		// Tenant mode resolves one tenant's own configuration; concurrency is
-		// bounded per tenant scope rather than across unrelated tenants.
-		if w.activeForScopeLocked(job.TenantID, true) >= cfg.Limits.MaxConcurrency {
-			w.mu.Unlock()
-			return reject(ErrCapacity)
-		}
-	} else if len(w.active) >= cfg.Limits.MaxConcurrency {
+	// Enforce both the deployment-wide ceiling and the per-tenant ceiling in
+	// the same critical section. Tenant mode resolves a per-tenant config, but
+	// MaxConcurrency/MaxRequestsPerMinute remain the deployment-wide ceilings
+	// while the per-tenant fields carry the resolved tenant allowance.
+	if len(w.active) >= cfg.Limits.MaxConcurrency {
 		w.mu.Unlock()
 		return reject(ErrCapacity)
 	}
@@ -906,23 +903,18 @@ func (w *Worker) registerInvocation(job Job, cfg Config, state SharedState, poli
 		return reject(ErrBudgetExceeded)
 	}
 	cutoff := now.Add(-time.Minute)
-	if !tenantMode {
-		kept := w.sendTimes[:0]
-		for _, t := range w.sendTimes {
-			if t.After(cutoff) {
-				kept = append(kept, t)
-			}
+	kept := w.sendTimes[:0]
+	for _, t := range w.sendTimes {
+		if t.After(cutoff) {
+			kept = append(kept, t)
 		}
-		w.sendTimes = kept
-		if len(w.sendTimes) >= cfg.Limits.MaxRequestsPerMinute {
-			w.mu.Unlock()
-			return reject(ErrRateLimit)
-		}
+	}
+	w.sendTimes = kept
+	if len(w.sendTimes) >= cfg.Limits.MaxRequestsPerMinute {
+		w.mu.Unlock()
+		return reject(ErrRateLimit)
 	}
 	limitPerMinute := cfg.Limits.MaxRequestsPerMinutePerTenant
-	if tenantMode && cfg.Limits.MaxRequestsPerMinute > 0 && cfg.Limits.MaxRequestsPerMinute < limitPerMinute {
-		limitPerMinute = cfg.Limits.MaxRequestsPerMinute
-	}
 	tenantSent := w.sendTimesByTenant[tenant]
 	tenantKept := tenantSent[:0]
 	for _, t := range tenantSent {
@@ -936,9 +928,7 @@ func (w *Worker) registerInvocation(job Job, cfg Config, state SharedState, poli
 		w.mu.Unlock()
 		return reject(ErrRateLimit)
 	}
-	if !tenantMode {
-		w.sendTimes = append(w.sendTimes, now)
-	}
+	w.sendTimes = append(w.sendTimes, now)
 	w.sendTimesByTenant[tenant] = append(tenantKept, now)
 	w.costWindow = window
 	call := &activeCall{

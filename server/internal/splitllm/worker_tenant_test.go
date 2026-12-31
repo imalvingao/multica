@@ -703,7 +703,7 @@ func TestWorkerTenantModeConcurrentTenantsNoLimitOrSecretMix(t *testing.T) {
 	tenantA, tenantB := uuid.NewString(), uuid.NewString()
 	wsA, wsB := uuid.NewString(), uuid.NewString()
 	cfgA := tenantConfigFor(t, tenantA, wsA, 3, "https://a.example.com/v1", "model-a", "file:/secrets/a3")
-	cfgA.Limits = Limits{MaxConcurrency: 1, MaxRequestsPerMinute: 5, MaxCostPerCallMicros: 5000, MaxConcurrencyPerTenant: 1, MaxRequestsPerMinutePerTenant: 5, MaxCostPerTenantMicros: 100_000, CostWindowMinutes: 1}
+	cfgA.Limits = Limits{MaxConcurrency: 2, MaxRequestsPerMinute: 10, MaxCostPerCallMicros: 5000, MaxConcurrencyPerTenant: 1, MaxRequestsPerMinutePerTenant: 5, MaxCostPerTenantMicros: 100_000, CostWindowMinutes: 1}
 	bodyA := "template body only for tenant A"
 	cfgA.Profiles[0].Model = "model-a"
 	cfgA.Profiles[0].TemplateID = "tpl-a"
@@ -719,7 +719,7 @@ func TestWorkerTenantModeConcurrentTenantsNoLimitOrSecretMix(t *testing.T) {
 	}
 
 	cfgB := tenantConfigFor(t, tenantB, wsB, 3, "https://b.example.com/v1", "model-b", "file:/secrets/b3")
-	cfgB.Limits = Limits{MaxConcurrency: 2, MaxRequestsPerMinute: 7, MaxCostPerCallMicros: 9000, MaxConcurrencyPerTenant: 2, MaxRequestsPerMinutePerTenant: 7, MaxCostPerTenantMicros: 100_000, CostWindowMinutes: 1}
+	cfgB.Limits = Limits{MaxConcurrency: 2, MaxRequestsPerMinute: 10, MaxCostPerCallMicros: 9000, MaxConcurrencyPerTenant: 2, MaxRequestsPerMinutePerTenant: 7, MaxCostPerTenantMicros: 100_000, CostWindowMinutes: 1}
 	bodyB := "template body only for tenant B"
 	cfgB.Profiles[0].Model = "model-b"
 	cfgB.Profiles[0].TemplateID = "tpl-b"

@@ -226,7 +226,10 @@ func TestModelAPIResolverTenantIsolationLimitsAndStableWhitelist(t *testing.T) {
 					}
 					cfg := res.Config
 					if cfg.BaseURL != baseA || cfg.Generation != 701 || cfg.Environment != "production" ||
-						cfg.Limits.MaxConcurrency != 2 || cfg.Limits.MaxRequestsPerMinute != 50 || cfg.Limits.MaxCostPerCallMicros != 15000 {
+						cfg.Limits.MaxConcurrency != 4 || cfg.Limits.MaxRequestsPerMinute != 60 ||
+						cfg.Limits.MaxCostPerCallMicros != 15000 ||
+						cfg.Limits.MaxConcurrencyPerTenant != 2 || cfg.Limits.MaxRequestsPerMinutePerTenant != 50 ||
+						cfg.Limits.MaxCostPerTenantMicros != 15000*60 || cfg.Limits.CostWindowMinutes != 1 {
 						errCh <- fmt.Errorf("A1 config mismatch: %+v", cfg)
 						return
 					}
@@ -288,7 +291,10 @@ func TestModelAPIResolverTenantIsolationLimitsAndStableWhitelist(t *testing.T) {
 					}
 					cfg := res.Config
 					if !res.Available || cfg.BaseURL != baseB || cfg.Generation != 702 ||
-						cfg.Limits.MaxConcurrency != 4 || cfg.Limits.MaxRequestsPerMinute != 60 || cfg.Limits.MaxCostPerCallMicros != 15000 {
+						cfg.Limits.MaxConcurrency != 4 || cfg.Limits.MaxRequestsPerMinute != 60 ||
+						cfg.Limits.MaxCostPerCallMicros != 15000 ||
+						cfg.Limits.MaxConcurrencyPerTenant != 4 || cfg.Limits.MaxRequestsPerMinutePerTenant != 60 ||
+						cfg.Limits.MaxCostPerTenantMicros != 15000*60 || cfg.Limits.CostWindowMinutes != 1 {
 						errCh <- fmt.Errorf("B config mismatch: %+v", cfg)
 						return
 					}
