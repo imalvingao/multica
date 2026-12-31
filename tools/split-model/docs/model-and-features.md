@@ -102,8 +102,8 @@ clusters cannot be covered. No partial or fabricated output is returned.
   iterations; features divided by `feature_scale=1000` in the logit and
   gradient; weights quantized to Q12 with round-half-away-from-zero.
 - Threshold selection uses the dev split only: maximize integer F1, then
-  accuracy, then higher threshold. Held-out data is never used to tune
-  thresholds.
+  accuracy, then higher threshold. Neither the original held-out split nor
+  the independent unseen split is used to select thresholds.
 - Selected thresholds: `clause_threshold = 2375546`,
   `pair_threshold = 2057079`.
 - Dev metrics on the frozen artifact: clause head `total 87, tp 60, fp 0,
@@ -121,11 +121,17 @@ Artifacts written by training:
 - `weights/manifest.json` — seed, ordering, hyperparameters, thresholds,
   dev metrics, corpus/lexicon hashes and reproduction commands.
 
-## Held-out evaluation
+## Original held-out evaluation (regression history)
 
-Held-out split: 4 unseen topics, 33 hand-authored samples (per step 10
-grouping + 1 refusal). Details of authoring and development inspection are
-in `docs/corpus-and-annotations.md` and `reports/heldout-report.md`.
+Original held-out split: 4 unseen topics, 33 hand-authored samples (per
+step 10 grouping + 1 refusal). Details of authoring and development
+inspection are in `docs/corpus-and-annotations.md` and
+`reports/heldout-report.md`. Because this split was inspected during the
+earlier development diagnosis and informed training paraphrase templates
+and the summary-cue feature, its report wording that the held-out split
+"is never used for tuning" applies to threshold selection only; this set
+is retained unchanged as regression evidence, not as an untouched blind
+test.
 
 | step | grouping passed | refusal passed | meets >= 9/10 grouping |
 |---|---|---|---|
@@ -146,6 +152,38 @@ text. Per-example pre-label vs model grouping, deviations and criteria
 assignments are in `reports/heldout-report.md`; machine-readable results
 are in `reports/eval_heldout.json`.
 
+## Independent unseen held-out evaluation
+
+After the model, features, thresholds and evaluation rules were frozen, a
+new independent unseen set (`corpus/heldout_unseen.jsonl`, 33 samples on
+topics `education`, `agriculture`, `energy`, `public_services`) was
+hand-authored and its pre-annotations and summary were committed in
+`33eade74c973f60f89c4e682460ad3f5b1e9d413` before any model output on it
+was produced. The frozen evaluation code from `evaluate_split_model.py`
+was reused unchanged; see `docs/unseen-heldout-preannotation.md` and
+`reports/heldout-unseen-report.md`.
+
+| step | grouping passed | refusal passed | fabricated failures | meets >= 9/10 grouping |
+|---|---|---|---|---|
+| epic | 3/10 | 1/1 | 0 | no |
+| story | 1/10 | 1/1 | 0 | no |
+| issue | 10/10 | 1/1 | 0 | yes |
+
+Overall 17/33 passed. The answer to the "at least 9 of 10 per step match
+the pre-label grouping with no fabrication" criterion is **not met** for
+`epic` and `story`; it is met for `issue`. No fabricated clause text,
+title or criterion was emitted and all 3 refusal samples passed. Grouping
+failures are dominated by the pair head splitting same-target paraphrases
+and occasionally merging different targets; criteria mismatches follow
+those grouping errors, and the quota sample drops a target clause. The
+model on the unseen set is weaker than on the original held-out set, so
+the earlier 4/10 and 5/10 results should not be read as unseen
+performance. No retraining, retuning, feature change or post-processing
+was performed after viewing these results; proposed retraining directions
+are recorded in `reports/heldout-unseen-report.md`. `issue` passes because
+its contract always merges one item per parent, not because multi-target
+discrimination succeeds there.
+
 ## Offline ablation (learned weights removed)
 
 Ablations reuse the same held-out corpus, lexicons, feature code and
@@ -158,33 +196,53 @@ thresholds and only zero weight blocks at evaluation time:
 | zero-clause-head | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 3/33 |
 | zero-pair-head | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 10/10 (+1 refusal) | 13/33 |
 
-Removing all learned weights makes every non-refusal sample refuse (zero
-clause score is below the positive threshold), leaving only 3 refusal
-passes. Removing the clause head collapses target selection; removing the
-pair head collapses all target clauses into one cluster per parent, so
-single-target samples (including all `issue` samples) still match while
-multi-target epic/story samples fail. This is the offline evidence that
-the learned weights, not rules or fixtures, drive the model's grouping
-behaviour; per-example ablation records are in `reports/ablation.json`.
+Original held-out ablation: removing all learned weights makes every
+non-refusal sample refuse (zero clause score is below the positive
+threshold), leaving only 3 refusal passes. Removing the clause head
+collapses target selection; removing the pair head collapses all target
+clauses into one cluster per parent, so single-target samples (including
+all `issue` samples) still match while multi-target epic/story samples
+fail. This is the offline evidence that the learned weights, not rules or
+fixtures, drive the model's grouping behaviour; per-example ablation
+records are in `reports/ablation.json`.
+
+Independent unseen ablation:
+
+| mode | epic | story | issue | total passed / total |
+|---|---|---|---|---|
+| none | 3/10 (+1 refusal) | 1/10 (+1 refusal) | 10/10 (+1 refusal) | 17/33 |
+| zero-all | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 3/33 |
+| zero-clause-head | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 3/33 |
+| zero-pair-head | 0/10 (+1 refusal) | 0/10 (+1 refusal) | 10/10 (+1 refusal) | 13/33 |
+
+On the unseen set, removing learned weights again collapses grouping to
+refusals only (3/33), and removing the pair head leaves only merged
+`issue` samples and refusals (13/33); per-example ablation records are in
+`reports/ablation_unseen.json`.
 
 ## Limitations and retraining suggestions
 
 - The model is not production qualified and does not meet the per-step
-  9/10 bar for epic/story. Compiled wasm module build, double-build digest,
-  real sandbox probe and 30 repeated executions are out of scope here.
-- Held-out was inspected during development diagnosis and training
-  templates were revised in response; numbers are a frozen-artifact
-  evaluation, not an untouched blind test.
+  9/10 bar for epic/story on either held-out set. Compiled wasm module
+  build, double-build digest, real sandbox probe and 30 repeated
+  executions are out of scope here.
+- The original held-out split was inspected during development diagnosis
+  and training templates were revised in response; its numbers are a
+  frozen-artifact regression evaluation, not an untouched blind test. The
+  independent unseen split is the untouched evaluation for this frozen
+  artifact and it scores lower (epic 3/10, story 1/10, issue 10/10).
 - The pair head depends on canonical lexicon overlap. Paraphrases that
   swap an action synonym or share only an object/topic word are the main
   error source.
-- Suggested retraining: expand training paraphrase patterns with only
-  action sharing, only object sharing, synonym swaps and cross-paragraph
-  restatements; add harder dev examples so threshold selection is not
-  overfit to clean templates; grow lexicon coverage for unseen domains;
-  consider additional pair features for shared qualifiers/entities and
-  clause-level context; increase corpus size while keeping topic-disjoint
-  held-out topics.
+- Suggested retraining: build a new development corpus with hand-authored
+  paraphrase pairs and cross-topic wording; calibrate thresholds on that
+  split; expand training paraphrase patterns with only action sharing,
+  only object sharing, synonym swaps and cross-paragraph restatements;
+  grow lexicon coverage for unseen domains; consider additional pair
+  features for shared qualifiers/entities, clause-level context and
+  criteria-to-clause overlap; increase corpus size while keeping
+  topic-disjoint held-out topics. Any retrained model must be evaluated
+  on a further unseen set, not on this one.
 - `sub_issue` is in the feature one-hot table but has no corpus samples
   yet, so its behaviour is untuned and should not be treated as evaluated.
 
@@ -196,8 +254,11 @@ python3 tools/split-model/train_split_model.py \
 python3 tools/split-model/evaluate_split_model.py \
   --corpus tools/split-model/corpus --weights tools/split-model/weights \
   --out tools/split-model/reports
+python3 tools/split-model/evaluate_unseen.py \
+  --corpus tools/split-model/corpus --weights tools/split-model/weights \
+  --out tools/split-model/reports
 ```
 
-Both exit `0` on success. Re-running training reproduces the weights
-sha256 above; re-running evaluation reproduces byte-identical report files
-(asserted by `tests/test_split_model_integration.py`).
+All exit `0` on success. Re-running training reproduces the weights
+sha256 above; re-running either evaluation reproduces byte-identical
+report files (asserted by `tests/test_split_model_integration.py`).

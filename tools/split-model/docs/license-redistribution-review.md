@@ -11,12 +11,12 @@ review beyond the repository's own license is required.
 | item | value |
 |---|---|
 | Data origin | Fully synthetic, self-authored for this repository |
-| Authoring method | `corpus/authoring_train.py` generates train/dev from deterministic templates with seed `20261231`; `corpus/authoring_heldout.py` contains hand-authored held-out samples |
+| Authoring method | `corpus/authoring_train.py` generates train/dev from deterministic templates with seed `20261231`; `corpus/authoring_heldout.py` contains hand-authored original held-out samples; `corpus/authoring_unseen.py` contains independently hand-authored unseen held-out samples frozen after the model |
 | External data used | None (no third-party corpus, web scrape, customer data, production data, model output or purchased dataset) |
 | External models used | None (logistic regression trained from scratch in Python) |
 | Personal or sensitive data | None; all names/topics are generic business scenarios |
 | Lexicons | `spec/lexicons.json` v1, hand-written generic Chinese action/object words (119 action ids, 205 object ids) |
-| Labels | Pre-authored in the corpus DSL: clause boundaries from rendering rules, target labels, same-target pairs, criteria assignment, quota expectations, refusal expectations; independent of model scores |
+| Labels | Pre-authored in the corpus DSL: clause boundaries from rendering rules, target labels, same-target pairs, criteria assignment, quota expectations, refusal expectations; independent of model scores; unseen set pre-annotations and summary were committed before evaluation in `33eade74c973f60f89c4e682460ad3f5b1e9d413` |
 
 Assessment: source is clear and self-contained. No ambiguity requiring a
 stop-and-report escalation.
@@ -68,15 +68,18 @@ were copied or vendored.
 ## 5. Artifacts covered
 
 - `corpus/*.jsonl`, `corpus/authoring_train.py`,
-  `corpus/authoring_heldout.py`, `corpus/corpus_common.py`
+  `corpus/authoring_heldout.py`, `corpus/authoring_unseen.py`,
+  `corpus/corpus_common.py`
 - `spec/lexicons.json`
 - `split_features.py`, `split_model.py`, `train_split_model.py`,
-  `evaluate_split_model.py`
+  `evaluate_split_model.py`, `evaluate_unseen.py`
 - `weights/weights.bin`, `weights/weights.inc`, `weights/weights.json`,
   `weights/manifest.json`
 - `reports/heldout-report.md`, `reports/eval_heldout.json`,
-  `reports/ablation.json`
-- `docs/`, `tests/`, `README.md`
+  `reports/ablation.json`, `reports/heldout-unseen-report.md`,
+  `reports/eval_unseen.json`, `reports/ablation_unseen.json`
+- `docs/` (including `docs/unseen-heldout-preannotation.md`), `tests/`,
+  `README.md`
 
 If future work adds external data, pretrained weights or third-party
 lexicons, this form must be updated and the source/license reviewed before

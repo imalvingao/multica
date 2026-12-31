@@ -382,5 +382,32 @@ class GenerateContractTests(unittest.TestCase):
                          ["查询甲", "查询乙", "查询丙", "查询丁"])
 
 
+class UnseenReportHelperTests(unittest.TestCase):
+    def test_failure_counts_and_fabrication_count(self):
+        import evaluate_unseen as U
+        results = [
+            {"failures": ["grouping-mismatch:a", "criteria-mismatch:a"]},
+            {"failures": ["fabricated:a:title:bad", "fabricated:a:criteria:x"]},
+            {"failures": []},
+        ]
+        self.assertEqual(U._failure_counts(results), {
+            "grouping-mismatch": 1,
+            "criteria-mismatch": 1,
+            "fabricated": 2,
+        })
+        self.assertEqual(U._fabrication_count(results), 2)
+
+    def test_mismatch_directions_classifies_split_merge_and_mixed(self):
+        import evaluate_unseen as U
+        results = [
+            {"parents": [{"grouping_ok": True, "expected_groups": [1], "predicted_groups": [1]}]},
+            {"parents": [{"grouping_ok": False, "expected_groups": [1], "predicted_groups": [1, 2]}]},
+            {"parents": [{"grouping_ok": False, "expected_groups": [1, 2], "predicted_groups": [1]}]},
+            {"parents": [{"grouping_ok": False, "expected_groups": [1, 2], "predicted_groups": [3, 4]}]},
+        ]
+        self.assertEqual(U._mismatch_directions(results),
+                         {"split": 1, "merge": 1, "mixed": 1})
+
+
 if __name__ == "__main__":
     unittest.main()

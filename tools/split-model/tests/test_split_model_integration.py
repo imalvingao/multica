@@ -32,7 +32,18 @@ EVAL_CMD = ["tools/split-model/evaluate_split_model.py",
             "--corpus", "tools/split-model/corpus",
             "--weights", "tools/split-model/weights",
             "--out", "{out}"]
+UNSEEN_EVAL_CMD = ["tools/split-model/evaluate_unseen.py",
+                   "--corpus", "tools/split-model/corpus",
+                   "--weights", "tools/split-model/weights",
+                   "--out", "{out}"]
 STEPS = ("epic", "story", "issue")
+PREANNOTATION_COMMIT = "33eade74c973f60f89c4e682460ad3f5b1e9d413"
+UNSEEN_CORPUS_SHA256 = "750f1b0b9aa646bcbe46646272195cfa964968ec04747336cc99f5c02dfaf74b"
+ORIGINAL_REPORT_HASHES = {
+    "heldout-report.md": "dd41476e74565ae73d1be0be8081a9d2daf8fc33749490c2aa58d443a10cdd9a",
+    "eval_heldout.json": "48a3ea8d6df42fbd4176faeb7533ef2212e6d496e7b90be66ac578b5d9f385f6",
+    "ablation.json": "c64d3cb443c725baecf23462fa0cd79d4b0a925852b707386cb30b8c059cd886",
+}
 
 
 def run(cmd):
@@ -120,6 +131,65 @@ class CorpusContractTests(unittest.TestCase):
             self.assertEqual(
                 sha256_file(os.path.join(TOOLS_DIR, "corpus", name)), digest, name)
 
+    def test_unseen_corpus_contracts_and_topic_disjointness(self):
+        unseen = load_jsonl(os.path.join(TOOLS_DIR, "corpus", "heldout_unseen.jsonl"))
+        self.assertEqual(len(unseen), 33)
+        self.assertEqual(
+            sha256_file(os.path.join(TOOLS_DIR, "corpus", "heldout_unseen.jsonl")),
+            UNSEEN_CORPUS_SHA256)
+        for record in unseen:
+            C.validate_record(record)
+            self.assertEqual(len(record["parents"]), len(record["annotations"]))
+            for parent, annotation in zip(record["parents"], record["annotations"]):
+                self.assertEqual(
+                    [c["text"] for c in F.split_description_clauses(parent["description"])],
+                    [c["text"] for c in annotation["description_clauses"]],
+                )
+        for step in STEPS:
+            rows = [r for r in unseen if r["step"] == step]
+            grouping = [r for r in rows if not r.get("expect_refusal")]
+            refusal = [r for r in rows if r.get("expect_refusal")]
+            self.assertEqual(len(grouping), 10, step)
+            self.assertEqual(len(refusal), 1, step)
+            categories = {r["category"] for r in grouping}
+            self.assertTrue(any("paraphrase" in c for c in categories), step)
+            self.assertTrue(any("multi" in c for c in categories), step)
+            self.assertTrue(any("distractor" in c for c in categories), step)
+        older = []
+        older_topics = set()
+        for name in ("train.jsonl", "dev.jsonl", "heldout.jsonl"):
+            old = load_jsonl(os.path.join(TOOLS_DIR, "corpus", name))
+            older_topics |= {r["topic"] for r in old}
+            older.extend(old)
+        self.assertFalse({r["topic"] for r in unseen} & older_topics)
+        unseen_texts = set()
+        older_texts = set()
+        for record in unseen:
+            for a in record["annotations"]:
+                unseen_texts |= {c["text"] for c in a["description_clauses"]}
+        for record in older:
+            for a in record["annotations"]:
+                older_texts |= {c["text"] for c in a["description_clauses"]}
+        self.assertFalse(unseen_texts & older_texts)
+        ids = [r["id"] for r in unseen]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_unseen_preannotation_summary_matches_frozen_artifact(self):
+        summary = read_text(os.path.join(TOOLS_DIR, "docs", "unseen-heldout-preannotation.md"))
+        self.assertIn(UNSEEN_CORPUS_SHA256, summary)
+        self.assertIn("2d53e5e25bfe2ad8b404964af0ae03107dff5c5134ca23be8bf0244eefe31b6f", summary)
+        self.assertIn("education", summary)
+        self.assertIn("agriculture", summary)
+        self.assertIn("energy", summary)
+        self.assertIn("public_services", summary)
+        self.assertIn("before", summary)
+        self.assertIn("not been run", summary)
+
+    def test_original_reports_remain_frozen_history(self):
+        for name, expected in ORIGINAL_REPORT_HASHES.items():
+            self.assertEqual(
+                sha256_file(os.path.join(TOOLS_DIR, "reports", name)), expected, name)
+
 
 class TrainEvalCliTests(unittest.TestCase):
     def test_training_is_deterministic_and_matches_committed_weights(self):
@@ -199,6 +269,92 @@ class TrainEvalCliTests(unittest.TestCase):
             self.assertIn("issue", report)
             self.assertIn("9/10", report)
             self.assertIn("Ablation", report)
+
+    def test_unseen_evaluation_is_reproducible_and_matches_committed_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dirs = []
+            for run_index in range(2):
+                out_dir = os.path.join(tmp, "unseen%d" % run_index)
+                code, stdout, stderr = run([c.format(out=out_dir) for c in UNSEEN_EVAL_CMD])
+                self.assertEqual(code, 0, stderr)
+                run_dirs.append(out_dir)
+
+            for name in ("eval_unseen.json", "ablation_unseen.json", "heldout-unseen-report.md"):
+                committed = os.path.join(TOOLS_DIR, "reports", name)
+                self.assertEqual(
+                    sha256_file(os.path.join(run_dirs[0], name)), sha256_file(committed), name)
+                self.assertEqual(
+                    sha256_file(os.path.join(run_dirs[1], name)), sha256_file(committed), name)
+
+            with open(os.path.join(run_dirs[0], "eval_unseen.json"), encoding="utf-8") as fh:
+                data = json.load(fh)
+            self.assertEqual(data["meta"]["weights_sha256"],
+                             sha256_file(os.path.join(TOOLS_DIR, "weights", "weights.bin")))
+            self.assertEqual(data["meta"]["corpus_hashes"]["heldout_unseen.jsonl"],
+                             UNSEEN_CORPUS_SHA256)
+            self.assertEqual(data["meta"]["preannotation_commit"], PREANNOTATION_COMMIT)
+            self.assertEqual(len(data["results"]), 33)
+            summary = data["meta"]["summary"]
+            self.assertEqual(summary["total"], 33)
+            self.assertEqual(summary["passed"], 17)
+            self.assertEqual(summary["epic"]["grouping_passed"], 3)
+            self.assertEqual(summary["story"]["grouping_passed"], 1)
+            self.assertEqual(summary["issue"]["grouping_passed"], 10)
+            for step in STEPS:
+                self.assertEqual(summary[step]["grouping_total"], 10)
+                self.assertEqual(summary[step]["refusal_total"], 1)
+                self.assertEqual(summary[step]["refusal_passed"], 1)
+            fabricated = [f for r in data["results"] for f in r.get("failures", [])
+                          if f.startswith("fabricated:")]
+            self.assertEqual(fabricated, [])
+
+            with open(os.path.join(run_dirs[0], "ablation_unseen.json"), encoding="utf-8") as fh:
+                ablation = json.load(fh)
+            self.assertEqual(set(ablation.keys()),
+                             {"none", "zero-all", "zero-clause-head", "zero-pair-head"})
+            passed = {mode: ablation[mode]["summary"]["passed"] for mode in ablation}
+            self.assertEqual(passed["none"], 17)
+            self.assertEqual(passed["zero-all"], 3)
+            self.assertEqual(passed["zero-clause-head"], 3)
+            self.assertEqual(passed["zero-pair-head"], 13)
+
+            report = read_text(os.path.join(run_dirs[0], "heldout-unseen-report.md"))
+            for needle in ("epic", "story", "issue", "9/10", "Ablation",
+                           "fabrication", PREANNOTATION_COMMIT,
+                           "does NOT meet", "never used for tuning"):
+                self.assertIn(needle, report)
+
+    def test_generator_contract_holds_on_unseen_inputs(self):
+        with open(os.path.join(TOOLS_DIR, "weights", "weights.bin"), "rb") as fh:
+            model = M.Model.from_bytes(fh.read())
+        records = load_jsonl(os.path.join(TOOLS_DIR, "corpus", "heldout_unseen.jsonl"))
+        refused = 0
+        for record in records:
+            layer_input = C.to_layer_input(record)
+            raw = M.generate_bytes(layer_input, model)
+            if raw == b"":
+                refused += 1
+                self.assertTrue(record.get("expect_refusal"), record["id"])
+                continue
+            self.assertFalse(record.get("expect_refusal"), record["id"])
+            self.assertLessEqual(len(raw), 1024 * 1024)
+            out = json.loads(raw.decode("utf-8"))
+            self.assertEqual(out["schema"], "split.v1")
+            self.assertEqual(out["step"], record["step"])
+            self.assertLessEqual(len(out["items"]), record["remaining_quota"])
+            parent_keys = [p["key"] for p in record["parents"]]
+            seen = {}
+            for item in out["items"]:
+                self.assertIn(item["parent"], parent_keys)
+                fields = item["fields"]
+                self.assertTrue(fields.get("title"))
+                self.assertTrue(item["reason"])
+                seen.setdefault(item["parent"], []).append(fields)
+            for key in parent_keys:
+                self.assertIn(key, seen, "%s missing parent %s" % (record["id"], key))
+                if record["step"] == "issue":
+                    self.assertEqual(len(seen[key]), 1)
+        self.assertEqual(refused, 3)
 
     def test_generator_contract_holds_on_all_heldout_inputs(self):
         with open(os.path.join(TOOLS_DIR, "weights", "weights.bin"), "rb") as fh:
