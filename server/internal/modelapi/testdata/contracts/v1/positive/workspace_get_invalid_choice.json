@@ -1,0 +1,43 @@
+{
+  "configured": true,
+  "rev": 8,
+  "generation": 13,
+  "enabled": true,
+  "base_url": "https://models.example.com/v1",
+  "environment": "production",
+  "limits": {
+    "max_concurrency": 8,
+    "max_requests_per_minute": 120,
+    "max_cost_per_call_micros": 50000
+  },
+  "default_profiles": {
+    "epic": "p2",
+    "story": "p2",
+    "issue": "p2"
+  },
+  "profiles": [
+    {
+      "id": "p2",
+      "label": "All steps drafting",
+      "model": "model-b",
+      "steps": [
+        "epic",
+        "story",
+        "issue"
+      ],
+      "enabled": true,
+      "max_input_bytes": 100000,
+      "max_output_tokens": 2048,
+      "max_cost_per_call_micros": 10000
+    }
+  ],
+  "available": true,
+  "reason": null,
+  "choice_rev": 2,
+  "choices": {
+    "epic": "p1"
+  },
+  "invalid_steps": [
+    "epic"
+  ]
+}

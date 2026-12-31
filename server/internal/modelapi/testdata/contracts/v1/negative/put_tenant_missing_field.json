@@ -1,0 +1,37 @@
+{
+  "base_url": "https://models.example.com/v1",
+  "environment": "production",
+  "egress_permit": true,
+  "default_profiles": {
+    "epic": "p1",
+    "story": "p1",
+    "issue": "p2"
+  },
+  "profiles": [
+    {
+      "id": "p1",
+      "label": "Epic and story drafting",
+      "model": "model-a",
+      "steps": [
+        "epic",
+        "story"
+      ],
+      "enabled": true,
+      "max_input_bytes": 200000,
+      "max_output_tokens": 4096,
+      "max_cost_per_call_micros": 20000
+    },
+    {
+      "id": "p2",
+      "label": "Issue drafting",
+      "model": "model-b",
+      "steps": [
+        "issue"
+      ],
+      "enabled": true,
+      "max_input_bytes": 100000,
+      "max_output_tokens": 2048,
+      "max_cost_per_call_micros": 10000
+    }
+  ]
+}

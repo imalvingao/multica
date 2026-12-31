@@ -1,0 +1,15 @@
+{
+  "configured": false,
+  "rev": 0,
+  "generation": 0,
+  "enabled": false,
+  "base_url": "",
+  "environment": "",
+  "egress_permit": false,
+  "limits": null,
+  "default_profiles": {},
+  "profiles": [],
+  "secret_configured": false,
+  "available": false,
+  "reason": "MISSING"
+}
