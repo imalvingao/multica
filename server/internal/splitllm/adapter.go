@@ -256,7 +256,8 @@ func validateHeaderSafeValue(field, value string, maxBytes int) error {
 
 func classifyProviderError(ctx context.Context, err error) Result {
 	if errors.Is(err, ErrCredentialReflected) {
-		return Result{ErrorCode: ErrorCodeFailed, Retryable: false}
+		status, _ := reflectedCredentialStatus(err)
+		return Result{ProviderStatus: status, ErrorCode: ErrorCodeFailed, Retryable: false}
 	}
 	if errors.Is(err, ErrResponseTooLarge) {
 		return Result{ErrorCode: ErrorCodeInvalidOutput, Retryable: false}
@@ -308,10 +309,41 @@ func classifyProviderError(ctx context.Context, err error) Result {
 	return Result{ErrorCode: ErrorCodeFailed, Retryable: false}
 }
 
+// credentialReflectionError keeps only the provider HTTP status code for
+// classification. It never retains or formats response headers, body text or
+// credential material; its message is the fixed safe sentinel.
+type credentialReflectionError struct {
+	statusCode int
+}
+
+func (e *credentialReflectionError) Error() string { return ErrCredentialReflected.Error() }
+
+func (e *credentialReflectionError) Unwrap() error { return ErrCredentialReflected }
+
+func (e *credentialReflectionError) safeStatus() (int, bool) {
+	if e == nil || e.statusCode < 100 || e.statusCode > 599 {
+		return 0, false
+	}
+	return e.statusCode, true
+}
+
+func reflectedCredentialStatus(err error) (int, bool) {
+	var reflection *credentialReflectionError
+	if errors.As(err, &reflection) {
+		return reflection.safeStatus()
+	}
+	return 0, false
+}
+
+func newCredentialReflectionError(statusCode int) error {
+	return &credentialReflectionError{statusCode: statusCode}
+}
+
 // credentialReflectionTransport inspects provider response headers and body
-// before the OpenAI SDK parses them. Any reflected credential is discarded and
-// replaced with a fixed safe sentinel so raw response content never reaches
-// parsing, callers, logs or persisted results.
+// before the OpenAI SDK parses it. Any reflected credential is discarded and
+// replaced with a fixed safe sentinel carrying only the HTTP status code so
+// authentication/configuration failures still trigger shared generation
+// fences without exposing response content.
 type credentialReflectionTransport struct {
 	base   http.RoundTripper
 	secret string
@@ -331,7 +363,7 @@ func (t *credentialReflectionTransport) RoundTrip(req *http.Request) (*http.Resp
 				if resp.Body != nil {
 					_ = resp.Body.Close()
 				}
-				return nil, ErrCredentialReflected
+				return nil, newCredentialReflectionError(resp.StatusCode)
 			}
 		}
 	}
@@ -341,7 +373,7 @@ func (t *credentialReflectionTransport) RoundTrip(req *http.Request) (*http.Resp
 	data, readErr := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if bytes.Contains(data, []byte(t.secret)) {
-		return nil, ErrCredentialReflected
+		return nil, newCredentialReflectionError(resp.StatusCode)
 	}
 	if readErr != nil {
 		return nil, readErr
