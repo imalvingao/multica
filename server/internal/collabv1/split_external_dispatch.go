@@ -154,6 +154,7 @@ func (b *SplitExternalWorkerBridge) Claim(ctx context.Context) (*splitllm.Job, e
 		TemplateDigest: attempt.TemplateDigest,
 		ActorID:        actor,
 		Deadline:       attempt.Deadline,
+		QueuedAt:       layerJob.CreatedAt,
 		AttemptRev:     splitAttemptRev(attempt.Rev),
 		QueueTries:     layerJob.QueueTries,
 		Input:          rawInput,
@@ -320,21 +321,33 @@ func (b *SplitExternalWorkerBridge) WriteBack(ctx context.Context, job splitllm.
 		errorCode = "AGENT_INVALID_OUTPUT"
 	}
 	facts := splitExternalCallFactsFromLLMJob(job)
+	retryable := result.Retryable && postSendRetryableProviderCode(errorCode)
 	in := SplitExternalLayerResultInput{
-		TenantID:      job.TenantID,
-		BatchID:       job.BatchID,
-		Step:          job.Step,
-		Attempt:       job.Attempt,
-		AttemptID:     job.AttemptID,
-		CallID:        job.CallID,
-		AttemptRev:    job.AttemptRev,
-		Generation:    job.Generation,
-		PolicyRev:     job.PolicyRev,
-		Status:        status,
-		Output:        result.Output,
-		ErrorCode:     errorCode,
-		InvalidOutput: invalidOutput,
-		At:            b.nowTime(),
+		TenantID:       job.TenantID,
+		BatchID:        job.BatchID,
+		Step:           job.Step,
+		Attempt:        job.Attempt,
+		AttemptID:      job.AttemptID,
+		CallID:         job.CallID,
+		AttemptRev:     job.AttemptRev,
+		Generation:     job.Generation,
+		PolicyRev:      job.PolicyRev,
+		Status:         status,
+		Output:         result.Output,
+		ErrorCode:      errorCode,
+		InvalidOutput:  invalidOutput,
+		Retryable:      retryable,
+		RetryAfter:     result.RetryAfter,
+		StatusClass:    result.StatusClass,
+		ProviderStatus: result.ProviderStatus,
+		DurationMS:     result.DurationMS,
+		InputTokens:    result.InputTokens,
+		OutputTokens:   result.OutputTokens,
+		CostMicros:     result.CostMicros,
+		UsageKnown:     result.UsageKnown,
+		InputDigest:    result.InputDigest,
+		ResultDigest:   result.ResultDigest,
+		At:             b.nowTime(),
 	}
 	if b.RevalidateWriteBack != nil {
 		in.VerifyWriteBack = func(txCtx context.Context) *Error {
@@ -345,6 +358,20 @@ func (b *SplitExternalWorkerBridge) WriteBack(ctx context.Context, job splitllm.
 		return fmt.Errorf("split external write-back: %s", err.Code)
 	}
 	return nil
+}
+
+// postSendRetryableProviderCode allows automatic retry only for the three
+// explicitly retryable provider outcomes. Credential, policy, isolation,
+// hard-quota, timeout and invalid-output results are never retried.
+func postSendRetryableProviderCode(code string) bool {
+	switch code {
+	case splitllm.ErrorCodeProviderNetwork,
+		splitllm.ErrorCodeProviderServer,
+		splitllm.ErrorCodeProviderCapacity:
+		return true
+	default:
+		return false
+	}
 }
 
 func splitExternalCallFactsFromLLMJob(job splitllm.Job) SplitExternalCallFacts {
@@ -378,6 +405,10 @@ func splitExternalInvalidatingError(err error) bool {
 		splitllm.ErrWriteBackDenied,
 		splitllm.ErrRevoked,
 		splitllm.ErrCostLimit,
+		splitllm.ErrCostUnknown,
+		splitllm.ErrBudgetExceeded,
+		splitllm.ErrPricingUnavailable,
+		splitllm.ErrInvocationRejected,
 	} {
 		if errors.Is(err, target) {
 			return true
@@ -397,6 +428,10 @@ func splitExternalTerminalNoSend(err error) bool {
 		splitllm.ErrSecretUnavailable,
 		splitllm.ErrWriteBackDenied,
 		splitllm.ErrCostLimit,
+		splitllm.ErrCostUnknown,
+		splitllm.ErrBudgetExceeded,
+		splitllm.ErrPricingUnavailable,
+		splitllm.ErrInvocationRejected,
 	} {
 		if errors.Is(err, target) {
 			return true

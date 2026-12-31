@@ -126,8 +126,11 @@ type SplitLayerJob struct {
 	Input          SplitLayerInput `json:"input"`
 	Trusted        SplitNodeFields `json:"trusted,omitempty"`
 	CreatedAt      time.Time       `json:"created_at,omitempty"`
-	QueueStatus    string          `json:"-"`
-	QueueTries     int             `json:"-"`
+	// NotBefore delays the next delivery, for example when a retry must honor
+	// a provider Retry-After hint. It is never earlier than CreatedAt.
+	NotBefore   time.Time `json:"not_before,omitempty"`
+	QueueStatus string    `json:"-"`
+	QueueTries  int       `json:"-"`
 }
 
 // SplitLayerJobDestination returns the outbox destination for a layer job.
@@ -176,7 +179,21 @@ type SplitLayerResultInput struct {
 	// schema/step/items validation, preserving the AGENT_INVALID_OUTPUT
 	// classification and non-transient policy.
 	InvalidOutput bool
-	At            time.Time
+	// RetryAfter is the provider's retry delay hint. Retries are never
+	// scheduled earlier than At+RetryAfter.
+	RetryAfter time.Duration
+	// Desensitized call metadata used for audit reconciliation. None of these
+	// fields may carry provider body text, raw errors, headers or payloads.
+	StatusClass    string
+	ProviderStatus int
+	DurationMS     int64
+	InputTokens    int64
+	OutputTokens   int64
+	CostMicros     int64
+	UsageKnown     bool
+	InputDigest    string
+	ResultDigest   string
+	At             time.Time
 }
 
 // SplitLayerApplyResult reports how one layer result was handled.
@@ -267,6 +284,22 @@ type SplitExternalLayerResultInput struct {
 	Output        []byte
 	ErrorCode     string
 	InvalidOutput bool
+	// Retryable is the worker's normalized transient hint. The scheduler only
+	// retries when this is true and ErrorCode is one of the explicitly
+	// retryable provider codes.
+	Retryable  bool
+	RetryAfter time.Duration
+	// Desensitized call metadata used for audit reconciliation. None of these
+	// fields may carry provider body text, raw errors, headers or payloads.
+	StatusClass    string
+	ProviderStatus int
+	DurationMS     int64
+	InputTokens    int64
+	OutputTokens   int64
+	CostMicros     int64
+	UsageKnown     bool
+	InputDigest    string
+	ResultDigest   string
 	// At is advisory caller input. The scheduler samples its own clock after
 	// taking the batch lock, again after VerifyWriteBack, and before the
 	// conditional update to enforce the attempt deadline.
@@ -331,25 +364,43 @@ type ConditionalExternalAttemptUpdate struct {
 
 // SplitLayerAudit carries one layer scheduling audit record.
 type SplitLayerAudit struct {
-	At          time.Time
-	Scope       Scope
-	BatchID     string
-	Step        string
-	Attempt     int
-	AttemptID   string
-	AgentID     string
-	ProfileID   string
-	Generation  int64
-	CallID      string
-	RunID       string
-	TaskID      string
-	Actor       string
-	Event       string
-	Disposition string
-	Code        string
-	NextStep    string
-	NodeCount   int
-	NotifyUser  string
+	At             time.Time
+	Scope          Scope
+	BatchID        string
+	Step           string
+	Attempt        int
+	AttemptID      string
+	AgentID        string
+	ProfileID      string
+	Generation     int64
+	CallID         string
+	RunID          string
+	TaskID         string
+	Actor          string
+	Event          string
+	Disposition    string
+	Code           string
+	NextStep       string
+	NodeCount      int
+	NotifyUser     string
+	SourceKind     string
+	SourceID       string
+	SourceRev      int64
+	Model          string
+	TemplateDigest string
+	PolicyRev      int64
+	StatusClass    string
+	ProviderStatus int
+	DurationMS     int64
+	InputTokens    int64
+	OutputTokens   int64
+	CostMicros     int64
+	UsageKnown     bool
+	InputDigest    string
+	ResultDigest   string
+	ConfirmEventID string
+	RetryAfterMS   int64
+	RetryAt        time.Time
 }
 
 // SplitSanitizeCriteria trims source acceptance criteria for inclusion in a

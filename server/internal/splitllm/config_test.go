@@ -33,17 +33,21 @@ func validConfig() Config {
 		SecretRef:          "env:SPLIT_LLM_API_KEY",
 		Generation:         3,
 		Limits: Limits{
-			MaxConcurrency:       2,
-			MaxRequestsPerMinute: 60,
-			MaxCostPerCallMicros: 5000,
+			MaxConcurrency:                2,
+			MaxRequestsPerMinute:          60,
+			MaxCostPerCallMicros:          5000,
+			MaxConcurrencyPerTenant:       1,
+			MaxRequestsPerMinutePerTenant: 60,
+			MaxCostPerTenantMicros:        1_000_000,
+			CostWindowMinutes:             1,
 		},
 		Templates: []Template{
 			{ID: "tpl-epic", Version: 2, Body: "epic prompt v2"},
 			{ID: "tpl-story", Version: 1, Body: "story prompt v1"},
 		},
 		Profiles: []Profile{
-			{ID: "p1", Label: "Primary", Steps: []string{"epic", "story"}, Model: "model-a", TemplateID: "tpl-epic", TemplateVersion: 2, TemplateDigest: TemplateBodyDigest("epic prompt v2"), Enabled: true, MaxInputBytes: 4096, MaxOutputTokens: 1024},
-			{ID: "p2", Label: "Secondary", Steps: []string{"story"}, Model: "model-b", TemplateID: "tpl-story", TemplateVersion: 1, TemplateDigest: TemplateBodyDigest("story prompt v1"), Enabled: true, MaxInputBytes: 2048, MaxOutputTokens: 512, MaxCostPerCallMicros: 1000},
+			{ID: "p1", Label: "Primary", Steps: []string{"epic", "story"}, Model: "model-a", TemplateID: "tpl-epic", TemplateVersion: 2, TemplateDigest: TemplateBodyDigest("epic prompt v2"), Enabled: true, MaxInputBytes: 4096, MaxOutputTokens: 1024, InputMicrosPerMillionTokens: 1000, OutputMicrosPerMillionTokens: 1000},
+			{ID: "p2", Label: "Secondary", Steps: []string{"story"}, Model: "model-b", TemplateID: "tpl-story", TemplateVersion: 1, TemplateDigest: TemplateBodyDigest("story prompt v1"), Enabled: true, MaxInputBytes: 2048, MaxOutputTokens: 512, MaxCostPerCallMicros: 1000, InputMicrosPerMillionTokens: 2000, OutputMicrosPerMillionTokens: 1000},
 		},
 	}
 	return cfg
@@ -189,6 +193,15 @@ func TestConfigValidationMatrix(t *testing.T) {
 		{"zero limits", func(c *Config) { c.Limits.MaxConcurrency = 0 }, "limits"},
 		{"missing rate limit", func(c *Config) { c.Limits.MaxRequestsPerMinute = 0 }, "limits"},
 		{"missing cost limit", func(c *Config) { c.Limits.MaxCostPerCallMicros = 0 }, "limits"},
+		{"missing tenant concurrency", func(c *Config) { c.Limits.MaxConcurrencyPerTenant = 0 }, "per-tenant"},
+		{"missing tenant rate", func(c *Config) { c.Limits.MaxRequestsPerMinutePerTenant = 0 }, "per-tenant"},
+		{"missing tenant cost", func(c *Config) { c.Limits.MaxCostPerTenantMicros = 0 }, "per-tenant"},
+		{"missing cost window", func(c *Config) { c.Limits.CostWindowMinutes = 0 }, "per-tenant"},
+		{"tenant concurrency over global", func(c *Config) { c.Limits.MaxConcurrencyPerTenant = 3 }, "per-tenant"},
+		{"tenant rate over global", func(c *Config) { c.Limits.MaxRequestsPerMinutePerTenant = 61 }, "per-tenant"},
+		{"profile missing input pricing", func(c *Config) { c.Profiles[0].InputMicrosPerMillionTokens = 0 }, "pricing"},
+		{"profile missing output pricing", func(c *Config) { c.Profiles[0].OutputMicrosPerMillionTokens = 0 }, "pricing"},
+		{"profile negative pricing", func(c *Config) { c.Profiles[0].InputMicrosPerMillionTokens = -1 }, "pricing"},
 		{"no templates", func(c *Config) { c.Templates = nil }, "template"},
 		{"template digest mismatch", func(c *Config) { c.Templates[0].Digest = "sha256:bad" }, "digest"},
 		{"duplicate template version", func(c *Config) { c.Templates = append(c.Templates, c.Templates[0]) }, "template"},
@@ -265,6 +278,8 @@ func TestConfigProfileAndDigestRotation(t *testing.T) {
 			}
 		}},
 		{"model", func(c *Config) { c.Profiles[0].Model = "model-c" }},
+		{"pricing", func(c *Config) { c.Profiles[0].InputMicrosPerMillionTokens = 1500 }},
+		{"tenant limits", func(c *Config) { c.Limits.MaxCostPerTenantMicros = 2_000_000 }},
 		{"limits", func(c *Config) { c.Limits.MaxRequestsPerMinute = 30 }},
 		{"whitelist", func(c *Config) {
 			c.WorkspaceWhitelist = append(c.WorkspaceWhitelist, "33333333-3333-4333-8333-333333333333")

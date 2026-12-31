@@ -1484,10 +1484,13 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 				"snapshot_hash": batch.SnapshotHash,
 				"source_kind":   batch.Source.Kind,
 				"source_id":     batch.Source.ID,
+				"source_rev":    batch.Source.Rev,
+				"generation":    batch.Generation,
 				"confirmed_by":  batch.ConfirmedBy,
 				"node_count":    len(batch.Result),
 				"result_count":  len(batch.Result),
 				"run_ids":       splitAttemptRunIDs(batch.Attempts),
+				"call_ids":      splitAttemptCallIDs(batch.Attempts),
 				"frozen":        true,
 			})
 			result = &contract
@@ -1741,16 +1744,20 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 			return err
 		}
 		s.auditSplitSuccess(txCtx, ident, perm, updated, map[string]any{
-			"operation":     "confirm",
-			"batch_id":      updated.ID,
-			"tree_hash":     updated.TreeHash,
-			"snapshot_hash": updated.SnapshotHash,
-			"source_kind":   freshSrc.Kind,
-			"source_id":     freshSrc.ID,
-			"confirmed_by":  ident.UserID,
-			"node_count":    len(results),
-			"result_count":  len(results),
-			"run_ids":       runIDs,
+			"operation":        "confirm",
+			"batch_id":         updated.ID,
+			"tree_hash":        updated.TreeHash,
+			"snapshot_hash":    updated.SnapshotHash,
+			"source_kind":      freshSrc.Kind,
+			"source_id":        freshSrc.ID,
+			"source_rev":       freshSrc.Rev,
+			"generation":       batch.Generation,
+			"confirmed_by":     ident.UserID,
+			"confirm_event_id": confirmEvent.ID,
+			"node_count":       len(results),
+			"result_count":     len(results),
+			"run_ids":          runIDs,
+			"call_ids":         splitAttemptCallIDs(batch.Attempts),
 		})
 		contract := updated.Contract()
 		result = &contract
@@ -1767,6 +1774,19 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 		return nil, false, txErr
 	}
 	return result, replayed, nil
+}
+
+func splitAttemptCallIDs(attempts []SplitAttemptRecord) []string {
+	callIDs := make([]string, 0)
+	seen := map[string]bool{}
+	for _, attempt := range attempts {
+		if attempt.CallID == "" || seen[attempt.CallID] {
+			continue
+		}
+		seen[attempt.CallID] = true
+		callIDs = append(callIDs, attempt.CallID)
+	}
+	return callIDs
 }
 
 func splitAttemptRunIDs(attempts []SplitAttemptRecord) []string {
