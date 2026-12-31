@@ -2152,6 +2152,20 @@ func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID
 			run:  func() error { return qtx.DeleteWorkspaceAdministration(ctx, wsID) },
 		},
 		{
+			// workspace_model_choice and workspace_model_choice_item are
+			// workspace-owned rows with no foreign key to workspace. Tenant-level
+			// model API tables have no workspace_id and remain shared across the
+			// tenant's other workspaces (see workspaceDeletionManifest).
+			name: "delete workspace model choices",
+			run: func() error {
+				if _, err := tx.Exec(ctx, `DELETE FROM workspace_model_choice_item WHERE workspace_id = $1`, wsID); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `DELETE FROM workspace_model_choice WHERE workspace_id = $1`, wsID)
+				return err
+			},
+		},
+		{
 			name: "delete workspace-bound personal access tokens",
 			run: func() error {
 				hashes, err := qtx.DeleteWorkspacePersonalAccessTokens(ctx, wsID)
