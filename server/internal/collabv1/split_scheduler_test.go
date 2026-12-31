@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // splitFakeSchedulerTasks records restricted task dispatches and returns
@@ -455,6 +457,55 @@ func TestSplitSchedulerStrictValidationRejectsInvalidFirstLayerOutputs(t *testin
 				t.Fatalf("missing layer_failed audit for invalid output")
 			}
 		})
+	}
+}
+
+// TestSplitSchedulerFailedInvalidOutputIsTerminal verifies that a worker-side
+// invalid-output failure is recorded as AGENT_INVALID_OUTPUT and never retried,
+// even if the scheduler input accidentally flags it transient.
+func TestSplitSchedulerFailedInvalidOutputIsTerminal(t *testing.T) {
+	env := newSplitSchedulerEnv(t)
+	created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+	env.dispatchOne(t)
+	batch := env.getBatch(t, created.ID)
+	if len(batch.Attempts) != 1 {
+		t.Fatalf("initial attempts = %+v", batch.Attempts)
+	}
+	attempt := batch.Attempts[0]
+	res, aerr := env.sched.ApplyLayerResult(context.Background(), SplitLayerResultInput{
+		TenantID:      env.tenantA,
+		BatchID:       created.ID,
+		Step:          SplitKindEpic,
+		Attempt:       attempt.Attempt,
+		AttemptID:     attempt.ID,
+		TaskID:        attempt.TaskID,
+		RunID:         attempt.RunID,
+		Status:        "failed",
+		ErrorCode:     string(taskfailure.ReasonAgentEmptyOrUnparseableOutput),
+		Transient:     true,
+		InvalidOutput: true,
+		At:            *env.clock,
+	})
+	if aerr != nil {
+		t.Fatalf("apply invalid output failure: %+v", aerr)
+	}
+	if res.Disposition != SplitLayerDispositionFailed || res.Code != SplitAttemptErrorInvalidOutput {
+		t.Fatalf("result = %+v, want failed AGENT_INVALID_OUTPUT", res)
+	}
+	got := env.getBatch(t, created.ID)
+	if got.Status != SplitBatchStatusFailed || len(got.Attempts) != 1 ||
+		got.Attempts[0].Status != SplitAttemptStatusFailed ||
+		got.Attempts[0].ErrorCode != SplitAttemptErrorInvalidOutput {
+		t.Fatalf("batch after invalid output failure = status:%s attempts:%+v", got.Status, got.Attempts)
+	}
+	if len(env.tasks.Calls()) != 1 {
+		t.Fatalf("invalid output failure retried or dispatched extra tasks: %d", len(env.tasks.Calls()))
+	}
+	if env.writerCalls() != 0 {
+		t.Fatalf("invalid output failure wrote business objects")
+	}
+	if splitFindLayerAudit(env.audit.Records(), created.ID, SplitAuditLayerFailed, SplitLayerDispositionFailed) == 0 {
+		t.Fatalf("missing layer_failed audit for invalid output failure")
 	}
 }
 

@@ -84,19 +84,21 @@ func (h *Handler) applySplitCandidateTaskResult(ctx context.Context, task db.Age
 	if status == "failed" && failureReason == string(taskfailure.ReasonAgentTimeout) {
 		status = "timeout"
 	}
+	invalidOutput := status == "failed" && failureReason == string(taskfailure.ReasonAgentEmptyOrUnparseableOutput)
 	in := collabv1.SplitLayerResultInput{
-		TenantID:  sc.TenantID,
-		BatchID:   sc.BatchID,
-		Step:      sc.Step,
-		Attempt:   sc.Attempt,
-		AttemptID: sc.AttemptID,
-		TaskID:    uuidToString(task.ID),
-		RunID:     uuidToString(task.ID),
-		Status:    status,
-		Output:    []byte(output),
-		ErrorCode: failureReason,
-		Transient: status == "failed" && collabv1.SplitFailureIsTransient(failureReason),
-		At:        time.Now().UTC(),
+		TenantID:      sc.TenantID,
+		BatchID:       sc.BatchID,
+		Step:          sc.Step,
+		Attempt:       sc.Attempt,
+		AttemptID:     sc.AttemptID,
+		TaskID:        uuidToString(task.ID),
+		RunID:         uuidToString(task.ID),
+		Status:        status,
+		Output:        []byte(output),
+		ErrorCode:     failureReason,
+		Transient:     status == "failed" && !invalidOutput && collabv1.SplitFailureIsTransient(failureReason),
+		InvalidOutput: invalidOutput,
+		At:            time.Now().UTC(),
 	}
 	res, aerr := h.CollabSplitScheduler.ApplyLayerResult(ctx, in)
 	if aerr != nil {

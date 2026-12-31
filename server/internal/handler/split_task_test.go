@@ -349,6 +349,102 @@ func TestSplitCandidateClaimRejectsUnsupportedRuntime(t *testing.T) {
 	}
 }
 
+// TestSplitCandidateRegistrationCapabilitiesPerRuntime verifies that the
+// daemon registration body carries a per-runtime capability list, the server
+// persists it per runtime even when the request-wide header advertises split,
+// and a claim succeeds only for the runtime whose stored registration and claim
+// request both carry split-restricted-v1.
+func TestSplitCandidateRegistrationCapabilitiesPerRuntime(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	daemonID := "test-daemon-split-capabilities"
+	cleanup := func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE workspace_id = $1::uuid AND daemon_id = $2`, testWorkspaceID, daemonID)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+
+	req := newDaemonTokenRequest("POST", "/api/daemon/register", map[string]any{
+		"workspace_id": testWorkspaceID,
+		"daemon_id":    daemonID,
+		"device_name":  "test-device",
+		"runtimes": []map[string]any{
+			{"name": "split capable", "type": "claude", "version": "1.0.0", "status": "online", "capabilities": "local-worktree-v1,split-restricted-v1"},
+			{"name": "split plain", "type": "codex", "version": "1.0.0", "status": "online", "capabilities": "local-worktree-v1"},
+		},
+	}, testWorkspaceID, daemonID)
+	// A legacy request-wide header must not override the per-runtime list.
+	req.Header.Set("X-Client-Capabilities", splitRestrictedCapabilities)
+	w := testutil.Call(t, testHandler.DaemonRegister, req).Want(http.StatusOK)
+	var resp struct {
+		Runtimes []struct {
+			ID       string `json:"id"`
+			Provider string `json:"provider"`
+		} `json:"runtimes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode register response: %v body=%s", err, w.Body.String())
+	}
+	ids := map[string]string{}
+	for _, rt := range resp.Runtimes {
+		ids[rt.Provider] = rt.ID
+	}
+	if ids["claude"] == "" || ids["codex"] == "" {
+		t.Fatalf("register response runtimes = %+v", resp.Runtimes)
+	}
+	for provider, wantSplit := range map[string]bool{"claude": true, "codex": false} {
+		runtimeID := ids[provider]
+		var metadata []byte
+		if err := testPool.QueryRow(ctx, `SELECT metadata FROM agent_runtime WHERE id = $1::uuid`, runtimeID).Scan(&metadata); err != nil {
+			t.Fatalf("load %s runtime metadata: %v", provider, err)
+		}
+		var meta struct {
+			Capabilities []string `json:"capabilities"`
+		}
+		if err := json.Unmarshal(metadata, &meta); err != nil {
+			t.Fatalf("decode %s metadata: %v", provider, err)
+		}
+		hasSplit := false
+		for _, capability := range meta.Capabilities {
+			if capability == splitRestrictedCapabilities {
+				hasSplit = true
+			}
+		}
+		if hasSplit != wantSplit {
+			t.Fatalf("%s stored capabilities = %v, want split=%t", provider, meta.Capabilities, wantSplit)
+		}
+		agentID := dbfx.Agent(t, "split registered "+provider+" agent", runtimeID, testutil.Cols{
+			"lifecycle_status": "active",
+			"visibility":       "workspace",
+			"permission_mode":  "public_to",
+		})
+		seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
+		rec := callSplitClaim(t, splitClaimRequest(runtimeID, splitRestrictedCapabilities))
+		if wantSplit {
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s claim status = %d body=%s", provider, rec.Code, rec.Body.String())
+			}
+			var claim splitClaimTestResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &claim); err != nil {
+				t.Fatalf("decode %s claim: %v", provider, err)
+			}
+			if claim.Task == nil || claim.Task.ID != seed.taskID || claim.Task.SplitCandidate == nil {
+				t.Fatalf("%s claim did not deliver candidate: %s", provider, rec.Body.String())
+			}
+			// The shared seed helper uses one fixed requirement title per
+			// workspace; clear it before seeding the next runtime's task.
+			if _, err := testPool.Exec(ctx, `DELETE FROM collab.requirement WHERE workspace_id = $1::uuid AND title = 'Split source requirement'`, testWorkspaceID); err != nil {
+				t.Fatalf("clear seeded requirement: %v", err)
+			}
+			continue
+		}
+		assertSplitTaskNotDelivered(t, rec)
+		assertSplitTaskBlocked(t, ctx, seed.taskID)
+	}
+}
+
 func TestSplitCandidateClaimBlocksRevokedAgentAndInitiator(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")

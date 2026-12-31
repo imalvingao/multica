@@ -645,6 +645,15 @@ type Daemon struct {
 	mu           sync.Mutex
 	workspaces   map[string]*workspaceState
 	runtimeIndex map[string]Runtime // runtimeID -> Runtime for provider lookups
+
+	// Restricted split execution (ARC-MUL-372 §3.4 D1) capability state and
+	// in-flight restricted attempts. Kept separate from ordinary workspaces so
+	// restricted tasks never enter the normal workdir/session/tool paths.
+	restrictedMu      sync.Mutex
+	restrictedStates  map[string]restrictedRuntimeState
+	restrictedActive  map[string]*restrictedActiveExecution
+	restrictedStarts  atomic.Int64
+	wsSplitAdvertised atomic.Bool
 	// profileLaunchSpecs maps a custom runtime profile_id -> the absolute
 	// executable path plus fixed launch args resolved for that profile
 	// (MUL-3284). Populated in registerRuntimesForWorkspace when a profile's
@@ -3378,6 +3387,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		return nil, profileSig, ErrNoRuntimesToRegister
 	}
 
+	restrictedSnap := d.prepareRestrictedRegistration(runtimes)
 	req := map[string]any{
 		"workspace_id":      workspaceID,
 		"daemon_id":         d.cfg.DaemonID,
@@ -3394,6 +3404,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 	if err != nil {
 		return nil, "", fmt.Errorf("register runtimes: %w", err)
 	}
+	d.confirmRestrictedRegistration(restrictedSnap, runtimes, resp.Runtimes)
 	if len(resp.Runtimes) == 0 && len(failedProfiles) == 0 {
 		return nil, "", fmt.Errorf("register runtimes: empty response")
 	}
@@ -3426,6 +3437,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 	if len(runtimes) == 0 {
 		return nil, ErrNoRuntimesToRegister
 	}
+	restrictedSnap := d.prepareRestrictedRegistration(runtimes)
 	req := map[string]any{
 		"workspace_id":      workspaceID,
 		"daemon_id":         d.cfg.DaemonID,
@@ -3443,6 +3455,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("register builtin runtimes: %w", err)
 	}
+	d.confirmRestrictedRegistration(restrictedSnap, runtimes, resp.Runtimes)
 	if len(resp.Runtimes) == 0 {
 		return nil, fmt.Errorf("register builtin runtimes: empty response")
 	}
@@ -6995,6 +7008,10 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		}); err != nil {
 			d.logger.Error("fail task callback failed", "task", task.ID, "error", err)
 		}
+		return
+	}
+	if task.hasSplitCandidateKey() {
+		d.handleRestrictedTask(ctx, task, rt, slot, releasePendingEnvMark)
 		return
 	}
 	provider := rt.Provider

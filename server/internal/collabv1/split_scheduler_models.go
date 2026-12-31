@@ -133,7 +133,11 @@ type SplitLayerResultInput struct {
 	Output    []byte
 	ErrorCode string
 	Transient bool
-	At        time.Time
+	// InvalidOutput marks a failed attempt whose output was rejected by strict
+	// schema/step/items validation, preserving the AGENT_INVALID_OUTPUT
+	// classification and non-transient policy.
+	InvalidOutput bool
+	At            time.Time
 }
 
 // SplitLayerApplyResult reports how one layer result was handled.

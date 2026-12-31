@@ -446,6 +446,11 @@ type DaemonRegisterRequest struct {
 		// Type carries the protocol family for both built-in and custom rows
 		// so task routing (agent.New) is unchanged.
 		ProfileID string `json:"profile_id"`
+		// Capabilities is this runtime's comma-separated capability list
+		// computed from its own restricted self-check for the current config
+		// generation. Absent on older daemons, in which case the request-wide
+		// X-Client-Capabilities header is used unchanged.
+		Capabilities string `json:"capabilities,omitempty"`
 	} `json:"runtimes"`
 	FailedProfiles []struct {
 		ProfileID   string `json:"profile_id"`
@@ -915,7 +920,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			"version":      runtime.Version,
 			"cli_version":  req.CLIVersion,
 			"launched_by":  req.LaunchedBy,
-			"capabilities": requestClientCapabilities(r),
+			"capabilities": runtimeRegistrationCapabilities(r, runtime.Capabilities),
 		}
 		if cleanTools := sanitizeCLIToolsMap(req.CLITools); len(cleanTools) > 0 {
 			metaMap["cli_tools"] = cleanTools
@@ -2432,6 +2437,27 @@ func logClaimEndpointSlow(runtimeID, outcome string, start time.Time, authMs, cl
 // older daemon looks like.
 func requestClientCapabilities(r *http.Request) []string {
 	raw := strings.Split(r.Header.Get("X-Client-Capabilities"), ",")
+	out := make([]string, 0, len(raw))
+	for _, part := range raw {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// runtimeRegistrationCapabilities resolves the capability list persisted for
+// one registered runtime. A non-empty per-runtime declaration is authoritative
+// for that row (it reflects the runtime's own probe); legacy daemons that omit
+// it keep the request-wide header behaviour.
+func runtimeRegistrationCapabilities(r *http.Request, runtimeCapabilities string) []string {
+	if strings.TrimSpace(runtimeCapabilities) == "" {
+		return requestClientCapabilities(r)
+	}
+	raw := strings.Split(runtimeCapabilities, ",")
 	out := make([]string, 0, len(raw))
 	for _, part := range raw {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {

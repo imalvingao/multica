@@ -754,7 +754,8 @@ func (s *SplitScheduler) ApplyLayerResult(ctx context.Context, in SplitLayerResu
 		}
 		switch in.Status {
 		case "failed", "timeout":
-			return s.applyAttemptFailureTx(txCtx, tx, &batch, idx, in, at, audit, result, false, "", job, jobFound)
+			invalidOutput := in.Status == "failed" && in.InvalidOutput
+			return s.applyAttemptFailureTx(txCtx, tx, &batch, idx, in, at, audit, result, invalidOutput, "", job, jobFound)
 		case "succeeded":
 			return s.applyAttemptSuccessTx(txCtx, tx, &batch, idx, in, at, audit, result, job, jobFound)
 		}

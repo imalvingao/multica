@@ -198,6 +198,7 @@ type Config struct {
 	AutoUpdateEnabled              bool                  // periodically check for a newer CLI release and self-update when idle (default: true on Multica Cloud, false on self-host)
 	AutoUpdateCheckInterval        time.Duration         // how often the auto-update loop polls for a new release (default: 6h)
 	AutoReloadEnabled              bool                  // restart when the multica binary on disk no longer matches the running version (default: true for CLI-launched daemons)
+	RestrictedModulesPath          string                // admin-preset local inference module registry for restricted split execution (empty disables the capability)
 	EnvPublicHost                  string                // host in issue environment URLs, as localenv.ParsePublicHost returns it (default: localhost, which opens only on this machine)
 	PollInterval                   time.Duration
 	WSClaimPollInterval            time.Duration // upper bound for healthy WS batch-claim safety polls; actual sleeps use downward-only jitter
@@ -795,8 +796,10 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	if !hooksOverride {
 		inheritHooks = overrides.CodexInheritUserHooks
 	}
+	restrictedModulesPath := strings.TrimSpace(os.Getenv("MULTICA_RESTRICTED_MODULES_PATH"))
 	return Config{
 		ServerBaseURL:                   serverBaseURL,
+		RestrictedModulesPath:           restrictedModulesPath,
 		DaemonID:                        daemonID,
 		LegacyDaemonIDs:                 legacyDaemonIDs,
 		DeviceName:                      deviceName,

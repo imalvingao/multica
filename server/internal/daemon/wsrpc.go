@@ -457,11 +457,15 @@ func (d *Daemon) ClaimTasksWSFirst(ctx context.Context, daemonID string, runtime
 }
 
 func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtimeIDs []string, maxTasks int, forceRecheckIDs ...string) (claimTasksResult, error) {
+	// Probe the restricted registry before deciding which capability a claim
+	// may declare. Any generation/config change revokes the capability and
+	// cancels active restricted runs before the next claim.
+	d.refreshRestrictedCapabilities()
 	// Un-upgraded server without the batch route: a prior poll already learned
 	// this (via a 404), so go straight to the legacy per-runtime claim and skip
 	// the WS + batch attempts each cycle.
 	if d.batchClaimUnsupported.Load() {
-		tasks, err := d.client.claimTasksLegacy(ctx, runtimeIDs, maxTasks)
+		tasks, err := d.client.claimTasksLegacy(ctx, runtimeIDs, maxTasks, d.restrictedClaimCapabilities)
 		// The legacy route cannot honour the hint, so report ABSENT (nil): the
 		// caller drops it instead of re-forcing a server that will never ack.
 		return claimTasksResult{Tasks: tasks}, err
@@ -484,20 +488,44 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtime
 			d.logger.Debug("previous ws claim outcome uncertain; using http fallback for this claim cycle")
 		}
 	}
-	// buildBody attaches held_task_ids while undelivered-claim recovery is
-	// pending (GH #12028). It is rebuilt per attempt so an HTTP fallback after a
-	// WS attempt that may have committed carries the recovery request too.
+	// buildBodyFor attaches held_task_ids while undelivered-claim recovery is
+	// pending (GH #12028). It is rebuilt per attempt/group so an HTTP fallback
+	// after a WS attempt that may have committed carries the recovery request
+	// too, and capability groups only carry their own runtime ids/force hints.
 	sentRecovery := false
-	buildBody := func() map[string]any {
-		body := claimTasksBody(daemonID, runtimeIDs, maxTasks, forceRecheckIDs...)
+	buildBodyFor := func(ids []string, max int) map[string]any {
+		groupForce := forceRecheckIDs
+		if len(ids) != len(runtimeIDs) {
+			idSet := make(map[string]struct{}, len(ids))
+			for _, id := range ids {
+				idSet[id] = struct{}{}
+			}
+			groupForce = make([]string, 0, len(forceRecheckIDs))
+			for _, id := range forceRecheckIDs {
+				if _, ok := idSet[id]; ok {
+					groupForce = append(groupForce, id)
+				}
+			}
+		}
+		body := claimTasksBody(daemonID, ids, max, groupForce...)
 		held, ok := d.claimRecoveryHeldTaskIDs()
-		sentRecovery = ok
+		sentRecovery = sentRecovery || ok
 		if ok {
 			body["held_task_ids"] = held
 		}
 		return body
 	}
-	if !bypassWSOnce && d.wsRPC.supportsRPCV1() {
+	buildBody := func() map[string]any { return buildBodyFor(runtimeIDs, maxTasks) }
+
+	eligibleIDs, otherIDs := d.partitionRestrictedRuntimes(runtimeIDs)
+	allCapable := len(runtimeIDs) > 0 && len(otherIDs) == 0
+	// A WS connection's X-Client-Capabilities is fixed at handshake. Use it
+	// for claims only when what the connection advertised exactly matches
+	// whether every targeted runtime currently qualifies; otherwise fall back
+	// to grouped HTTP so eligible runtimes can carry split-restricted-v1 and
+	// ineligible ones never do.
+	useWS := !bypassWSOnce && d.wsRPC.supportsRPCV1() && d.wsSplitAdvertised.Load() == allCapable
+	if useWS {
 		var resp claimTasksResult
 		// batchClaimRequestTimeout is the server-side execution budget; the
 		// daemon waits that plus the client's grace margin for the response.
@@ -537,7 +565,19 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtime
 		}
 		d.logger.Debug("ws claim failed; falling back to http", "error", err)
 	}
-	result, err := d.client.claimTasksWithBody(ctx, buildBody())
+	var (
+		result claimTasksResult
+		err    error
+	)
+	switch {
+	case len(eligibleIDs) > 0 && len(otherIDs) > 0:
+		result, err = d.claimRestrictedMixedHTTP(ctx, eligibleIDs, otherIDs, maxTasks, buildBodyFor)
+	case len(eligibleIDs) > 0:
+		splitCtx := withClientCapabilities(ctx, restrictedSplitClaimCapabilities())
+		result, err = d.client.claimTasksWithBody(splitCtx, buildBodyFor(runtimeIDs, maxTasks))
+	default:
+		result, err = d.client.claimTasksWithBody(ctx, buildBody())
+	}
 	if err == nil {
 		if sentRecovery {
 			d.finishClaimRecovery()
@@ -553,7 +593,7 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtime
 	if isBatchClaimUnsupported(err) {
 		d.batchClaimUnsupported.Store(true)
 		d.logger.Info("batch claim route unsupported by server; using legacy per-runtime claim")
-		tasks, legacyErr := d.client.claimTasksLegacy(ctx, runtimeIDs, maxTasks)
+		tasks, legacyErr := d.client.claimTasksLegacy(ctx, runtimeIDs, maxTasks, d.restrictedClaimCapabilities)
 		// An old server without the batch route can never acknowledge the hint,
 		// so report ABSENT (nil) and let the caller drop it (pre-#7452 behaviour)
 		// rather than re-force it forever.
@@ -564,6 +604,66 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtime
 		d.markClaimRecoveryPending()
 	}
 	return claimTasksResult{}, err
+}
+
+// partitionRestrictedRuntimes splits target runtimes into currently confirmed
+// restricted-capable runtimes and all others, preserving input order.
+func (d *Daemon) partitionRestrictedRuntimes(runtimeIDs []string) (eligible, other []string) {
+	for _, id := range runtimeIDs {
+		if d.restrictedClaimAllowed(id) {
+			eligible = append(eligible, id)
+		} else {
+			other = append(other, id)
+		}
+	}
+	return eligible, other
+}
+
+// claimRestrictedMixedHTTP issues separate batch claims per capability group so
+// a shared request never advertises split-restricted-v1 for an ineligible
+// runtime and never omits it for an eligible one.
+func (d *Daemon) claimRestrictedMixedHTTP(ctx context.Context, eligible, other []string, maxTasks int, buildBodyFor func([]string, int) map[string]any) (claimTasksResult, error) {
+	var aggregate claimTasksResult
+	for _, group := range []struct {
+		ids   []string
+		split bool
+	}{
+		{ids: eligible, split: true},
+		{ids: other, split: false},
+	} {
+		if len(group.ids) == 0 {
+			continue
+		}
+		remaining := maxTasks - len(aggregate.Tasks)
+		if remaining <= 0 {
+			break
+		}
+		groupCtx := ctx
+		if group.split {
+			groupCtx = withClientCapabilities(ctx, restrictedSplitClaimCapabilities())
+		}
+		res, err := d.client.claimTasksWithBody(groupCtx, buildBodyFor(group.ids, remaining))
+		if err != nil {
+			if len(aggregate.Tasks) > 0 {
+				return aggregate, nil
+			}
+			return aggregate, err
+		}
+		aggregate.Tasks = append(aggregate.Tasks, res.Tasks...)
+		aggregate.ClaimPollHintSupported = aggregate.ClaimPollHintSupported || res.ClaimPollHintSupported
+		if res.NextDeferredTaskAfterMillis > aggregate.NextDeferredTaskAfterMillis {
+			aggregate.NextDeferredTaskAfterMillis = res.NextDeferredTaskAfterMillis
+		}
+		if res.ForceRecheckedRuntimeIDs != nil {
+			if aggregate.ForceRecheckedRuntimeIDs == nil {
+				cp := append([]string{}, (*res.ForceRecheckedRuntimeIDs)...)
+				aggregate.ForceRecheckedRuntimeIDs = &cp
+			} else {
+				*aggregate.ForceRecheckedRuntimeIDs = append(*aggregate.ForceRecheckedRuntimeIDs, *res.ForceRecheckedRuntimeIDs...)
+			}
+		}
+	}
+	return aggregate, nil
 }
 
 // ackNone is a present-but-empty acknowledgement (#7452): the transport knows

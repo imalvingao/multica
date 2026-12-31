@@ -187,6 +187,15 @@ func (c *Client) SetVersion(v string) {
 }
 
 // setIdentityHeaders attaches X-Client-Platform/Version/OS to req when set.
+type clientCapabilitiesOverrideKey struct{}
+
+// withClientCapabilities overrides the X-Client-Capabilities value for one
+// request without touching the global capability list. Used to scope
+// split-restricted-v1 to the exact eligible claim group/runtime.
+func withClientCapabilities(ctx context.Context, capabilities []string) context.Context {
+	return context.WithValue(ctx, clientCapabilitiesOverrideKey{}, append([]string(nil), capabilities...))
+}
+
 func (c *Client) setIdentityHeaders(req *http.Request) {
 	if c.platform != "" {
 		req.Header.Set("X-Client-Platform", c.platform)
@@ -197,7 +206,11 @@ func (c *Client) setIdentityHeaders(req *http.Request) {
 	if c.os != "" {
 		req.Header.Set("X-Client-OS", c.os)
 	}
-	req.Header.Set("X-Client-Capabilities", daemonHTTPClientCapabilities())
+	capabilities := daemonHTTPClientCapabilities()
+	if override, ok := req.Context().Value(clientCapabilitiesOverrideKey{}).([]string); ok {
+		capabilities = strings.Join(override, ",")
+	}
+	req.Header.Set("X-Client-Capabilities", capabilities)
 }
 
 // daemonClientCapabilities is the X-Client-Capabilities value the daemon
@@ -208,6 +221,24 @@ func daemonClientCapabilities() string {
 	return strings.Join(append(daemonCommonCapabilities(),
 		protocol.DaemonCapabilityClaimPollHintsV1,
 	), ",")
+}
+
+// daemonClientCapabilitiesForWS builds the WS handshake capability list.
+// split-restricted-v1 is appended only when every runtime on the connection
+// passed the restricted self-check for the current registration generation and
+// the server confirmed it. It is never part of daemonCommonCapabilities.
+func daemonClientCapabilitiesForWS(splitRestricted bool) string {
+	caps := append(daemonCommonCapabilities(), protocol.DaemonCapabilityClaimPollHintsV1)
+	if splitRestricted {
+		caps = append(caps, protocol.DaemonCapabilitySplitRestrictedV1)
+	}
+	return strings.Join(caps, ",")
+}
+
+// restrictedSplitClaimCapabilities is the HTTP capability list for a claim
+// request that targets only confirmed restricted-capable runtimes.
+func restrictedSplitClaimCapabilities() []string {
+	return append(daemonCommonCapabilities(), protocol.DaemonCapabilitySplitRestrictedV1)
 }
 
 // daemonHTTPClientCapabilities omits claim-poll-hints-v1 because HTTP fallback
@@ -391,7 +422,7 @@ func isBatchClaimUnsupported(err error) bool {
 // maxTasks tasks. A per-runtime error is only propagated when nothing has been
 // claimed yet; otherwise the partial result is returned and the next poll
 // retries the rest.
-func (c *Client) claimTasksLegacy(ctx context.Context, runtimeIDs []string, maxTasks int) ([]*Task, error) {
+func (c *Client) claimTasksLegacy(ctx context.Context, runtimeIDs []string, maxTasks int, capabilitiesForRuntime func(string) []string) ([]*Task, error) {
 	if maxTasks <= 0 {
 		return nil, nil
 	}
@@ -400,7 +431,11 @@ func (c *Client) claimTasksLegacy(ctx context.Context, runtimeIDs []string, maxT
 		if len(out) >= maxTasks {
 			break
 		}
-		task, err := c.ClaimTask(ctx, rid)
+		claimCtx := ctx
+		if capabilitiesForRuntime != nil {
+			claimCtx = withClientCapabilities(ctx, capabilitiesForRuntime(rid))
+		}
+		task, err := c.ClaimTask(claimCtx, rid)
 		if err != nil {
 			if len(out) == 0 {
 				return nil, err
