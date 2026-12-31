@@ -69,6 +69,12 @@ function errorStatus(error: unknown): number | undefined {
 
 type SaveErrorKind = "generic" | "invalid" | "conflict";
 
+interface ChoiceRequest {
+  choices: Record<string, string>;
+  ifMatch: string;
+  idempotencyKey: string;
+}
+
 export interface WorkspaceChoicesCardProps {
   view: WorkspaceModelApiView;
   userId: string;
@@ -102,6 +108,9 @@ export function WorkspaceChoicesCard({
   const baseId = useId();
   const contentRef = useRef<HTMLDivElement>(null);
   const idemRef = useRef<{ signature: string; key: string } | null>(null);
+  // Exact failed request snapshot so Retry replays the failed operation (same
+  // body, If-Match and Idempotency-Key) rather than whatever the draft holds now.
+  const failedRef = useRef<ChoiceRequest | null>(null);
   // Synchronous double-submit guard: `mutation.isPending` lags a rapid click.
   const pendingRef = useRef(false);
 
@@ -144,6 +153,14 @@ export function WorkspaceChoicesCard({
   useEffect(() => {
     setDraft(draftFromChoices(view.choices));
     idemRef.current = null;
+    // A failed request must not be replayed against a newer server revision.
+    if (
+      failedRef.current &&
+      failedRef.current.ifMatch !== workspaceChoicesIfMatch(view)
+    ) {
+      failedRef.current = null;
+      setErrorKind((current) => (current === "generic" ? "conflict" : current));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- signature keys the projection
   }, [serverSignature]);
 
@@ -187,11 +204,7 @@ export function WorkspaceChoicesCard({
     dirty || view.invalid_steps.length > 0 || Object.keys(persistedChoices).length > 0;
 
   const mutation = useMutation({
-    mutationFn: (input: {
-      choices: Record<string, string>;
-      ifMatch: string;
-      idempotencyKey: string;
-    }) =>
+    mutationFn: (input: ChoiceRequest) =>
       modelApiApi.updateWorkspaceChoices(workspaceId, {
         choices: input.choices,
         ifMatch: input.ifMatch,
@@ -199,6 +212,7 @@ export function WorkspaceChoicesCard({
       }),
     onSuccess: (updated) => {
       pendingRef.current = false;
+      failedRef.current = null;
       queryClient.setQueryData(
         modelApiKeys.workspace(userId, tenantId, workspaceId),
         updated,
@@ -207,8 +221,9 @@ export function WorkspaceChoicesCard({
       setAnnounceSaved(true);
       setFocusTick((n) => n + 1);
     },
-    onError: (error) => {
+    onError: (error, request) => {
       pendingRef.current = false;
+      failedRef.current = null;
       if (isDeniedError(error)) {
         onDenied();
         return;
@@ -227,13 +242,20 @@ export function WorkspaceChoicesCard({
         setErrorKind("invalid");
         return;
       }
+      failedRef.current = request;
       setErrorKind("generic");
     },
   });
 
-  const submit = (choices: Record<string, string>) => {
+  const send = (request: ChoiceRequest) => {
     if (pendingRef.current || mutation.isPending) return;
     pendingRef.current = true;
+    failedRef.current = null;
+    mutation.mutate(request);
+  };
+
+  const submit = (choices: Record<string, string>) => {
+    if (pendingRef.current || mutation.isPending) return;
     const ifMatch = workspaceChoicesIfMatch(view);
     const signature = `${ifMatch}|${canonicalJson(choices)}`;
     // Reuse the key while retrying the exact same body against the same
@@ -241,13 +263,27 @@ export function WorkspaceChoicesCard({
     if (idemRef.current?.signature !== signature) {
       idemRef.current = { signature, key: createModelApiIdempotencyKey() };
     }
-    mutation.mutate({ choices, ifMatch, idempotencyKey: idemRef.current.key });
+    send({ choices, ifMatch, idempotencyKey: idemRef.current.key });
+  };
+
+  const onRetryClick = () => {
+    const failed = failedRef.current;
+    if (!failed) return;
+    if (workspaceChoicesIfMatch(view) !== failed.ifMatch) {
+      failedRef.current = null;
+      setErrorKind("conflict");
+      return;
+    }
+    send(failed);
   };
 
   const onSelect = (step: ChoiceStep, profileId: string) => {
     setDraft((current) => ({ ...current, [step]: profileId }));
     setAnnounceSaved(false);
-    if (errorKind === "generic" || errorKind === "invalid") setErrorKind(null);
+    if (errorKind === "generic" || errorKind === "invalid") {
+      failedRef.current = null;
+      setErrorKind(null);
+    }
   };
 
   const onRefreshClick = async () => {
@@ -459,8 +495,8 @@ export function WorkspaceChoicesCard({
               type="button"
               variant="outline"
               size="sm"
-              disabled={mutation.isPending || blockedByInvalid}
-              onClick={() => submit(draftPayload)}
+              disabled={mutation.isPending}
+              onClick={onRetryClick}
             >
               {t(($) => $.model_api.retry)}
             </Button>

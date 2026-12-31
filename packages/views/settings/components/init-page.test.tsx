@@ -1,5 +1,6 @@
 import React from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -961,18 +962,25 @@ function installDfFetch(
 
 describe("InitPage workspace model API choices in both layouts (DF)", () => {
   it.each(["classic", "multica_v1"] as const)(
-    "re-selects and saves a workspace profile choice with keyboard access in the %s layout",
+    "re-selects from an invalid step with keyboard, Tabs to Save and presses Enter in the %s layout",
     async (layout) => {
       navigationState.search = "tab=model-api";
       grantModelApiAccess({ canViewTenant: false, canViewWorkspace: true });
+      const invalidView = {
+        ...DF_WORKSPACE_VIEW,
+        choice_rev: 12,
+        choices: { issue: "fast", story: "removed" },
+        invalid_steps: ["story"],
+      };
       const updated = {
         ...DF_WORKSPACE_VIEW,
-        choice_rev: 10,
+        choice_rev: 13,
         choices: { issue: "fast", story: "smart" },
+        invalid_steps: [],
       };
       const requests = installDfFetch((pathname, init) => {
         if (pathname === "/api/workspaces/ws-1/model-api" && (init.method ?? "GET") === "GET") {
-          return Response.json(DF_WORKSPACE_VIEW);
+          return Response.json(invalidView);
         }
         if (
           pathname === "/api/workspaces/ws-1/model-api/choices" &&
@@ -982,6 +990,7 @@ describe("InitPage workspace model API choices in both layouts (DF)", () => {
         }
         return new Response("unexpected", { status: 500 });
       });
+      const user = userEvent.setup();
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       if (layout === "classic") {
         renderClassicInit(qc);
@@ -990,8 +999,14 @@ describe("InitPage workspace model API choices in both layouts (DF)", () => {
       }
 
       const story = await screen.findByRole("combobox", { name: "Story" });
+      expect(story.tagName).toBe("SELECT");
+      expect(story).toHaveValue("removed");
+      expect(story).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByText("Some steps are invalid")).toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Epic" })).toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Issue" })).toHaveValue("fast");
+      const save = screen.getByRole("button", { name: "Save choices" });
+      expect(save).toBeDisabled();
       // Layout-specific shell still hosts the same shared choice controls.
       if (layout === "classic") {
         expect(document.querySelector('[data-slot="space-panel"]')).not.toBeNull();
@@ -1004,21 +1019,35 @@ describe("InitPage workspace model API choices in both layouts (DF)", () => {
       expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
       expect(screen.queryByRole("switch")).not.toBeInTheDocument();
 
-      fireEvent.change(story, { target: { value: "smart" } });
-      fireEvent.click(screen.getByRole("button", { name: "Save choices" }));
+      // Start on the invalid step, re-select a valid profile, Tab through the
+      // remaining control to Save, and activate it with Enter.
+      story.focus();
+      expect(story).toHaveFocus();
+      await user.selectOptions(story, "smart");
+      expect(story).toHaveValue("smart");
+      expect(story).not.toHaveAttribute("aria-invalid");
+      expect(save).toBeEnabled();
+      await user.tab();
+      expect(screen.getByRole("combobox", { name: "Issue" })).toHaveFocus();
+      await user.tab();
+      expect(save).toHaveFocus();
+      await user.keyboard("{Enter}");
 
       await waitFor(() =>
         expect(requests.filter((request) => request.method === "PUT")).toHaveLength(1),
       );
-      const put = requests.find((request) => request.method === "PUT")!;
-      expect(put.pathname).toBe("/api/workspaces/ws-1/model-api/choices");
-      expect(put.headers["If-Match"]).toBe('"7-9"');
-      expect(put.headers["Idempotency-Key"]).toBeTruthy();
-      expect(put.body).toEqual({ choices: { issue: "fast", story: "smart" } });
-      expect(Object.keys(put.body as Record<string, unknown>)).toEqual(["choices"]);
+      // Wait for the save to settle before checking the announcement and focus.
       expect(
         await screen.findByText("Workspace choices saved."),
       ).toBeInTheDocument();
+      expect(requests.filter((request) => request.method === "PUT")).toHaveLength(1);
+      const put = requests.find((request) => request.method === "PUT")!;
+      expect(put.pathname).toBe("/api/workspaces/ws-1/model-api/choices");
+      expect(put.headers["If-Match"]).toBe('"7-12"');
+      expect(put.headers["Idempotency-Key"]).toBeTruthy();
+      expect(put.body).toEqual({ choices: { issue: "fast", story: "smart" } });
+      expect(Object.keys(put.body as Record<string, unknown>)).toEqual(["choices"]);
+      expect(screen.queryByText("Some steps are invalid")).not.toBeInTheDocument();
       expect(screen.getByTestId("model-api-choices")).toHaveFocus();
     },
   );

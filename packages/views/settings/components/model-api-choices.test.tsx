@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "@multica/core/api/client";
@@ -382,45 +383,70 @@ describe("WorkspaceChoicesCard (DF: workspace selection and restore inheritance)
     expect(screen.getByRole("combobox", { name: "Story" })).toHaveValue("");
   });
 
-  it("announces the saved result after a keyboard re-selection (MAP-14)", async () => {
+  it("announces the saved result after a keyboard re-selection from an invalid step (MAP-14)", async () => {
+    const invalid = {
+      ...BASE_WORKSPACE_VIEW,
+      choice_rev: 12,
+      choices: { issue: "fast", story: "removed" },
+      invalid_steps: ["story"],
+    };
     const updated = {
       ...BASE_WORKSPACE_VIEW,
-      choice_rev: 10,
+      choice_rev: 13,
       choices: { issue: "fast", story: "smart" },
+      invalid_steps: [],
     };
-    installFetch((pathname, init) => {
+    let putCount = 0;
+    const { requests } = installFetch((pathname, init) => {
       if (pathname === "/api/workspaces/ws1/model-api") {
-        return Response.json(BASE_WORKSPACE_VIEW);
+        return Response.json(invalid);
       }
       if (
         pathname === "/api/workspaces/ws1/model-api/choices" &&
         init.method === "PUT"
       ) {
+        putCount += 1;
         return Response.json(updated);
       }
       return new Response("unexpected", { status: 500 });
     });
+    const user = userEvent.setup();
     renderWorkspaceTab();
 
     const story = await screen.findByRole("combobox", { name: "Story" });
     expect(story.tagName).toBe("SELECT");
     expect(story).toBeEnabled();
+    expect(story).toHaveValue("removed");
+    expect(story).toHaveAttribute("aria-invalid", "true");
     const liveRegion = screen.getByTestId("model-api-choices-status");
     expect(liveRegion).toHaveAttribute("role", "status");
     expect(liveRegion).toHaveAttribute("aria-live", "polite");
     expect(liveRegion).toHaveTextContent("");
 
-    // Keyboard selection on the native select, then keyboard activation of Save.
-    selectOption("Story", "smart");
+    // Start on the invalid select, re-select a valid profile, Tab to Save, Enter.
+    story.focus();
+    expect(story).toHaveFocus();
+    await user.selectOptions(story, "smart");
+    expect(story).toHaveValue("smart");
+    expect(story).not.toHaveAttribute("aria-invalid");
     const save = screen.getByRole("button", { name: "Save choices" });
-    save.focus();
-    fireEvent.click(save);
+    expect(save).toBeEnabled();
+    await user.tab();
+    expect(screen.getByRole("combobox", { name: "Issue" })).toHaveFocus();
+    await user.tab();
+    expect(save).toHaveFocus();
+    await user.keyboard("{Enter}");
 
+    await waitFor(() => expect(putCount).toBe(1));
     await waitFor(() =>
       expect(screen.getByTestId("model-api-choices-status")).toHaveTextContent(
         "Workspace choices saved.",
       ),
     );
+    expect(requests.filter((request) => request.method === "PUT")).toHaveLength(1);
+    const put = requests.find((request) => request.method === "PUT")!;
+    expect(put.body).toEqual({ choices: { issue: "fast", story: "smart" } });
+    expect(put.headers["If-Match"]).toBe('"7-12"');
     expect(screen.getByTestId("model-api-choices")).toHaveFocus();
   });
 
@@ -597,6 +623,185 @@ describe("WorkspaceChoicesCard (DF: workspace selection and restore inheritance)
       expect(screen.queryByTestId("model-api-choices-error")).not.toBeInTheDocument(),
     );
     expect(await screen.findByText("Workspace choices saved.")).toBeInTheDocument();
+  });
+
+  it("retries a failed restore with the failed snapshot instead of an unsaved draft", async () => {
+    const inherited = {
+      ...BASE_WORKSPACE_VIEW,
+      choice_rev: 10,
+      choices: {},
+    };
+    let putCount = 0;
+    const { requests } = installFetch((pathname, init) => {
+      if (pathname === "/api/workspaces/ws1/model-api") {
+        return Response.json(BASE_WORKSPACE_VIEW);
+      }
+      if (
+        pathname === "/api/workspaces/ws1/model-api/choices" &&
+        init.method === "PUT"
+      ) {
+        putCount += 1;
+        if (putCount === 1) {
+          return Response.json({ code: "DEPENDENCY_UNAVAILABLE" }, { status: 503 });
+        }
+        return Response.json(inherited);
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    renderWorkspaceTab();
+
+    await screen.findByRole("combobox", { name: "Issue" });
+    // An unsaved draft edit must never leak into the restore retry.
+    selectOption("Story", "smart");
+    expect(screen.getByRole("combobox", { name: "Story" })).toHaveValue("smart");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore enterprise defaults" }),
+    );
+
+    const alert = await screen.findByTestId("model-api-choices-error");
+    const puts = () => requests.filter((request) => request.method === "PUT");
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]!.body).toEqual({ choices: {} });
+    expect(puts()[0]!.headers["If-Match"]).toBe('"7-9"');
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(putCount).toBe(2);
+    expect(puts()[1]!.body).toEqual({ choices: {} });
+    expect(Object.keys(puts()[1]!.body as Record<string, unknown>)).toEqual(["choices"]);
+    expect(puts()[1]!.headers["If-Match"]).toBe(puts()[0]!.headers["If-Match"]);
+    expect(puts()[1]!.headers["Idempotency-Key"]).toBe(
+      puts()[0]!.headers["Idempotency-Key"],
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("model-api-choices-error")).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText("Workspace choices saved.")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Issue" })).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: "Story" })).toHaveValue("");
+    expect(
+      screen.getByRole("button", { name: "Restore enterprise defaults" }),
+    ).toBeDisabled();
+  });
+
+  it("retries a failed restore while an invalid step persists and clears it on success", async () => {
+    const invalid = {
+      ...BASE_WORKSPACE_VIEW,
+      choice_rev: 12,
+      choices: { issue: "fast", story: "removed" },
+      invalid_steps: ["story"],
+    };
+    const inherited = {
+      ...BASE_WORKSPACE_VIEW,
+      choice_rev: 13,
+      choices: {},
+      invalid_steps: [],
+    };
+    let putCount = 0;
+    const { requests } = installFetch((pathname, init) => {
+      if (pathname === "/api/workspaces/ws1/model-api") {
+        return Response.json(invalid);
+      }
+      if (
+        pathname === "/api/workspaces/ws1/model-api/choices" &&
+        init.method === "PUT"
+      ) {
+        putCount += 1;
+        if (putCount === 1) {
+          return Response.json({ code: "DEPENDENCY_UNAVAILABLE" }, { status: 503 });
+        }
+        return Response.json(inherited);
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    renderWorkspaceTab();
+
+    const story = await screen.findByRole("combobox", { name: "Story" });
+    expect(story).toHaveValue("removed");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore enterprise defaults" }),
+    );
+
+    const alert = await screen.findByTestId("model-api-choices-error");
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    // Unresolved invalid steps must not block clearing via Retry.
+    expect(retry).toBeEnabled();
+    const puts = () => requests.filter((request) => request.method === "PUT");
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]!.body).toEqual({ choices: {} });
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(putCount).toBe(2);
+    expect(puts()[1]!.body).toEqual({ choices: {} });
+    expect(puts()[1]!.headers["If-Match"]).toBe(puts()[0]!.headers["If-Match"]);
+    expect(puts()[1]!.headers["If-Match"]).toBe('"7-12"');
+    expect(puts()[1]!.headers["Idempotency-Key"]).toBe(
+      puts()[0]!.headers["Idempotency-Key"],
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("model-api-choices-error")).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText("Workspace choices saved.")).toBeInTheDocument();
+    expect(screen.queryByText("Some steps are invalid")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Story" })).toHaveValue("");
+  });
+
+  it("prompts for refresh instead of replaying a failed request after the revision changes", async () => {
+    const refreshed = {
+      ...BASE_WORKSPACE_VIEW,
+      rev: 8,
+      choice_rev: 12,
+      choices: { issue: "smart" },
+      invalid_steps: [],
+    };
+    let getCount = 0;
+    let putCount = 0;
+    installFetch((pathname, init) => {
+      if (pathname === "/api/workspaces/ws1/model-api") {
+        getCount += 1;
+        return Response.json(getCount === 1 ? BASE_WORKSPACE_VIEW : refreshed);
+      }
+      if (
+        pathname === "/api/workspaces/ws1/model-api/choices" &&
+        init.method === "PUT"
+      ) {
+        putCount += 1;
+        return Response.json({ code: "DEPENDENCY_UNAVAILABLE" }, { status: 503 });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    renderWorkspaceTab();
+
+    await screen.findByRole("combobox", { name: "Issue" });
+    selectOption("Story", "smart");
+    fireEvent.click(screen.getByRole("button", { name: "Save choices" }));
+    await screen.findByTestId("model-api-choices-error");
+    expect(putCount).toBe(1);
+
+    // A newer server revision arrives before Retry is clicked.
+    await act(async () => {
+      await qc.invalidateQueries({
+        queryKey: modelApiKeys.workspace("u1", "t1", "ws1"),
+      });
+    });
+    const conflict = await screen.findByTestId("model-api-choices-conflict");
+    expect(conflict).toHaveAttribute("role", "alert");
+    expect(screen.queryByTestId("model-api-choices-error")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    // Refreshed server values replace the draft; the old request is not replayed.
+    expect(screen.getByRole("combobox", { name: "Issue" })).toHaveValue("smart");
+    expect(screen.getByRole("combobox", { name: "Story" })).toHaveValue("");
+    expect(putCount).toBe(1);
+
+    fireEvent.click(within(conflict).getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("model-api-choices-conflict")).not.toBeInTheDocument(),
+    );
+    expect(putCount).toBe(1);
+    expect(getCount).toBeGreaterThanOrEqual(2);
   });
 
   it("hides and clears the projection when saving is rejected as forbidden", async () => {
