@@ -56,6 +56,7 @@ import {
   useDefaultCollabScope,
 } from "./shared";
 import { CollabTransitionDialog } from "./transition-dialog";
+import { SplitRequirementListStatus } from "../split";
 
 const LIST_TABS = ["all", "participating", "created", "pending", "stale", "handover"] as const;
 type ListTab = (typeof LIST_TABS)[number];
@@ -366,6 +367,7 @@ function CollabRequirementsListBody({
                 <TableRow>
                   <TableHead>{t(($) => $.list.colTitle)}</TableHead>
                   <TableHead>{t(($) => $.list.colState)}</TableHead>
+                  <TableHead>{t(($) => $.list.colDevStatus)}</TableHead>
                   <TableHead>{t(($) => $.list.colType)}</TableHead>
                   <TableHead>{t(($) => $.list.colPriority)}</TableHead>
                   <TableHead>{t(($) => $.list.colOwner)}</TableHead>
@@ -400,6 +402,15 @@ function CollabRequirementsListBody({
                       </TableCell>
                       <TableCell>
                         <RequirementStateBadge state={item.state} />
+                      </TableCell>
+                      <TableCell>
+                        <SplitRequirementListStatus
+                          requirementId={item.id}
+                          projectId={
+                            item.scope.kind === "project" ? item.scope.project_id : null
+                          }
+                          detailHref={links.detail(item.id)}
+                        />
                       </TableCell>
                       <TableCell>{item.type || "—"}</TableCell>
                       <TableCell>{item.priority || "—"}</TableCell>

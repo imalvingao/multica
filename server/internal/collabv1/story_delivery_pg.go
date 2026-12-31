@@ -246,13 +246,8 @@ func (s *PGStoryStore) Update(ctx context.Context, tenantID, id string, expected
 			return mapEpicSolutionPGError(scanErr, nil)
 		}
 		if current.State != updated.State {
-			if epicState := storyLinkedEpicState(updated); epicState != "" {
-				if _, err := tx.Exec(ctx, `UPDATE collab.epic SET state = $3::text, rev = rev + 1,
-					updated_by = $4::uuid, updated_at = $5::timestamptz
-					WHERE id = $1::uuid AND tenant_id = $2::uuid AND archived_at IS NULL AND state <> $3::text`,
-					updated.EpicID, tenantID, epicState, actor, now.UTC()); err != nil {
-					return ErrInternal()
-				}
+			if syncErr := NewPGSplitSync(s.db).StoryChanged(withContextTx(ctx, tx), updated, "", actor, now); syncErr != nil {
+				return syncErr
 			}
 		}
 		if aerr := refreshStoryLocalTargets(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
@@ -293,6 +288,9 @@ func (s *PGStoryStore) Archive(ctx context.Context, tenantID, id string, expecte
 			RETURNING `+storyColumns, id, tenantID, now.UTC(), nullableScopeUUID(actor)))
 		if scanErr != nil {
 			return mapEpicSolutionPGError(scanErr, nil)
+		}
+		if syncErr := NewPGSplitSync(s.db).StoryChanged(withContextTx(ctx, tx), updated, "", actor, now); syncErr != nil {
+			return syncErr
 		}
 		if aerr := refreshStoryLocalTargets(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
 			return aerr
@@ -412,6 +410,55 @@ func upsertEvidenceTx(ctx context.Context, tx pgx.Tx, story StoryRecord, in Stor
 		return mapEpicSolutionPGError(err, nil)
 	}
 	return nil
+}
+
+// LockStoryPrimaryEdge locks the story and its work_link rows in the same
+// transaction and returns the current primary issue id. The lock serializes
+// legacy generate_issue with story link and split confirmation mutations so a
+// second primary issue is never created or overwritten.
+func (s *PGStoryStore) LockStoryPrimaryEdge(ctx context.Context, tenantID, storyID string, expectedRev int64) (string, *Error) {
+	if s == nil || s.db == nil || s.tx == nil {
+		return "", ErrInternal()
+	}
+	primary := ""
+	count := 0
+	aerr := s.withStoryTx(ctx, func(tx pgx.Tx) *Error {
+		if _, err := lockStoryForMutationTx(ctx, tx, tenantID, storyID, expectedRev); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT issue_id::text, is_primary FROM collab.work_link
+			WHERE tenant_id = $1::uuid AND story_id = $2::uuid AND issue_id IS NOT NULL
+			ORDER BY id ASC FOR UPDATE`, tenantID, storyID)
+		if err != nil {
+			return ErrInternal()
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var issueID string
+			var isPrimary bool
+			if scanErr := rows.Scan(&issueID, &isPrimary); scanErr != nil {
+				return ErrInternal()
+			}
+			if !isPrimary {
+				continue
+			}
+			count++
+			if primary == "" || issueID < primary {
+				primary = issueID
+			}
+		}
+		if rerr := rows.Err(); rerr != nil {
+			return ErrInternal()
+		}
+		if count > 1 {
+			return ErrInvalidEdge("story has more than one primary issue")
+		}
+		return nil
+	})
+	if aerr != nil {
+		return "", aerr
+	}
+	return primary, nil
 }
 
 func (s *PGStoryStore) ApplyLinks(ctx context.Context, tenantID, storyID string, expectedRev int64, mutation StoryLinkMutation, actor string, now time.Time) (StoryRecord, *Error) {
@@ -601,6 +648,35 @@ func scanWorkLink(row interface{ Scan(dest ...any) error }) (WorkLinkRecord, err
 		return WorkLinkRecord{}, err
 	}
 	return rec, nil
+}
+
+// ListIssueLinks returns every work_link row that targets one issue, used by
+// the split trace reverse lookup without copying the relation.
+func (s *PGStoryStore) ListIssueLinks(ctx context.Context, tenantID, issueID string) ([]WorkLinkRecord, *Error) {
+	if s == nil || s.db == nil {
+		return nil, ErrInternal()
+	}
+	if !ValidUUID(tenantID) || !ValidUUID(issueID) {
+		return []WorkLinkRecord{}, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+workLinkColumns+` FROM collab.work_link
+		WHERE tenant_id = $1::uuid AND issue_id = $2::uuid ORDER BY created_at ASC, id::text ASC`, tenantID, issueID)
+	if err != nil {
+		return nil, ErrInternal()
+	}
+	defer rows.Close()
+	out := []WorkLinkRecord{}
+	for rows.Next() {
+		rec, scanErr := scanWorkLink(rows)
+		if scanErr != nil {
+			return nil, ErrInternal()
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ErrInternal()
+	}
+	return out, nil
 }
 
 func (s *PGStoryStore) ListLinks(ctx context.Context, tenantID, storyID string) ([]WorkLinkRecord, *Error) {

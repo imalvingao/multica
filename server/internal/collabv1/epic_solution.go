@@ -622,6 +622,7 @@ type MemoryEpicStore struct {
 	records   map[string]EpicRecord
 	solutions SolutionStore
 	stories   StoryStore
+	stateSync SplitStateSync
 }
 
 func NewMemoryEpicStore() *MemoryEpicStore {
@@ -662,13 +663,13 @@ func (s *MemoryEpicStore) hasUnarchivedChildrenLocked(ctx context.Context, rec E
 	return false, nil
 }
 
-func (s *MemoryEpicStore) Create(_ context.Context, rec EpicRecord, actor string, now time.Time) (EpicRecord, *Error) {
+func (s *MemoryEpicStore) Create(ctx context.Context, rec EpicRecord, actor string, now time.Time) (EpicRecord, *Error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	if rec.Scope.Validate() != nil {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrInvalidField("scope", "valid scope is required")
 	}
 	if rec.ID == "" {
@@ -679,6 +680,7 @@ func (s *MemoryEpicStore) Create(_ context.Context, rec EpicRecord, actor string
 	}
 	for _, existing := range s.records {
 		if existing.Scope.TenantID == rec.Scope.TenantID && existing.Code == rec.Code {
+			s.mu.Unlock()
 			return EpicRecord{}, ErrInvalidField("code", "epic code already exists")
 		}
 	}
@@ -695,7 +697,15 @@ func (s *MemoryEpicStore) Create(_ context.Context, rec EpicRecord, actor string
 	rec.UpdatedAt = now.UTC()
 	rec = cloneEpicRecord(rec)
 	s.records[rec.ID] = rec
-	return cloneEpicRecord(rec), nil
+	sync := s.stateSync
+	s.mu.Unlock()
+	out := cloneEpicRecord(rec)
+	if sync != nil {
+		if err := sync.EpicChanged(ctx, out, "", actor, now); err != nil {
+			return EpicRecord{}, err
+		}
+	}
+	return out, nil
 }
 
 func (s *MemoryEpicStore) GetByID(_ context.Context, id string) (EpicRecord, *Error) {
@@ -708,19 +718,22 @@ func (s *MemoryEpicStore) GetByID(_ context.Context, id string) (EpicRecord, *Er
 	return cloneEpicRecord(rec), nil
 }
 
-func (s *MemoryEpicStore) Update(_ context.Context, tenantID, id string, expectedRev int64, rec EpicRecord, actor string, now time.Time) (EpicRecord, *Error) {
+func (s *MemoryEpicStore) Update(ctx context.Context, tenantID, id string, expectedRev int64, rec EpicRecord, actor string, now time.Time) (EpicRecord, *Error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	current, ok := s.records[id]
 	if !ok || current.Scope.TenantID != tenantID {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrNotFound()
 	}
 	if current.Archived() {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrInvalidEdge("epic is archived")
 	}
 	if current.Rev != expectedRev {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrRevConflict("")
 	}
+	prevState := current.State
 	current.Title = rec.Title
 	current.State = rec.State
 	current.OwnerID = rec.OwnerID
@@ -731,27 +744,41 @@ func (s *MemoryEpicStore) Update(_ context.Context, tenantID, id string, expecte
 	current.UpdatedAt = now.UTC()
 	current = cloneEpicRecord(current)
 	s.records[id] = current
-	return cloneEpicRecord(current), nil
+	sync := s.stateSync
+	s.mu.Unlock()
+	out := cloneEpicRecord(current)
+	// Direct epic state changes feed the requirement hop through the same
+	// entry point as story-driven aggregation.
+	if sync != nil && prevState != out.State {
+		if err := sync.EpicChanged(ctx, out, "", actor, now); err != nil {
+			return EpicRecord{}, err
+		}
+	}
+	return out, nil
 }
 
 func (s *MemoryEpicStore) Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (EpicRecord, *Error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	current, ok := s.records[id]
 	if !ok || current.Scope.TenantID != tenantID {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrNotFound()
 	}
 	if current.Archived() {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrInvalidEdge("epic is already archived")
 	}
 	if current.Rev != expectedRev {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrRevConflict("")
 	}
 	blocked, refErr := s.hasUnarchivedChildrenLocked(ctx, current)
 	if refErr != nil {
+		s.mu.Unlock()
 		return EpicRecord{}, refErr
 	}
 	if blocked {
+		s.mu.Unlock()
 		return EpicRecord{}, ErrInvalidEdge("epic has associated solution versions or stories and cannot be archived")
 	}
 	at := now.UTC()
@@ -762,7 +789,15 @@ func (s *MemoryEpicStore) Archive(ctx context.Context, tenantID, id string, expe
 	current.UpdatedAt = at
 	current = cloneEpicRecord(current)
 	s.records[id] = current
-	return cloneEpicRecord(current), nil
+	sync := s.stateSync
+	s.mu.Unlock()
+	out := cloneEpicRecord(current)
+	if sync != nil {
+		if err := sync.EpicChanged(ctx, out, "", actor, now); err != nil {
+			return EpicRecord{}, err
+		}
+	}
+	return out, nil
 }
 
 func (s *MemoryEpicStore) List(_ context.Context, tenantID string, scope Scope, filter EpicFilter) ([]EpicRecord, *Error) {
@@ -1037,6 +1072,7 @@ type MemoryStoryStore struct {
 	evidence  map[string]EvidenceRecord
 	epics     *MemoryEpicStore
 	syncStore *MemorySyncStore
+	stateSync *MemorySplitSync
 	clock     func() time.Time
 }
 
@@ -1054,10 +1090,40 @@ func NewMemoryStoryStore() *MemoryStoryStore {
 func (s *MemoryStoryStore) SetEpics(epics *MemoryEpicStore) {
 	s.mu.Lock()
 	s.epics = epics
+	if epics != nil && s.stateSync == nil {
+		s.stateSync = NewMemorySplitSync(s, epics, nil, nil)
+	}
+	sync := s.stateSync
 	s.mu.Unlock()
+	if epics != nil && sync != nil {
+		epics.mu.Lock()
+		epics.stateSync = sync
+		epics.mu.Unlock()
+	}
 }
 
-func (s *MemoryStoryStore) Create(_ context.Context, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
+// SetSplitSync overrides the memory state syncer (used by tests that need a
+// policy reader, requirement store or injected progress store).
+func (s *MemoryStoryStore) SetSplitSync(splitSync *MemorySplitSync) {
+	s.mu.Lock()
+	s.stateSync = splitSync
+	epics := s.epics
+	s.mu.Unlock()
+	if epics != nil && splitSync != nil {
+		epics.mu.Lock()
+		epics.stateSync = splitSync
+		epics.mu.Unlock()
+	}
+}
+
+func (s *MemoryStoryStore) currentSplitSync() *MemorySplitSync {
+	s.mu.RLock()
+	sync := s.stateSync
+	s.mu.RUnlock()
+	return sync
+}
+
+func (s *MemoryStoryStore) Create(ctx context.Context, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -1100,7 +1166,11 @@ func (s *MemoryStoryStore) Create(_ context.Context, rec StoryRecord, actor stri
 	s.mu.Lock()
 	s.records[rec.ID] = rec
 	s.mu.Unlock()
-	s.applyEpicState(rec.EpicID, rec.Scope.TenantID, storyLinkedEpicState(rec), actor, now)
+	if sync := s.currentSplitSync(); sync != nil {
+		if err := sync.StoryChanged(ctx, rec, "", actor, now); err != nil {
+			return StoryRecord{}, err
+		}
+	}
 	return cloneStoryRecord(rec), nil
 }
 

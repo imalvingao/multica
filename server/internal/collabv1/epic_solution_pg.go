@@ -144,6 +144,9 @@ func (s *PGEpicStore) Create(ctx context.Context, rec EpicRecord, actor string, 
 			"epic_tenant_code_unique": ErrInvalidField("code", "epic code already exists"),
 		})
 	}
+	if syncErr := NewPGSplitSync(s.db).EpicChanged(ctx, out, "", actor, now); syncErr != nil {
+		return EpicRecord{}, syncErr
+	}
 	return out, nil
 }
 
@@ -179,6 +182,9 @@ func (s *PGEpicStore) Update(ctx context.Context, tenantID, id string, expectedR
 		id, tenantID, rec.Title, rec.State, nullableScopeUUID(rec.OwnerID), followers, rec.Progress, nullableScopeUUID(actor), now.UTC(), expectedRev)
 	out, err := scanEpic(row)
 	if err == nil {
+		if syncErr := NewPGSplitSync(s.db).EpicChanged(ctx, out, "", actor, now); syncErr != nil {
+			return EpicRecord{}, syncErr
+		}
 		return out, nil
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -244,6 +250,9 @@ func (s *PGEpicStore) Archive(ctx context.Context, tenantID, id string, expected
 			return EpicRecord{}, ErrRevConflict("")
 		}
 		return EpicRecord{}, mapEpicSolutionPGError(err, nil)
+	}
+	if syncErr := NewPGSplitSync(s.db).EpicChanged(withContextTx(ctx, tx), out, "", actor, now); syncErr != nil {
+		return EpicRecord{}, syncErr
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return EpicRecord{}, ErrInternal()
@@ -829,13 +838,8 @@ func (s *PGStoryStore) Create(ctx context.Context, rec StoryRecord, actor string
 	if err != nil {
 		return StoryRecord{}, mapEpicSolutionPGError(err, nil)
 	}
-	if epicState := storyLinkedEpicState(out); epicState != "" {
-		if _, err := tx.Exec(ctx, `UPDATE collab.epic SET state = $3::text, rev = rev + 1,
-			updated_by = $4::uuid, updated_at = $5::timestamptz
-			WHERE id = $1::uuid AND tenant_id = $2::uuid AND archived_at IS NULL AND state <> $3::text`,
-			out.EpicID, out.Scope.TenantID, epicState, actor, now.UTC()); err != nil {
-			return StoryRecord{}, ErrInternal()
-		}
+	if syncErr := NewPGSplitSync(s.db).StoryChanged(withContextTx(ctx, tx), out, "", actor, now); syncErr != nil {
+		return StoryRecord{}, syncErr
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return StoryRecord{}, ErrInternal()

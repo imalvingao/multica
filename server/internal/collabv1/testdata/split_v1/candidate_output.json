@@ -1,0 +1,19 @@
+{
+  "schema": "split.v1",
+  "step": "story",
+  "items": [
+    {
+      "parent": "e1",
+      "fields": {
+        "title": "Filter by project",
+        "description": "Limit the list to the active project",
+        "criteria": [
+          "Only records from the active project are returned"
+        ],
+        "type": "user_story",
+        "priority": "high"
+      },
+      "reason": "Can be accepted independently"
+    }
+  ]
+}

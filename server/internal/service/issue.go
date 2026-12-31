@@ -296,16 +296,98 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		return IssueCreateResult{}, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	res, assignedTask, err := s.createIssueTxBody(ctx, tx, p, opts)
+	if err != nil {
+		return res, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return IssueCreateResult{}, fmt.Errorf("commit: %w", err)
+	}
+	issue := res.Issue
+	labels := res.Labels
+	attachments := s.linkAttachments(ctx, issue, p.AttachmentIDs)
+
+	actorID := opts.ActorID
+	if actorID == "" {
+		actorID = util.UUIDToString(issue.CreatorID)
+	}
+
+	var assignedTaskID pgtype.UUID
+	if !opts.SuppressRun && !opts.AssignedAgentRunFireAt.IsZero() {
+		assignedTaskID = assignedTask.ID
+		if assignedTaskID.Valid {
+			// The deferred task became durable with the issue at commit. Refresh the
+			// daemon's schedule only now so a wakeup can never race uncommitted data.
+			s.TaskService.notifyRuntimeMayHaveWork(assignedTask.RuntimeID, "")
+			if err := s.TaskService.hydrateDeferredChannelIssueTaskOverlay(ctx, assignedTask); err != nil {
+				// Runtime overlays are best-effort on every enqueue path. The task is
+				// already durable and safely deferred, so an optional integration
+				// failure must not turn a committed issue into a retry duplicate.
+				slog.Warn("hydrate deferred channel issue task overlay failed",
+					"issue_id", util.UUIDToString(issue.ID),
+					"task_id", util.UUIDToString(assignedTask.ID),
+					"error", err)
+			}
+		} else if s.shouldEnqueueSquadLeaderOnAssign(ctx, issue) {
+			// AssignedAgentRunFireAt currently belongs to channel /issue, which
+			// always resolves an agent assignee. Preserve the ordinary squad path
+			// for any future caller that supplies the option with a squad.
+			assignedTaskID = s.enqueueSquadLeaderTask(ctx, issue, pgtype.UUID{}, p.CreatorType, actorID)
+		}
+	}
+
+	s.publishIssueCreated(issue, attachments, labels, p.CreatorType, actorID, opts)
+	s.captureCreatedAnalytics(issue, p.CreatorType, actorID, opts)
+	if !opts.SuppressRun && opts.AssignedAgentRunFireAt.IsZero() {
+		assignedTaskID = s.maybeEnqueueOnAssign(ctx, issue, p.CreatorType, actorID, opts.AssignedAgentRunFireAt)
+	}
+	// Creating an issue already assigned to an agent is the member delegating
+	// work. The run itself is attributed through the creator fallback, which
+	// system wakeups share, so record the action here, at the create, for both
+	// the immediate and the deferred (channel media) path.
+	if assignedTaskID.Valid && p.CreatorType == "member" && issue.AssigneeType.String == "agent" {
+		s.TaskService.RecordHumanDelegation(ctx, attribution.DirectHumanRun(p.CreatorID, attribution.EvidenceIssueAssignment, issue.ID))
+	}
+
+	return IssueCreateResult{Issue: issue, Attachments: attachments, Labels: labels, AssignedTaskID: assignedTaskID}, nil
+}
+
+// CreateIssueTx runs the issue-creation pipeline inside the caller's open
+// transaction and returns the created row and labels without committing,
+// publishing events, capturing analytics or enqueueing runs. Callers that own
+// the outer transaction (for example the collab split confirmation) use this
+// port so issue creation shares their atomicity while keeping the original
+// validation, numbering, property and permission semantics.
+func (s *IssueService) CreateIssueTx(ctx context.Context, tx pgx.Tx, p IssueCreateParams, opts IssueCreateOpts) (IssueCreateResult, error) {
+	if tx == nil {
+		return IssueCreateResult{}, errors.New("issue create transaction is required")
+	}
+	p.Title = util.SanitizeTextForPostgres(p.Title)
+	p.Description.String = util.SanitizeTextForPostgres(p.Description.String)
+	if err := fieldlimit.CheckIssueDescription(p.Description.String, ""); err != nil {
+		return IssueCreateResult{}, err
+	}
+	res, task, err := s.createIssueTxBody(ctx, tx, p, opts)
+	if err != nil {
+		return res, err
+	}
+	if task.ID.Valid {
+		res.AssignedTaskID = task.ID
+	}
+	return res, nil
+}
+
+func (s *IssueService) createIssueTxBody(ctx context.Context, tx pgx.Tx, p IssueCreateParams, opts IssueCreateOpts) (IssueCreateResult, db.AgentTaskQueue, error) {
 	qtx := s.Queries.WithTx(tx)
 	if len(p.BlockedBy) > 0 || p.Stage.Valid {
-		if err = qtx.LockIssueBlockerGraph(ctx, p.WorkspaceID); err != nil {
-			return IssueCreateResult{}, err
+		if err := qtx.LockIssueBlockerGraph(ctx, p.WorkspaceID); err != nil {
+			return IssueCreateResult{}, db.AgentTaskQueue{}, err
 		}
 	}
 
 	properties, err := validateIssueCreateProperties(ctx, tx, qtx, p.WorkspaceID, p.Properties)
 	if err != nil {
-		return IssueCreateResult{}, err
+		return IssueCreateResult{}, db.AgentTaskQueue{}, err
 	}
 
 	if p.SourceContext != nil {
@@ -313,26 +395,26 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			ID: p.SourceContext.SourceIssueID, WorkspaceID: p.WorkspaceID,
 		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return IssueCreateResult{}, ErrSourceIssueDeleted
+				return IssueCreateResult{}, db.AgentTaskQueue{}, ErrSourceIssueDeleted
 			}
-			return IssueCreateResult{}, fmt.Errorf("lock source issue: %w", err)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("lock source issue: %w", err)
 		}
 		locked, err := qtx.LockCommentAncestorPath(ctx, db.LockCommentAncestorPathParams{
 			CommentID: p.SourceContext.AnchorCommentID, WorkspaceID: p.WorkspaceID,
 			IssueID: p.SourceContext.SourceIssueID,
 		})
 		if err != nil {
-			return IssueCreateResult{}, fmt.Errorf("lock anchor comment thread: %w", err)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("lock anchor comment thread: %w", err)
 		}
 		if len(locked) == 0 {
-			return IssueCreateResult{}, ErrAnchorCommentDeleted
+			return IssueCreateResult{}, db.AgentTaskQueue{}, ErrAnchorCommentDeleted
 		}
 		current, err := BuildSourceContext(ctx, qtx, p.WorkspaceID, p.SourceContext.AnchorCommentID)
 		if err != nil {
-			return IssueCreateResult{}, err
+			return IssueCreateResult{}, db.AgentTaskQueue{}, err
 		}
 		if current.Digest != p.SourceContext.Digest {
-			return IssueCreateResult{}, ErrSourceContextChanged
+			return IssueCreateResult{}, db.AgentTaskQueue{}, ErrSourceContextChanged
 		}
 	}
 
@@ -344,7 +426,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	// before the custom-status guard below so that guard checks the status
 	// actually written.
 	if def, err := s.createWorkflow(ctx, qtx, p); err != nil {
-		return IssueCreateResult{}, err
+		return IssueCreateResult{}, db.AgentTaskQueue{}, err
 	} else if def != nil && def.Limits() && !def.Has(p.Status) {
 		p.Status = issueworkflow.StartStatus
 	}
@@ -358,13 +440,13 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	// never be archived, so the common path is unchanged. (MUL-6243)
 	if !issuestatus.IsBuiltIn(p.Status) {
 		if err := qtx.LockIssueStatusCatalogShared(ctx, p.WorkspaceID); err != nil {
-			return IssueCreateResult{}, err
+			return IssueCreateResult{}, db.AgentTaskQueue{}, err
 		}
 		if _, err := issuestatus.Resolve(ctx, qtx, p.WorkspaceID, p.Status); err != nil {
 			if errors.Is(err, issuestatus.ErrUnknownStatus) {
-				return IssueCreateResult{}, ErrIssueStatusUnavailable
+				return IssueCreateResult{}, db.AgentTaskQueue{}, ErrIssueStatusUnavailable
 			}
-			return IssueCreateResult{}, err
+			return IssueCreateResult{}, db.AgentTaskQueue{}, err
 		}
 	}
 
@@ -381,7 +463,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			WorkspaceID: p.WorkspaceID,
 		})
 		if err != nil || !parent.ID.Valid {
-			return IssueCreateResult{}, ErrParentIssueNotFound
+			return IssueCreateResult{}, db.AgentTaskQueue{}, ErrParentIssueNotFound
 		}
 		// Back-fill project from parent when the caller did not pin
 		// one explicitly. Matches the long-standing HTTP behavior: a
@@ -397,12 +479,12 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			WorkspaceID: p.WorkspaceID,
 		})
 		if err != nil {
-			return IssueCreateResult{}, ErrProjectNotFound
+			return IssueCreateResult{}, db.AgentTaskQueue{}, ErrProjectNotFound
 		}
 		// A sub-issue staying in its parent's archived project continues work
 		// already there; only filing new work into it is refused.
 		if project.ArchivedAt.Valid && projectID != parentProjectID {
-			return IssueCreateResult{}, ErrProjectArchived
+			return IssueCreateResult{}, db.AgentTaskQueue{}, ErrProjectArchived
 		}
 	}
 
@@ -412,21 +494,21 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	// echoed back as the authoritative snapshot in the result.
 	labels, err := validateIssueLabels(ctx, qtx, p.WorkspaceID, p.LabelIDs)
 	if err != nil {
-		return IssueCreateResult{}, err
+		return IssueCreateResult{}, db.AgentTaskQueue{}, err
 	}
 
 	duplicate, found, err := issueguard.LockAndFindActiveDuplicate(ctx, qtx, p.WorkspaceID, projectID, p.ParentIssueID, p.Title, p.AllowDuplicate)
 	if err != nil {
-		return IssueCreateResult{}, fmt.Errorf("duplicate guard: %w", err)
+		return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("duplicate guard: %w", err)
 	}
 	if found {
 		dup := duplicate
-		return IssueCreateResult{DuplicateIssue: &dup}, ErrActiveDuplicate
+		return IssueCreateResult{DuplicateIssue: &dup}, db.AgentTaskQueue{}, ErrActiveDuplicate
 	}
 
 	issueNumber, err := qtx.IncrementIssueCounter(ctx, p.WorkspaceID)
 	if err != nil {
-		return IssueCreateResult{}, fmt.Errorf("allocate issue number: %w", err)
+		return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("allocate issue number: %w", err)
 	}
 
 	// New issues sort to the top of their (workspace, status) column for
@@ -440,7 +522,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	// to the secondary ORDER BY key.
 	newPosition, err := issueposition.NextTopPosition(ctx, tx, p.WorkspaceID, p.Status)
 	if err != nil {
-		return IssueCreateResult{}, fmt.Errorf("next top position: %w", err)
+		return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("next top position: %w", err)
 	}
 
 	var issue db.Issue
@@ -452,7 +534,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 				OriginID: p.OriginID, CreatorID: p.CreatorID, WorkspaceID: p.WorkspaceID, OriginType: p.OriginType.String,
 			})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return IssueCreateResult{}, fmt.Errorf("resolve issue requester: %w", err)
+				return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("resolve issue requester: %w", err)
 			}
 		}
 		issue, err = qtx.CreateIssueWithOrigin(ctx, db.CreateIssueWithOriginParams{
@@ -508,27 +590,27 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		// otherwise claim it.
 		if errors.Is(err, pgx.ErrNoRows) && p.ParentIssueID.Valid {
 			if _, parentErr := qtx.GetIssue(ctx, p.ParentIssueID); errors.Is(parentErr, pgx.ErrNoRows) {
-				return IssueCreateResult{}, ErrParentIssueNotFound
+				return IssueCreateResult{}, db.AgentTaskQueue{}, ErrParentIssueNotFound
 			}
 		}
 		// The insert locks the project row and writes nothing when the project
 		// was deleted after the check above (MUL-11572).
 		if projectID.Valid && errors.Is(err, pgx.ErrNoRows) {
-			return IssueCreateResult{}, ErrProjectNotFound
+			return IssueCreateResult{}, db.AgentTaskQueue{}, ErrProjectNotFound
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.ConstraintName == "issue_properties_size_limit" {
-			return IssueCreateResult{}, ErrIssuePropertiesTooLarge
+			return IssueCreateResult{}, db.AgentTaskQueue{}, ErrIssuePropertiesTooLarge
 		}
 		// Typed before it is returned so both halves can act on it: Create decides
 		// whether to heal and retry, and the transport reports a board-integrity
 		// problem instead of a generic create failure.
-		return IssueCreateResult{}, classifyIssueNumberCollision(fmt.Errorf("create issue: %w", err), issueNumber)
+		return IssueCreateResult{}, db.AgentTaskQueue{}, classifyIssueNumberCollision(fmt.Errorf("create issue: %w", err), issueNumber)
 	}
 
 	for _, blockerID := range p.BlockedBy {
 		if err = AddIssueBlocker(ctx, qtx, p.WorkspaceID, issue.ID, blockerID, p.CreatorType, p.CreatorID); err != nil {
-			return IssueCreateResult{}, err
+			return IssueCreateResult{}, db.AgentTaskQueue{}, err
 		}
 	}
 	if p.PRAutoCompleteDisabled {
@@ -536,63 +618,63 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AutoCompleteDisabled: true,
 			UpdatedByType: pgtype.Text{String: p.CreatorType, Valid: true}, UpdatedByID: p.CreatorID,
 		}); err != nil {
-			return IssueCreateResult{}, fmt.Errorf("set issue PR auto-complete: %w", err)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("set issue PR auto-complete: %w", err)
 		}
 	}
 
 	if p.SourceContext != nil {
 		if _, err := PersistSourceContext(ctx, qtx, *p.SourceContext, issue.ID, pgtype.UUID{}); err != nil {
-			return IssueCreateResult{}, fmt.Errorf("persist source context: %w", err)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("persist source context: %w", err)
 		}
 	} else if p.OriginType.Valid && p.OriginType.String == "quick_create" && p.OriginID.Valid {
 		task, taskErr := qtx.GetAgentTaskInWorkspace(ctx, db.GetAgentTaskInWorkspaceParams{
 			ID: p.OriginID, WorkspaceID: p.WorkspaceID,
 		})
 		if taskErr != nil {
-			return IssueCreateResult{}, fmt.Errorf("load quick-create origin task: %w", taskErr)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("load quick-create origin task: %w", taskErr)
 		}
 		if p.CreatorType != "agent" || !p.CreatorID.Valid || p.CreatorID != task.AgentID {
-			return IssueCreateResult{}, errors.New("quick-create origin task does not belong to the creating agent")
+			return IssueCreateResult{}, db.AgentTaskQueue{}, errors.New("quick-create origin task does not belong to the creating agent")
 		}
 		var quickCreate QuickCreateContext
 		if err := json.Unmarshal(task.Context, &quickCreate); err != nil {
-			return IssueCreateResult{}, fmt.Errorf("decode quick-create origin context: %w", err)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("decode quick-create origin context: %w", err)
 		}
 		if quickCreate.Type != QuickCreateContextType {
-			return IssueCreateResult{}, errors.New("quick-create origin task has invalid context type")
+			return IssueCreateResult{}, db.AgentTaskQueue{}, errors.New("quick-create origin task has invalid context type")
 		}
 		contextWorkspaceID, parseErr := util.ParseUUID(quickCreate.WorkspaceID)
 		if parseErr != nil || contextWorkspaceID != p.WorkspaceID {
-			return IssueCreateResult{}, errors.New("quick-create origin context has invalid workspace")
+			return IssueCreateResult{}, db.AgentTaskQueue{}, errors.New("quick-create origin context has invalid workspace")
 		}
 		if quickCreate.SourceContextID != "" {
 			contextID, parseErr := util.ParseUUID(quickCreate.SourceContextID)
 			if parseErr != nil {
-				return IssueCreateResult{}, fmt.Errorf("invalid quick-create source context id: %w", parseErr)
+				return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("invalid quick-create source context id: %w", parseErr)
 			}
 			requesterID, parseErr := util.ParseUUID(quickCreate.RequesterID)
 			if parseErr != nil || !task.OriginatorUserID.Valid || requesterID != task.OriginatorUserID {
-				return IssueCreateResult{}, errors.New("quick-create source context has invalid requester")
+				return IssueCreateResult{}, db.AgentTaskQueue{}, errors.New("quick-create source context has invalid requester")
 			}
 			pending, pendingErr := qtx.GetPendingIssueSourceContextByOriginTask(ctx, db.GetPendingIssueSourceContextByOriginTaskParams{
 				WorkspaceID: p.WorkspaceID, OriginTaskID: task.ID,
 			})
 			if pendingErr != nil {
 				if errors.Is(pendingErr, pgx.ErrNoRows) {
-					return IssueCreateResult{}, ErrSourceContextAlreadyAttached
+					return IssueCreateResult{}, db.AgentTaskQueue{}, ErrSourceContextAlreadyAttached
 				}
-				return IssueCreateResult{}, fmt.Errorf("load pending quick-create source context: %w", pendingErr)
+				return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("load pending quick-create source context: %w", pendingErr)
 			}
 			if pending.ID != contextID || pending.CapturedByUserID != requesterID {
-				return IssueCreateResult{}, errors.New("quick-create source context ownership mismatch")
+				return IssueCreateResult{}, db.AgentTaskQueue{}, errors.New("quick-create source context ownership mismatch")
 			}
 			if _, attachErr := qtx.AttachIssueSourceContext(ctx, db.AttachIssueSourceContextParams{
 				IssueID: issue.ID, WorkspaceID: p.WorkspaceID, ID: contextID, OriginTaskID: task.ID,
 			}); attachErr != nil {
 				if errors.Is(attachErr, pgx.ErrNoRows) {
-					return IssueCreateResult{}, ErrSourceContextAlreadyAttached
+					return IssueCreateResult{}, db.AgentTaskQueue{}, ErrSourceContextAlreadyAttached
 				}
-				return IssueCreateResult{}, fmt.Errorf("attach quick-create source context: %w", attachErr)
+				return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("attach quick-create source context: %w", attachErr)
 			}
 		}
 	}
@@ -609,7 +691,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			LabelID:     label.ID,
 			WorkspaceID: p.WorkspaceID,
 		}); err != nil {
-			return IssueCreateResult{}, fmt.Errorf("attach issue label: %w", err)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("attach issue label: %w", err)
 		}
 	}
 
@@ -621,59 +703,11 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		//txconn:ignore a deferred task is created without the broadcast that would use the pool
 		assignedTask, err = s.TaskService.createDeferredChannelIssueTaskWithQueries(ctx, qtx, issue, opts.AssignedAgentRunFireAt)
 		if err != nil {
-			return IssueCreateResult{}, fmt.Errorf("create deferred channel issue task: %w", err)
+			return IssueCreateResult{}, db.AgentTaskQueue{}, fmt.Errorf("create deferred channel issue task: %w", err)
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return IssueCreateResult{}, fmt.Errorf("commit: %w", err)
-	}
-
-	attachments := s.linkAttachments(ctx, issue, p.AttachmentIDs)
-
-	actorID := opts.ActorID
-	if actorID == "" {
-		actorID = util.UUIDToString(issue.CreatorID)
-	}
-
-	var assignedTaskID pgtype.UUID
-	if !opts.SuppressRun && !opts.AssignedAgentRunFireAt.IsZero() {
-		assignedTaskID = assignedTask.ID
-		if assignedTaskID.Valid {
-			// The deferred task became durable with the issue at commit. Refresh the
-			// daemon's schedule only now so a wakeup can never race uncommitted data.
-			s.TaskService.notifyRuntimeMayHaveWork(assignedTask.RuntimeID, "")
-			if err := s.TaskService.hydrateDeferredChannelIssueTaskOverlay(ctx, assignedTask); err != nil {
-				// Runtime overlays are best-effort on every enqueue path. The task is
-				// already durable and safely deferred, so an optional integration
-				// failure must not turn a committed issue into a retry duplicate.
-				slog.Warn("hydrate deferred channel issue task overlay failed",
-					"issue_id", util.UUIDToString(issue.ID),
-					"task_id", util.UUIDToString(assignedTask.ID),
-					"error", err)
-			}
-		} else if s.shouldEnqueueSquadLeaderOnAssign(ctx, issue) {
-			// AssignedAgentRunFireAt currently belongs to channel /issue, which
-			// always resolves an agent assignee. Preserve the ordinary squad path
-			// for any future caller that supplies the option with a squad.
-			assignedTaskID = s.enqueueSquadLeaderTask(ctx, issue, pgtype.UUID{}, p.CreatorType, actorID)
-		}
-	}
-
-	s.publishIssueCreated(issue, attachments, labels, p.CreatorType, actorID, opts)
-	s.captureCreatedAnalytics(issue, p.CreatorType, actorID, opts)
-	if !opts.SuppressRun && opts.AssignedAgentRunFireAt.IsZero() {
-		assignedTaskID = s.maybeEnqueueOnAssign(ctx, issue, p.CreatorType, actorID, opts.AssignedAgentRunFireAt)
-	}
-	// Creating an issue already assigned to an agent is the member delegating
-	// work. The run itself is attributed through the creator fallback, which
-	// system wakeups share, so record the action here, at the create, for both
-	// the immediate and the deferred (channel media) path.
-	if assignedTaskID.Valid && p.CreatorType == "member" && issue.AssigneeType.String == "agent" {
-		s.TaskService.RecordHumanDelegation(ctx, attribution.DirectHumanRun(p.CreatorID, attribution.EvidenceIssueAssignment, issue.ID))
-	}
-
-	return IssueCreateResult{Issue: issue, Attachments: attachments, Labels: labels, AssignedTaskID: assignedTaskID}, nil
+	return IssueCreateResult{Issue: issue, Labels: labels}, assignedTask, nil
 }
 
 // validateIssueCreateProperties returns the canonical JSONB bag to put on the

@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/multica-ai/multica/server/internal/collab/notice"
 	"github.com/multica-ai/multica/server/internal/collab/trace"
 	"github.com/multica-ai/multica/server/internal/collabv1"
@@ -81,9 +85,10 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	epicStore := collabv1.NewPGEpicStoreWithTx(h.DB, h.TxStarter)
 	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
 	storyStore := collabv1.NewPGStoryStoreWithTx(h.DB, h.TxStarter)
-	collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
+	templateService := collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
+	handoverStore := collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter)
 	handoverService := collabv1.RegisterHandoverRoutes(h.CollabV1, collabv1.HandoverDeps{
-		Handovers:    collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter),
+		Handovers:    handoverStore,
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Notes:        noteStore,
@@ -137,6 +142,17 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Attachments: attachmentStore,
 		Stories:     storyStore,
 	})
+	storyUpstream := collabv1.NewPGStoryUpstreamPort(h.DB)
+	storyUpstreamForRoutes := collabv1.StoryIssuePort(storyUpstream)
+	var splitIssuePort *collabSplitIssuePort
+	splitIssueAvailable := h.IssueService != nil && h.DB != nil
+	if splitIssueAvailable {
+		splitIssuePort = newCollabSplitIssuePort(h)
+		storyUpstreamForRoutes = &collabStoryUpstream{
+			PGStoryUpstreamPort: storyUpstream,
+			creator:             splitIssuePort,
+		}
+	}
 	collabv1.RegisterStoryRoutes(h.CollabV1, collabv1.StoryDeps{
 		Stories:      storyStore,
 		Epics:        epicStore,
@@ -145,8 +161,142 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Planning:     collabv1.NewPGPlanningStore(h.DB),
-		Upstream:     collabv1.NewPGStoryUpstreamPort(h.DB),
+		Upstream:     storyUpstreamForRoutes,
+		UpstreamPG:   storyUpstream,
+		Tx:           h.TxStarter,
 	})
+	splitPolicyStore := collabv1.NewPGSplitPolicyStore(h.DB)
+	splitSync := collabv1.NewPGSplitSync(h.DB)
+	templateService.Policies = splitPolicyStore
+	splitBatches := collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter)
+	splitQueue := collabv1.NewPGSplitLayerQueue(h.DB)
+	splitGuard := collabv1.NewPGSplitClaimGuard(h.DB, h.TxStarter, h.splitClaimAuthorizer())
+	splitScheduler := collabv1.NewSplitScheduler(collabv1.SplitSchedulerDeps{
+		Batches: splitBatches,
+		Queue:   splitQueue,
+		Tasks:   splitCandidateTaskDispatcher{tasks: h.TaskService},
+		Audit:   auditSink,
+		AuthorizeDispatch: func(ctx context.Context, job collabv1.SplitLayerJob) *collabv1.Error {
+			return splitGuard.AuthorizeClaim(ctx, collabv1.SplitClaimInput{
+				TenantID:    job.TenantID,
+				WorkspaceID: job.WorkspaceID,
+				ProjectID:   job.ProjectID,
+				ScopeKind:   job.ScopeKind,
+				ScopeKey:    job.ScopeKey,
+				BatchID:     job.BatchID,
+				Step:        job.Step,
+				Attempt:     job.Attempt,
+				AgentID:     job.AgentID,
+				InitiatorID: job.Actor,
+			})
+		},
+	})
+	h.CollabSplitScheduler = splitScheduler
+	splitWriters := map[string]collabv1.SplitTargetWriter{
+		collabv1.SplitKindEpic:  collabv1.NewSplitEpicWriter(h.DB),
+		collabv1.SplitKindStory: collabv1.NewSplitStoryWriter(h.DB),
+	}
+	splitDeps := collabv1.SplitDeps{
+		Requirements:    reqStore,
+		Templates:       templateStore,
+		Reviews:         reviewStore,
+		Baselines:       baselineStore,
+		Handovers:       handoverStore,
+		Epics:           epicStore,
+		Stories:         storyStore,
+		Solutions:       solutionStore,
+		Attachments:     attachmentStore,
+		Policies:        splitPolicyStore,
+		Agents:          collabv1.NewPGSplitAgentDirectory(h.DB),
+		Capability:      collabv1.NewPGSplitAgentCapabilityChecker(h.DB),
+		WorkspaceConfig: collabv1.NewPGSplitWorkspaceConfigReader(h.DB),
+		Issues:          storyUpstream,
+		Audit:           auditSink,
+		Batches:         splitBatches,
+		Writers:         splitWriters,
+		Generator:       splitScheduler,
+		SourceLocker:    collabv1.NewPGSplitSourceLocker(h.DB),
+		IssueSupported: func() bool {
+			return splitIssueAvailable
+		},
+		Progress:  collabv1.NewPGSplitProgressReader(h.DB),
+		StateSync: splitSync,
+	}
+	if splitIssueAvailable {
+		splitWriters[collabv1.SplitKindIssue] = collabv1.NewSplitIssueWriter(h.DB, splitIssuePort)
+		splitWriters[collabv1.SplitKindSubIssue] = collabv1.NewSplitSubIssueWriter(h.DB, splitIssuePort)
+		splitDeps.IssueProjects = newCollabSplitIssueProjectGuard(h)
+	}
+	splitReplayStore := collabv1.NewPGSplitReplayStore(h.DB, h.TxStarter)
+	splitReplayWorker := collabv1.NewSplitReplayWorker(splitReplayStore, auditSink, nil)
+	splitReplayWorker.NotifyFailure = func(ctx context.Context, failure collabv1.SplitReplayFailure) error {
+		refs := map[string]any{}
+		if id := strings.TrimSpace(failure.BatchID); collabv1.ValidUUID(id) {
+			refs["batch_id"] = id
+		}
+		if id := strings.TrimSpace(failure.EventID); collabv1.ValidUUID(id) {
+			refs["event_id"] = id
+		}
+		if id := strings.TrimSpace(failure.SourceID); collabv1.ValidUUID(id) {
+			refs["source_id"] = id
+		}
+		payload := map[string]any{
+			"batch_id":      failure.BatchID,
+			"event_id":      failure.EventID,
+			"source_kind":   failure.SourceKind,
+			"source_id":     failure.SourceID,
+			"attempt":       failure.Attempt,
+			"failure_round": failure.Round,
+		}
+		if recipient := strings.TrimSpace(failure.RecipientID); collabv1.ValidUUID(recipient) {
+			payload["confirmed_by"] = recipient
+			payload["recipient_ids"] = []string{recipient}
+		}
+		switch failure.SourceKind {
+		case collabv1.SplitSourceRequirement:
+			if collabv1.ValidUUID(failure.SourceID) {
+				payload["requirement_id"] = failure.SourceID
+			}
+		case collabv1.SplitSourceStory:
+			if collabv1.ValidUUID(failure.SourceID) {
+				payload["story_id"] = failure.SourceID
+			}
+		case collabv1.SplitSourceEpic:
+			if collabv1.ValidUUID(failure.SourceID) {
+				payload["epic_id"] = failure.SourceID
+			}
+		}
+		entityType, entityID := "split_batch", strings.TrimSpace(failure.BatchID)
+		if !collabv1.ValidUUID(entityID) {
+			entityType, entityID = "split_event", strings.TrimSpace(failure.EventID)
+		}
+		round := failure.Round
+		if round <= 0 {
+			round = int64(failure.Attempt)
+		}
+		// Stable per original event and failure round: retries after a lost
+		// notification response reuse the event ID, so the trace store returns
+		// the existing sync.failed event and notice dedupe stays exactly-once.
+		failureEventID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("split-replay-failure|%s|%s|%d", failure.TenantID, failure.EventID, round))).String()
+		_, err := traceSvc.ReportFailure(ctx, trace.FailureReport{
+			EventID:    failureEventID,
+			Kind:       trace.FailureSyncFailed,
+			Source:     trace.SourceExecution,
+			Scope:      failure.Scope,
+			EntityType: entityType,
+			EntityID:   entityID,
+			Reason:     failure.Reason,
+			ErrorCode:  failure.ErrorCode,
+			Retryable:  failure.Retryable,
+			OccurredAt: failure.At,
+			Refs:       refs,
+			Payload:    payload,
+		})
+		return err
+	}
+	h.CollabSplitReplayWorker = splitReplayWorker
+	splitDeps.Replay = splitReplayStore
+	collabv1.RegisterSplitRoutes(h.CollabV1, splitDeps)
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()
 	h.CollabV1.RegisterPlanningRoutes()

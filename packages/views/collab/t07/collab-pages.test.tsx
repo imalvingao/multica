@@ -12,6 +12,10 @@ import {
   createSeedStories,
   type MockCollabServer,
 } from "@multica/core/collab/t07/mock";
+import {
+  createSplitMockServer,
+  type MockSplitServer,
+} from "@multica/core/collab/split";
 import type { Story } from "@multica/core/collab/t07/schema";
 import type { Agent, MemberWithUser } from "@multica/core/types";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
@@ -87,9 +91,12 @@ function makeAgent(id: string, name: string): Agent {
   } as unknown as Agent;
 }
 
-function install(server: MockCollabServer) {
+function install(server: MockCollabServer, split?: MockSplitServer) {
   setApiInstance({
-    request: (path: string, init?: RequestInit) => server.client.request(path, init),
+    request: (path: string, init?: RequestInit) =>
+      split && path.startsWith("/api/collab/v1/split")
+        ? split.client.request(path, init)
+        : server.client.request(path, init),
     listWorkspaces: async () => [
       {
         id: IDS.workspace,
@@ -808,5 +815,47 @@ describe("StoryDetailPage against the collab contract mock", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled(),
     );
+  });
+});
+
+
+describe("StoryDetailPage split entry (AC3 wiring)", () => {
+  it("shows append mode and opens the existing primary issue for a story with a main issue", async () => {
+    const collab = createCollabMockServer();
+    const split = createSplitMockServer();
+    install(collab, split);
+    renderPage(<StoryDetailPage storyId={IDS.story101} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Add sub-issues with AI" }),
+    ).toBeEnabled();
+    expect(screen.getByTestId("split-open-primary")).toHaveAttribute(
+      "href",
+      "/acme/issues/COLL-101",
+    );
+    const options = split.requests.find((request) =>
+      request.path.includes("/split/options"),
+    );
+    expect(options?.path).toContain(`kind=story`);
+    expect(options?.path).toContain(`id=${IDS.story101}`);
+    expect(options?.path).toContain(`existing_primary_id=${IDS.issue101}`);
+    expect(split.requests.filter((request) => request.method !== "GET")).toHaveLength(0);
+  });
+
+  it("shows main-issue creation for a story without a primary issue", async () => {
+    const collab = createCollabMockServer();
+    const split = createSplitMockServer();
+    install(collab, split);
+    renderPage(<StoryDetailPage storyId={IDS.story102} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Create main issue with AI" }),
+    ).toBeEnabled();
+    expect(screen.queryByTestId("split-open-primary")).toBeNull();
+    const options = split.requests.find((request) =>
+      request.path.includes("/split/options"),
+    );
+    expect(options?.path).toContain(`kind=story`);
+    expect(options?.path).not.toContain("existing_primary_id");
   });
 });

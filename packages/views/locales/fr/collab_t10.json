@@ -100,7 +100,8 @@
     "transitionAction": "Transiter",
     "readOnly": "Lecture seule",
     "previous": "Précédent",
-    "next": "Suivant"
+    "next": "Suivant",
+    "colDevStatus": "Statut de développement"
   },
   "create": {
     "title": "Nouvelle exigence",

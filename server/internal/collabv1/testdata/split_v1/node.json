@@ -1,0 +1,27 @@
+{
+  "local_id": "s1",
+  "parent_local_id": "e1",
+  "kind": "story",
+  "reason": "Can be accepted independently",
+  "fields": {
+    "title": "Filter by project",
+    "description": "Limit the list to the active project",
+    "criteria": [
+      "Only records from the active project are returned"
+    ],
+    "type": "user_story",
+    "priority": "high",
+    "owner": {
+      "type": "user",
+      "id": "50000000-0000-4000-8000-000000000001"
+    },
+    "followers": [
+      "50000000-0000-4000-8000-000000000002"
+    ],
+    "solution_refs": [
+      "60000000-0000-4000-8000-000000000001",
+      "60000000-0000-4000-8000-000000000002"
+    ],
+    "custom": {}
+  }
+}
