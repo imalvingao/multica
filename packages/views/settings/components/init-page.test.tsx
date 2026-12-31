@@ -1783,3 +1783,282 @@ describe("InitPage workspace model API choices in both layouts (DF)", () => {
     },
   );
 });
+
+const CF_SECRET_PATH = "/api/tenants/t1/model-api/secret";
+const CF_TEST_PATH = "/api/tenants/t1/model-api/test";
+
+function initStorageContains(value: string): boolean {
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index) ?? "";
+      if (key.includes(value)) return true;
+      if ((storage.getItem(key) ?? "").includes(value)) return true;
+    }
+  }
+  return false;
+}
+
+describe("InitPage model API credential version and probe in both layouts (CF)", () => {
+  it.each(["classic", "multica_v1"] as const)(
+    "C04F binds a credential version without retaining or persisting the input in the %s layout",
+    async (layout) => {
+      const user = userEvent.setup();
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      const versionId = "12345678-1234-4123-8123-123456789abc";
+      const plaintext = "sk-live-layout-secret";
+      const base = {
+        ...BF_TENANT_VIEW,
+        enabled: false,
+        available: false,
+        reason: "DISABLED",
+        secret_configured: false,
+      };
+      let secretPuts = 0;
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(base);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === CF_SECRET_PATH && init.method === "PUT") {
+          secretPuts += 1;
+          return Response.json({
+            ...base,
+            rev: 4,
+            generation: 3,
+            secret_configured: true,
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const input = screen.getByTestId("model-api-credential-input");
+      expect(input).toHaveValue("");
+
+      await user.type(input, plaintext);
+      await user.click(screen.getByTestId("model-api-credential-submit"));
+      expect(await screen.findByTestId("model-api-credential-invalid")).toBeInTheDocument();
+      expect(input).toHaveValue("");
+      expect(document.body.innerHTML).not.toContain(plaintext);
+      expect(initStorageContains(plaintext)).toBe(false);
+      expect(secretPuts).toBe(0);
+
+      await user.type(input, versionId);
+      await user.click(screen.getByTestId("model-api-credential-submit"));
+      const dialog = await screen.findByTestId("model-api-secret-dialog");
+      expect(input).toHaveValue("");
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(screen.queryByTestId("model-api-secret-dialog")).not.toBeInTheDocument();
+      });
+      expect(input).toHaveValue("");
+      expect(document.body.innerHTML).not.toContain(versionId);
+      expect(initStorageContains(versionId)).toBe(false);
+      expect(secretPuts).toBe(0);
+
+      await user.type(input, versionId);
+      await user.click(screen.getByTestId("model-api-credential-submit"));
+      await user.click(await screen.findByTestId("model-api-secret-confirm"));
+      await waitFor(() => expect(secretPuts).toBe(1));
+      expect(await screen.findByTestId("model-api-credential-status")).toHaveTextContent(
+        "Configured",
+      );
+      expect(
+        await screen.findByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Credential version bound");
+      const put = requests.find((request) => request.pathname === CF_SECRET_PATH)!;
+      expect(writeHeaders(put.init)["If-Match"]).toBe('"3"');
+      expect(writeHeaders(put.init)["Idempotency-Key"]).toMatch(INIT_UUID_RE);
+      expect(JSON.parse(String(put.init.body))).toEqual({ version_id: versionId });
+      expect(String(put.init.body)).not.toContain(plaintext);
+      expect(input).toHaveValue("");
+      expect(document.body.innerHTML).not.toContain(versionId);
+      expect(document.body.innerHTML).not.toContain(plaintext);
+      expect(initStorageContains(versionId)).toBe(false);
+      expect(initStorageContains(plaintext)).toBe(false);
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C03FC hides credential binding and probe from non-tenant administrators in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess({
+        canViewTenant: false,
+        canViewWorkspace: true,
+        canViewAny: true,
+      });
+      const requests = installModelApiWriteFetch((pathname) => {
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(
+        (await screen.findAllByText("Inherit enterprise default")).length,
+      ).toBeGreaterThan(0);
+      expect(screen.queryByTestId("model-api-credential-input")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("model-api-credential-submit")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("model-api-test-profile")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("model-api-test-button")).not.toBeInTheDocument();
+      expect(requests.map((request) => request.pathname)).toEqual([
+        "/api/workspaces/ws-1/model-api",
+      ]);
+      expect(
+        requests.filter((request) => (request.init.method ?? "GET") !== "GET"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C06F2 blocks testing while disabled and shows a safe timeout without resending in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      const disabled = {
+        ...BF_TENANT_VIEW,
+        enabled: false,
+        available: false,
+        reason: "DISABLED",
+      };
+      const requests = installModelApiWriteFetch((pathname) => {
+        if (pathname === "/api/tenants/t1/model-api") return Response.json(disabled);
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      expect(screen.getByTestId("model-api-test-button")).toBeDisabled();
+      expect(screen.getByTestId("model-api-test-blocked")).toHaveTextContent(
+        "Testing is unavailable while the model API is disabled. Enable it before testing.",
+      );
+      fireEvent.click(screen.getByTestId("model-api-test-button"));
+      expect(
+        requests.filter((request) => request.pathname === CF_TEST_PATH),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C06F2 shows a safe timeout reason and C06FC announces a single probe result in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      let posts = 0;
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(BF_TENANT_VIEW);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === CF_TEST_PATH && init.method === "POST") {
+          posts += 1;
+          return Response.json(
+            { code: "TIMEOUT", reason: "UPSTREAM", request_id: "req-cf-timeout" },
+            { status: 504 },
+          );
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const button = screen.getByTestId("model-api-test-button");
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(await screen.findByTestId("model-api-test-failure")).toHaveTextContent(
+        "Connection test failed: the connection test timed out. No automatic retry was sent.",
+      );
+      expect(
+        screen.getByTestId("model-api-editor-announce"),
+      ).toHaveTextContent(
+        "Connection test failed: the connection test timed out. No automatic retry was sent.",
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      expect(posts).toBe(1);
+      const post = requests.find((request) => request.pathname === CF_TEST_PATH)!;
+      expect(writeHeaders(post.init)["If-Match"]).toBe('"3"');
+      expect(writeHeaders(post.init)["Idempotency-Key"]).toMatch(INIT_UUID_RE);
+      expect(JSON.parse(String(post.init.body))).toEqual({ profile_id: "fast" });
+      expect(button).toBeEnabled();
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C06FC prevents double clicks and announces a successful probe in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      let posts = 0;
+      let resolveTest: ((response: Response) => void) | undefined;
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(BF_TENANT_VIEW);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === CF_TEST_PATH && init.method === "POST") {
+          posts += 1;
+          return new Promise<Response>((resolve) => {
+            resolveTest = resolve;
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const button = screen.getByTestId("model-api-test-button");
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(posts).toBe(1));
+      expect(button).toBeDisabled();
+      expect(button).toHaveTextContent("Testing connection...");
+      await act(async () => {
+        resolveTest?.(
+          Response.json({ ok: true, latency_ms: 88, request_id: "req-cf-ok" }),
+        );
+      });
+      expect(await screen.findByTestId("model-api-test-success")).toHaveTextContent(
+        "Connection test passed in 88 ms. Request ID: req-cf-ok",
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("model-api-editor-announce"),
+        ).toHaveTextContent(
+          "Connection test passed in 88 ms. Request ID: req-cf-ok",
+        );
+      });
+      expect(posts).toBe(1);
+      expect(
+        requests.filter((request) => request.pathname === CF_TEST_PATH),
+      ).toHaveLength(1);
+      expect(
+        requests.filter(
+          (request) =>
+            request.pathname === "/api/tenants/t1/model-api" &&
+            (request.init.method ?? "GET") !== "GET",
+        ),
+      ).toHaveLength(0);
+      expect(button).toBeEnabled();
+    },
+  );
+});

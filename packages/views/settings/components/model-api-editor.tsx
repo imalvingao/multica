@@ -5,9 +5,13 @@ import { useMutation } from "@tanstack/react-query";
 import {
   createModelApiIdempotencyKey,
   formatModelApiIfMatch,
+  isModelApiUuid,
+  MODEL_API_REASONS,
   modelApiApi,
   modelApiErrorInfo,
+  type ModelApiErrorInfo,
   type ModelApiProfileInput,
+  type ModelApiReason,
   type TenantModelApiSavePayload,
   type TenantModelApiView,
 } from "@multica/core/model-api";
@@ -469,6 +473,85 @@ type StateError =
   | { kind: "conflict" }
   | { kind: "refresh_failed" };
 
+/** Give the server's 5s probe a small margin before the client gives up. */
+const TEST_CLIENT_TIMEOUT_MS = 8000;
+
+/** Server request IDs are public support identifiers; ignore anything odd. */
+function safeRequestId(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9._:-]{1,64}$/.test(trimmed) ? trimmed : null;
+}
+
+function isModelApiReason(value: string | null): value is ModelApiReason {
+  return value !== null && (MODEL_API_REASONS as readonly string[]).includes(value);
+}
+
+type TestFailureKind =
+  | ModelApiReason
+  | "timeout"
+  | "rate_limited"
+  | "provider_failed"
+  | "dependency_unavailable"
+  | "unavailable"
+  | "conflict"
+  | "forbidden"
+  | "network"
+  | "invalid_profile"
+  | "generic";
+
+function classifyTestFailure(
+  info: ModelApiErrorInfo,
+  timedOut: boolean,
+): TestFailureKind {
+  if (timedOut || info.status === 504 || info.code === "TIMEOUT") {
+    return "timeout";
+  }
+  if (info.status === 429 || info.code === "RATE_LIMITED") {
+    return "rate_limited";
+  }
+  if (info.status === 502 || info.code === "PROVIDER_FAILED") {
+    return "provider_failed";
+  }
+  if (info.status === 503 || info.code === "DEPENDENCY_UNAVAILABLE") {
+    return "dependency_unavailable";
+  }
+  if (info.conflict) return "conflict";
+  if (isModelApiReason(info.reason)) return info.reason;
+  if (info.code === "INVALID_PROFILE") return "invalid_profile";
+  if (info.code === "INVALID_CONFIG" || info.code === "UNSAFE_ENDPOINT") {
+    return "INVALID";
+  }
+  if (info.status === 409 || info.code === "UNAVAILABLE") return "unavailable";
+  if (info.denied) return "forbidden";
+  if (info.status === 0) return "network";
+  return "generic";
+}
+
+type CredentialFeedback =
+  | { kind: "failed"; reason: ModelApiReason | null; requestId: string | null }
+  | { kind: "conflict" }
+  | { kind: "enabled" }
+  | { kind: "refresh_failed" };
+
+type TestFeedback =
+  | { state: "success"; latencyMs: number; requestId: string | null }
+  | { state: "failure"; kind: TestFailureKind; requestId: string | null };
+
+type CredentialBlocker = "not_configured" | "enabled" | "dirty" | "conflict";
+
+type TestBlocker =
+  | "not_configured"
+  | "dirty"
+  | "disabled"
+  | "conflict"
+  | "no_secret"
+  | "policy_denied"
+  | "no_egress"
+  | { reason: ModelApiReason }
+  | "unavailable"
+  | "no_profiles";
+
 export interface ModelApiEnterpriseEditorProps {
   userId: string;
   tenantId: string;
@@ -514,8 +597,37 @@ export function ModelApiEnterpriseEditor({
   const [stateRefreshing, setStateRefreshing] = useState(false);
   const [stateError, setStateError] = useState<StateError | null>(null);
 
+  // Credential version binding (§3.3). The typed version ID is transient: it
+  // is cleared on submit or cancel, never prefilled, and never persisted.
+  const [secretVersion, setSecretVersion] = useState("");
+  const [secretInvalid, setSecretInvalid] = useState(false);
+  const [secretFeedback, setSecretFeedback] = useState<CredentialFeedback | null>(
+    null,
+  );
+  const [secretConfirmOpen, setSecretConfirmOpen] = useState(false);
+  const [secretSubmitting, setSecretSubmitting] = useState(false);
+  const [secretRefreshing, setSecretRefreshing] = useState(false);
+
+  // Connection probe (§3.2). One fixed server-side call per click; no retry.
+  const [selectedProfileId, setSelectedProfileId] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<TestFeedback | null>(null);
+  const [testRefreshing, setTestRefreshing] = useState(false);
+  const [testRefreshFailed, setTestRefreshFailed] = useState(false);
+
   const pendingSaveRef = useRef<PendingSave | null>(null);
   const pendingStateRef = useRef<PendingState | null>(null);
+  const pendingSecretRef = useRef<{
+    versionId: string;
+    ifMatch: string;
+    idempotencyKey: string;
+  } | null>(null);
+  const secretSubmittingRef = useRef(false);
+  const testingRef = useRef(false);
+  const testAbortRef = useRef<AbortController | null>(null);
+  const testTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const lastViewRevRef = useRef(view.rev);
   const stateConfirmRevRef = useRef<number | null>(null);
   const profileKeyRef = useRef(0);
 
@@ -535,13 +647,50 @@ export function ModelApiEnterpriseEditor({
   // draft is never overwritten (412/refresh-and-compare handles that).
   useEffect(() => {
     if (view.rev <= baseView.rev) return;
-    if (dirty || saving || stateSaving) return;
+    if (dirty || saving || stateSaving || secretSubmitting) return;
     if (conflictState !== "none") return;
     setBaseView(view);
     setDraft(draftFromView(view));
     setErrors({});
     setSaveError(null);
-  }, [view, baseView.rev, dirty, saving, stateSaving, conflictState]);
+  }, [view, baseView.rev, dirty, saving, stateSaving, secretSubmitting, conflictState]);
+
+  // A newer saved projection invalidates probe and credential feedback from
+  // the previous revision; the transient version ID is always cleared.
+  useEffect(() => {
+    if (lastViewRevRef.current === view.rev) return;
+    lastViewRevRef.current = view.rev;
+    setSecretVersion("");
+    setSecretInvalid(false);
+    setSecretFeedback(null);
+    pendingSecretRef.current = null;
+    setTestFeedback(null);
+    setTestRefreshFailed(false);
+  }, [view.rev]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (testTimerRef.current) {
+        clearTimeout(testTimerRef.current);
+        testTimerRef.current = null;
+      }
+      testAbortRef.current?.abort();
+      testAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    setSecretVersion("");
+    setSecretInvalid(false);
+    setSecretFeedback(null);
+    setSecretConfirmOpen(false);
+    pendingSecretRef.current = null;
+    setTestFeedback(null);
+    setTestRefreshFailed(false);
+    setSelectedProfileId("");
+  }, [tenantId]);
 
   // A newer projection invalidates any activation confirmation or retry bound
   // to the previous revision. A stale retry must never send a new write.
@@ -591,6 +740,39 @@ export function ModelApiEnterpriseEditor({
       ),
   });
 
+  const secretMutation = useMutation({
+    retry: false,
+    mutationFn: (vars: {
+      versionId: string;
+      ifMatch: string;
+      idempotencyKey: string;
+    }) =>
+      modelApiApi.bindTenantSecret(
+        tenantId,
+        { version_id: vars.versionId },
+        { ifMatch: vars.ifMatch, idempotencyKey: vars.idempotencyKey },
+      ),
+  });
+
+  const testMutation = useMutation({
+    retry: false,
+    mutationFn: (vars: {
+      profileId: string;
+      ifMatch: string;
+      idempotencyKey: string;
+      signal?: AbortSignal;
+    }) =>
+      modelApiApi.testTenantProfile(
+        tenantId,
+        { profile_id: vars.profileId },
+        {
+          ifMatch: vars.ifMatch,
+          idempotencyKey: vars.idempotencyKey,
+          ...(vars.signal ? { signal: vars.signal } : {}),
+        },
+      ),
+  });
+
   const clearFieldErrors = (...keys: string[]) => {
     setErrors((current) => {
       let changed = false;
@@ -606,7 +788,7 @@ export function ModelApiEnterpriseEditor({
   };
 
   const mutationInFlight = () =>
-    savingRef.current || stateSavingRef.current;
+    savingRef.current || stateSavingRef.current || secretSubmittingRef.current;
 
   const markEdited = () => {
     setSaveError(null);
@@ -1080,9 +1262,64 @@ export function ModelApiEnterpriseEditor({
   const conflictBlocked = conflictState !== "none" || (serverAhead && dirty);
   const stateConflictBlocked =
     stateError?.kind === "conflict" || stateError?.kind === "refresh_failed";
+  const testableProfiles = useMemo(
+    () =>
+      view.profiles.filter(
+        (profile) => profile.enabled && profile.id.trim().length > 0,
+      ),
+    [view.profiles],
+  );
+  const effectiveTestProfileId = testableProfiles.some(
+    (profile) => profile.id === selectedProfileId,
+  )
+    ? selectedProfileId
+    : (testableProfiles[0]?.id ?? "");
+  const credentialBlocker: CredentialBlocker | null = !view.configured
+    ? "not_configured"
+    : view.enabled
+      ? "enabled"
+      : dirty
+        ? "dirty"
+        : conflictBlocked
+          ? "conflict"
+          : null;
+  const secretConflictPending =
+    secretFeedback?.kind === "conflict" ||
+    secretFeedback?.kind === "refresh_failed";
+  let testBlocker: TestBlocker | null = null;
+  if (!view.configured) testBlocker = "not_configured";
+  else if (!view.enabled) testBlocker = "disabled";
+  else if (dirty) testBlocker = "dirty";
+  else if (conflictBlocked) testBlocker = "conflict";
+  else if (!view.secret_configured) testBlocker = "no_secret";
+  else if (view.reason === "POLICY_DENIED") testBlocker = "policy_denied";
+  else if (!view.egress_permit) testBlocker = "no_egress";
+  else if (view.reason !== null) testBlocker = { reason: view.reason };
+  else if (!view.available) testBlocker = "unavailable";
+  else if (testableProfiles.length === 0) testBlocker = "no_profiles";
+  const testConflictPending =
+    testFeedback?.state === "failure" && testFeedback.kind === "conflict";
+  const credentialActionDisabled =
+    credentialBlocker !== null ||
+    secretConflictPending ||
+    saving ||
+    stateSaving ||
+    secretSubmitting ||
+    testing ||
+    secretRefreshing;
+  const testActionDisabled =
+    testBlocker !== null ||
+    testConflictPending ||
+    saving ||
+    stateSaving ||
+    secretSubmitting ||
+    testing ||
+    testRefreshing;
   const switchDisabled =
     saving ||
     stateSaving ||
+    secretSubmitting ||
+    testing ||
     dirty ||
     conflictBlocked ||
     stateConflictBlocked ||
@@ -1095,7 +1332,7 @@ export function ModelApiEnterpriseEditor({
       enableBlockerFor(view) !== null);
   const activationHintId = `${idBase}-activation-hint`;
   const showConflictAlert = conflictBlocked && conflictState !== "comparing";
-  const formLocked = saving || stateSaving;
+  const formLocked = saving || stateSaving || secretSubmitting;
 
   const saveFailureDetail = (failure: SaveFailure): string => {
     if (failure.status === 0) {
@@ -1111,6 +1348,433 @@ export function ModelApiEnterpriseEditor({
     });
   };
 
+  const reasonText = (reason: ModelApiReason): string => {
+    switch (reason) {
+      case "MISSING":
+        return t(($) => $.model_api.reasons.MISSING);
+      case "DISABLED":
+        return t(($) => $.model_api.reasons.DISABLED);
+      case "INVALID":
+        return t(($) => $.model_api.reasons.INVALID);
+      case "NO_SECRET":
+        return t(($) => $.model_api.reasons.NO_SECRET);
+      case "POLICY_DENIED":
+        return t(($) => $.model_api.reasons.POLICY_DENIED);
+      case "STALE":
+        return t(($) => $.model_api.reasons.STALE);
+      case "NO_BINDING":
+        return t(($) => $.model_api.reasons.NO_BINDING);
+      case "LIMIT":
+        return t(($) => $.model_api.reasons.LIMIT);
+      case "UPSTREAM":
+        return t(($) => $.model_api.reasons.UPSTREAM);
+    }
+  };
+
+  const failureText = (kind: TestFailureKind): string => {
+    if (isModelApiReason(kind)) return reasonText(kind);
+    switch (kind) {
+      case "timeout":
+        return t(($) => $.model_api.test.failures.timeout);
+      case "rate_limited":
+        return t(($) => $.model_api.test.failures.rate_limited);
+      case "provider_failed":
+        return t(($) => $.model_api.test.failures.provider_failed);
+      case "dependency_unavailable":
+        return t(($) => $.model_api.test.failures.dependency_unavailable);
+      case "unavailable":
+        return t(($) => $.model_api.test.failures.unavailable);
+      case "conflict":
+        return t(($) => $.model_api.test.failures.conflict);
+      case "forbidden":
+        return t(($) => $.model_api.test.failures.forbidden);
+      case "network":
+        return t(($) => $.model_api.test.failures.network);
+      case "invalid_profile":
+        return t(($) => $.model_api.test.failures.invalid_profile);
+      case "generic":
+        return t(($) => $.model_api.test.failures.generic);
+    }
+  };
+
+  const credentialBlockerText = (value: CredentialBlocker): string => {
+    switch (value) {
+      case "not_configured":
+        return t(($) => $.model_api.credential.blocked_not_configured);
+      case "enabled":
+        return t(($) => $.model_api.credential.blocked_enabled);
+      case "dirty":
+        return t(($) => $.model_api.credential.blocked_dirty);
+      case "conflict":
+        return t(($) => $.model_api.credential.blocked_conflict);
+    }
+  };
+
+  const testBlockerText = (value: TestBlocker): string => {
+    if (typeof value === "object") {
+      return t(($) => $.model_api.test.blocked_reason, {
+        reason: reasonText(value.reason),
+      });
+    }
+    switch (value) {
+      case "not_configured":
+        return t(($) => $.model_api.test.blocked_not_configured);
+      case "disabled":
+        return t(($) => $.model_api.test.blocked_disabled);
+      case "dirty":
+        return t(($) => $.model_api.test.blocked_dirty);
+      case "conflict":
+        return t(($) => $.model_api.test.blocked_conflict);
+      case "no_secret":
+        return t(($) => $.model_api.test.blocked_no_secret);
+      case "policy_denied":
+        return t(($) => $.model_api.test.blocked_policy_denied);
+      case "no_egress":
+        return t(($) => $.model_api.test.blocked_no_egress);
+      case "unavailable":
+        return t(($) => $.model_api.test.blocked_unavailable);
+      case "no_profiles":
+        return t(($) => $.model_api.test.blocked_no_profiles);
+    }
+  };
+
+  const resetCredentialInput = () => {
+    setSecretVersion("");
+    setSecretInvalid(false);
+  };
+
+  const openCredentialConfirm = () => {
+    if (
+      secretSubmittingRef.current ||
+      savingRef.current ||
+      stateSavingRef.current ||
+      testingRef.current ||
+      secretRefreshing
+    ) {
+      return;
+    }
+    if (credentialBlocker !== null || secretConflictPending) return;
+    const trimmed = secretVersion.trim();
+    // The typed value never stays in the DOM after submit or cancel.
+    resetCredentialInput();
+    if (!isModelApiUuid(trimmed)) {
+      setSecretFeedback(null);
+      setSecretInvalid(true);
+      setAnnouncement(t(($) => $.model_api.announce.credential_invalid));
+      return;
+    }
+    setSecretFeedback(null);
+    pendingSecretRef.current = {
+      versionId: trimmed,
+      ifMatch: formatModelApiIfMatch(view.rev),
+      idempotencyKey: createModelApiIdempotencyKey(),
+    };
+    setSecretConfirmOpen(true);
+  };
+
+  const closeCredentialConfirm = () => {
+    if (secretSubmittingRef.current) return;
+    pendingSecretRef.current = null;
+    resetCredentialInput();
+    setSecretConfirmOpen(false);
+  };
+
+  const confirmCredentialBind = () => {
+    if (
+      secretSubmittingRef.current ||
+      savingRef.current ||
+      stateSavingRef.current
+    ) {
+      return;
+    }
+    const pending = pendingSecretRef.current;
+    if (!pending) return;
+    if (pending.ifMatch !== formatModelApiIfMatch(view.rev)) {
+      pendingSecretRef.current = null;
+      setSecretConfirmOpen(false);
+      setSecretFeedback({ kind: "conflict" });
+      setAnnouncement(t(($) => $.model_api.announce.credential_conflict));
+      return;
+    }
+    if (view.enabled) {
+      pendingSecretRef.current = null;
+      setSecretConfirmOpen(false);
+      setSecretFeedback({ kind: "enabled" });
+      setAnnouncement(t(($) => $.model_api.announce.credential_failed));
+      return;
+    }
+    secretSubmittingRef.current = true;
+    setSecretSubmitting(true);
+    setSecretFeedback(null);
+    setAnnouncement(t(($) => $.model_api.announce.credential_binding));
+    secretMutation.mutateAsync(pending).then(
+      (updated) => {
+        secretSubmittingRef.current = false;
+        if (!mountedRef.current) return;
+        setSecretSubmitting(false);
+        pendingSecretRef.current = null;
+        setSecretConfirmOpen(false);
+        resetCredentialInput();
+        setSecretFeedback(null);
+        onSaved(updated);
+        if (!dirty) {
+          setBaseView(updated);
+          setDraft(draftFromView(updated));
+          setErrors({});
+          setSaveError(null);
+          setSaveStatus("idle");
+          setConflictState("none");
+          setLatestForCompare(null);
+        }
+        setAnnouncement(t(($) => $.model_api.announce.credential_bound));
+      },
+      (error: unknown) => {
+        secretSubmittingRef.current = false;
+        if (!mountedRef.current) return;
+        setSecretSubmitting(false);
+        pendingSecretRef.current = null;
+        setSecretConfirmOpen(false);
+        resetCredentialInput();
+        const info = modelApiErrorInfo(error);
+        if (info.denied) {
+          setSecretFeedback(null);
+          setAnnouncement(t(($) => $.model_api.announce.credential_failed));
+          onForbidden();
+          return;
+        }
+        if (info.conflict) {
+          setSecretFeedback({ kind: "conflict" });
+          setAnnouncement(t(($) => $.model_api.announce.credential_conflict));
+          return;
+        }
+        if (info.status === 409 || info.code === "UNAVAILABLE") {
+          setSecretFeedback({ kind: "enabled" });
+          setAnnouncement(t(($) => $.model_api.announce.credential_failed));
+          return;
+        }
+        setSecretFeedback({
+          kind: "failed",
+          reason: isModelApiReason(info.reason) ? info.reason : null,
+          requestId: safeRequestId(info.requestId),
+        });
+        setAnnouncement(t(($) => $.model_api.announce.credential_failed));
+      },
+    );
+  };
+
+  const refreshCredentialConflict = () => {
+    if (
+      secretRefreshing ||
+      saving ||
+      stateSaving ||
+      secretSubmitting ||
+      testing
+    ) {
+      return;
+    }
+    setSecretRefreshing(true);
+    setAnnouncement(t(($) => $.model_api.announce.credential_refreshing));
+    void onRefresh().then(
+      (latest) => {
+        if (!mountedRef.current) return;
+        setSecretRefreshing(false);
+        if (!latest) {
+          setSecretFeedback({ kind: "refresh_failed" });
+          setAnnouncement(t(($) => $.model_api.announce.refresh_failed));
+          return;
+        }
+        if (!dirty) {
+          setBaseView(latest);
+          setDraft(draftFromView(latest));
+          setErrors({});
+          setSaveError(null);
+          setConflictState("none");
+          setLatestForCompare(null);
+        }
+        pendingSecretRef.current = null;
+        setSecretFeedback(null);
+        resetCredentialInput();
+        setAnnouncement(t(($) => $.model_api.announce.credential_refreshed));
+      },
+      () => {
+        if (!mountedRef.current) return;
+        setSecretRefreshing(false);
+        setSecretFeedback({ kind: "refresh_failed" });
+        setAnnouncement(t(($) => $.model_api.announce.refresh_failed));
+      },
+    );
+  };
+
+  const runTest = () => {
+    if (
+      testingRef.current ||
+      savingRef.current ||
+      stateSavingRef.current ||
+      secretSubmittingRef.current
+    ) {
+      return;
+    }
+    if (
+      testBlocker !== null ||
+      testConflictPending ||
+      testRefreshing ||
+      testActionDisabled
+    ) {
+      return;
+    }
+    const profileId = effectiveTestProfileId;
+    if (!profileId) return;
+    const ifMatch = formatModelApiIfMatch(view.rev);
+    const idempotencyKey = createModelApiIdempotencyKey();
+    testingRef.current = true;
+    setTesting(true);
+    setTestFeedback(null);
+    setTestRefreshFailed(false);
+    setAnnouncement(t(($) => $.model_api.announce.test_started));
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    testAbortRef.current = controller;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (apply: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null && testTimerRef.current === timer) {
+        clearTimeout(timer);
+        testTimerRef.current = null;
+      }
+      testAbortRef.current = null;
+      testingRef.current = false;
+      if (!mountedRef.current) return;
+      setTesting(false);
+      apply();
+    };
+    timer = setTimeout(() => {
+      controller?.abort();
+      finish(() => {
+        setTestFeedback({ state: "failure", kind: "timeout", requestId: null });
+        setAnnouncement(
+          t(($) => $.model_api.test.result_failure, {
+            reason: failureText("timeout"),
+          }),
+        );
+      });
+    }, TEST_CLIENT_TIMEOUT_MS);
+    testTimerRef.current = timer;
+    testMutation
+      .mutateAsync({
+        profileId,
+        ifMatch,
+        idempotencyKey,
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      .then(
+        (result) => {
+          if (settled) return;
+          if (result.ok) {
+            const latencyMs =
+              Number.isFinite(result.latency_ms) && result.latency_ms >= 0
+                ? Math.round(result.latency_ms)
+                : 0;
+            const requestId = safeRequestId(result.request_id);
+            finish(() => {
+              setTestFeedback({ state: "success", latencyMs, requestId });
+              setAnnouncement(
+                requestId
+                  ? t(($) => $.model_api.test.result_success, {
+                      ms: latencyMs,
+                      requestId,
+                    })
+                  : t(($) => $.model_api.test.result_success_no_request, {
+                      ms: latencyMs,
+                    }),
+              );
+            });
+            return;
+          }
+          const requestId = safeRequestId(result.request_id);
+          finish(() => {
+            setTestFeedback({ state: "failure", kind: "generic", requestId });
+            setAnnouncement(
+              t(($) => $.model_api.test.result_failure, {
+                reason: failureText("generic"),
+              }),
+            );
+          });
+        },
+        (error: unknown) => {
+          if (settled) return;
+          const info = modelApiErrorInfo(error);
+          if (info.denied) {
+            finish(() => {
+              setTestFeedback(null);
+              setAnnouncement(
+                t(($) => $.model_api.test.result_failure, {
+                  reason: failureText("forbidden"),
+                }),
+              );
+              onForbidden();
+            });
+            return;
+          }
+          const kind = classifyTestFailure(info, false);
+          const requestId = safeRequestId(info.requestId);
+          finish(() => {
+            setTestFeedback({ state: "failure", kind, requestId });
+            setAnnouncement(
+              kind === "conflict"
+                ? t(($) => $.model_api.announce.test_conflict)
+                : t(($) => $.model_api.test.result_failure, {
+                    reason: failureText(kind),
+                  }),
+            );
+          });
+        },
+      );
+  };
+
+  const refreshTestConflict = () => {
+    if (
+      testRefreshing ||
+      saving ||
+      stateSaving ||
+      secretSubmitting ||
+      testing
+    ) {
+      return;
+    }
+    setTestRefreshing(true);
+    setTestRefreshFailed(false);
+    setAnnouncement(t(($) => $.model_api.announce.refreshing));
+    void onRefresh().then(
+      (latest) => {
+        if (!mountedRef.current) return;
+        setTestRefreshing(false);
+        if (!latest) {
+          setTestRefreshFailed(true);
+          setAnnouncement(t(($) => $.model_api.announce.refresh_failed));
+          return;
+        }
+        if (!dirty) {
+          setBaseView(latest);
+          setDraft(draftFromView(latest));
+          setErrors({});
+          setSaveError(null);
+          setConflictState("none");
+          setLatestForCompare(null);
+        }
+        setTestFeedback(null);
+        setAnnouncement(t(($) => $.model_api.announce.loaded));
+      },
+      () => {
+        if (!mountedRef.current) return;
+        setTestRefreshing(false);
+        setTestRefreshFailed(true);
+        setAnnouncement(t(($) => $.model_api.announce.refresh_failed));
+      },
+    );
+  };
+
   const comparison = useMemo(
     () =>
       conflictState === "comparing" && latestForCompare
@@ -1120,6 +1784,8 @@ export function ModelApiEnterpriseEditor({
   );
 
   const baseUrlId = `${idBase}-base-url`;
+  const credentialInputId = `${idBase}-credential-version`;
+  const testProfileId = `${idBase}-test-profile`;
   const environmentId = `${idBase}-environment`;
   const limitIds: Record<keyof LimitsDraft, string> = {
     max_concurrency: `${idBase}-limit-concurrency`,
@@ -1951,6 +2617,316 @@ export function ModelApiEnterpriseEditor({
         </div>
       </form>
 
+      <SettingsCard>
+        <div className="px-4 py-3" data-testid="model-api-credential-card">
+          <div className="text-label font-medium text-foreground">
+            {t(($) => $.model_api.credential.title)}
+          </div>
+          <div className="mt-0.5 text-caption leading-4 text-muted-foreground">
+            {t(($) => $.model_api.credential.description)}
+          </div>
+        </div>
+        <SettingsRow label={t(($) => $.model_api.connection.secret)}>
+          <span
+            className="text-label text-foreground"
+            data-testid="model-api-credential-status"
+          >
+            {view.secret_configured
+              ? t(($) => $.model_api.connection.secret_configured)
+              : t(($) => $.model_api.connection.secret_not_configured)}
+          </span>
+        </SettingsRow>
+        <FormRow
+          id={credentialInputId}
+          label={t(($) => $.model_api.credential.label)}
+          error={
+            secretInvalid ? (
+              <span data-testid="model-api-credential-invalid">
+                {t(($) => $.model_api.credential.invalid)}
+              </span>
+            ) : null
+          }
+        >
+          <Input
+            id={credentialInputId}
+            type="text"
+            value={secretVersion}
+            disabled={credentialActionDisabled || secretConflictPending}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-1p-ignore
+            data-lpignore="true"
+            onChange={(event) => {
+              if (credentialActionDisabled || secretConflictPending) return;
+              setSecretVersion(event.target.value);
+              if (secretInvalid) setSecretInvalid(false);
+            }}
+            aria-invalid={secretInvalid ? true : undefined}
+            aria-describedby={
+              secretInvalid ? `${credentialInputId}-error` : undefined
+            }
+            data-testid="model-api-credential-input"
+            data-field="secret_version_id"
+          />
+        </FormRow>
+        <div className="px-4 pb-3 text-caption leading-5 text-muted-foreground">
+          {t(($) => $.model_api.credential.hint)}
+        </div>
+        {credentialBlocker !== null ? (
+          <div
+            data-testid="model-api-credential-blocked"
+            className="flex items-start gap-2 px-4 py-3 text-caption leading-5 text-muted-foreground"
+          >
+            <AlertTriangle
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-destructive"
+            />
+            <span>{credentialBlockerText(credentialBlocker)}</span>
+          </div>
+        ) : null}
+        {secretFeedback ? (
+          secretFeedback.kind === "conflict" ||
+          secretFeedback.kind === "refresh_failed" ? (
+            <div
+              role="alert"
+              data-testid="model-api-credential-conflict"
+              className="flex min-h-14 items-center justify-between gap-3 px-4 py-3"
+            >
+              <div className="flex min-w-0 items-start gap-2 text-label text-foreground">
+                <AlertCircle
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0 text-destructive"
+                />
+                <span className="min-w-0 text-pretty">
+                  {secretFeedback.kind === "conflict"
+                    ? t(($) => $.model_api.credential.conflict)
+                    : t(($) => $.model_api.credential.refresh_failed)}
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={secretRefreshing}
+                onClick={refreshCredentialConflict}
+                data-testid="model-api-credential-refresh"
+              >
+                {secretRefreshing
+                  ? t(($) => $.model_api.credential.refreshing)
+                  : t(($) => $.model_api.credential.refresh)}
+              </Button>
+            </div>
+          ) : (
+            <div
+              role="alert"
+              data-testid="model-api-credential-error"
+              className="flex items-start gap-2 px-4 py-3 text-label text-foreground"
+            >
+              <AlertCircle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0 text-destructive"
+              />
+              <div className="min-w-0">
+                <div className="text-pretty">
+                  {secretFeedback.kind === "enabled"
+                    ? t(($) => $.model_api.credential.enabled)
+                    : secretFeedback.kind === "failed"
+                      ? secretFeedback.reason
+                        ? t(($) => $.model_api.credential.failed_reason, {
+                            reason: reasonText(secretFeedback.reason),
+                          })
+                        : t(($) => $.model_api.credential.failed)
+                      : null}
+                </div>
+                {secretFeedback.kind === "failed" &&
+                secretFeedback.requestId ? (
+                  <div className="mt-0.5 text-caption leading-5 text-muted-foreground">
+                    {t(($) => $.model_api.editor.request_id, {
+                      requestId: secretFeedback.requestId,
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )
+        ) : null}
+        <div className="flex justify-end px-4 py-3">
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={credentialActionDisabled}
+            onClick={openCredentialConfirm}
+            data-testid="model-api-credential-submit"
+          >
+            {secretSubmitting ? (
+              <Loader2
+                className="size-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : null}
+            {view.secret_configured
+              ? t(($) => $.model_api.credential.replace)
+              : t(($) => $.model_api.credential.submit)}
+          </Button>
+        </div>
+      </SettingsCard>
+
+      <SettingsCard>
+        <div className="px-4 py-3" data-testid="model-api-test-card">
+          <div className="text-label font-medium text-foreground">
+            {t(($) => $.model_api.test.title)}
+          </div>
+          <div className="mt-0.5 text-caption leading-4 text-muted-foreground">
+            {t(($) => $.model_api.test.description)}
+          </div>
+        </div>
+        <FormRow
+          id={testProfileId}
+          label={t(($) => $.model_api.test.profile_label)}
+        >
+          <select
+            id={testProfileId}
+            value={effectiveTestProfileId}
+            disabled={
+              saving ||
+              stateSaving ||
+              secretSubmitting ||
+              testing ||
+              testConflictPending ||
+              testRefreshing
+            }
+            onChange={(event) => setSelectedProfileId(event.target.value)}
+            data-testid="model-api-test-profile"
+            className="h-8 w-full rounded-input border border-input bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {testableProfiles.length === 0 ? (
+              <option value="">
+                {t(($) => $.model_api.editor.default_none)}
+              </option>
+            ) : (
+              testableProfiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {t(($) => $.model_api.test.profile_option, {
+                    label: profile.label.trim() || profile.id,
+                    id: profile.id,
+                  })}
+                </option>
+              ))
+            )}
+          </select>
+        </FormRow>
+        {testBlocker !== null ? (
+          <div
+            data-testid="model-api-test-blocked"
+            className="flex items-start gap-2 px-4 py-3 text-caption leading-5 text-muted-foreground"
+          >
+            <AlertTriangle
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-destructive"
+            />
+            <span>{testBlockerText(testBlocker)}</span>
+          </div>
+        ) : null}
+        {testFeedback ? (
+          <div
+            data-testid="model-api-test-result"
+            role="group"
+            aria-label={t(($) => $.model_api.test.title)}
+            className="space-y-1 px-4 py-3"
+          >
+            {testFeedback.state === "success" ? (
+              <div
+                data-testid="model-api-test-success"
+                className="text-label text-foreground"
+              >
+                <span className="text-pretty">
+                  {testFeedback.requestId
+                    ? t(($) => $.model_api.test.result_success, {
+                        ms: testFeedback.latencyMs,
+                        requestId: testFeedback.requestId,
+                      })
+                    : t(($) => $.model_api.test.result_success_no_request, {
+                        ms: testFeedback.latencyMs,
+                      })}
+                </span>
+              </div>
+            ) : (
+              <div className="flex min-h-10 items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2 text-label text-foreground">
+                  <AlertCircle
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-destructive"
+                  />
+                  <div className="min-w-0">
+                    <div
+                      data-testid="model-api-test-failure"
+                      className="text-pretty"
+                    >
+                      {t(($) => $.model_api.test.result_failure, {
+                        reason: failureText(testFeedback.kind),
+                      })}
+                    </div>
+                    {testFeedback.requestId ? (
+                      <div
+                        data-testid="model-api-test-request-id"
+                        className="mt-0.5 text-caption leading-5 text-muted-foreground"
+                      >
+                        {t(($) => $.model_api.editor.request_id, {
+                          requestId: testFeedback.requestId,
+                        })}
+                      </div>
+                    ) : null}
+                    {testFeedback.kind === "conflict" &&
+                    testRefreshFailed ? (
+                      <div className="mt-0.5 text-caption leading-5 text-muted-foreground">
+                        {t(($) => $.model_api.test.refresh_failed)}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                {testFeedback.kind === "conflict" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={testRefreshing}
+                    onClick={refreshTestConflict}
+                    data-testid="model-api-test-refresh"
+                  >
+                    {testRefreshing
+                      ? t(($) => $.model_api.test.refreshing)
+                      : t(($) => $.model_api.test.refresh)}
+                  </Button>
+                ) : null}
+              </div>
+            )}
+          </div>
+        ) : null}
+        <div className="flex justify-end px-4 py-3">
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={testActionDisabled}
+            onClick={runTest}
+            data-testid="model-api-test-button"
+          >
+            {testing ? (
+              <Loader2
+                className="size-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : null}
+            {testing
+              ? t(($) => $.model_api.test.testing)
+              : t(($) => $.model_api.test.submit)}
+          </Button>
+        </div>
+      </SettingsCard>
+
       <ConfirmDialog
         open={confirmSaveOpen}
         onOpenChange={(open) => {
@@ -2040,6 +3016,52 @@ export function ModelApiEnterpriseEditor({
         testId="model-api-state-dialog"
         confirmTestId="model-api-state-confirm"
       />
+
+      <ConfirmDialog
+        open={secretConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            closeCredentialConfirm();
+            return;
+          }
+          setSecretConfirmOpen(true);
+        }}
+        title={
+          view.secret_configured
+            ? t(($) => $.model_api.credential.confirm_title_replace)
+            : t(($) => $.model_api.credential.confirm_title_set)
+        }
+        description={
+          view.secret_configured
+            ? t(($) => $.model_api.credential.confirm_description_replace)
+            : t(($) => $.model_api.credential.confirm_description_set)
+        }
+        confirmLabel={
+          view.secret_configured
+            ? t(($) => $.model_api.credential.confirm_replace_button)
+            : t(($) => $.model_api.credential.confirm_button)
+        }
+        cancelLabel={t(($) => $.model_api.editor.cancel)}
+        pending={secretSubmitting}
+        onConfirm={confirmCredentialBind}
+        testId="model-api-secret-dialog"
+        confirmTestId="model-api-secret-confirm"
+      >
+        <ul
+          className="space-y-1 text-caption leading-5 text-muted-foreground"
+          data-testid="model-api-secret-impact"
+        >
+          <li>{t(($) => $.model_api.credential.confirm_impact_tenant)}</li>
+          <li data-testid="model-api-secret-impact-disabled">
+            {t(($) => $.model_api.credential.confirm_impact_disabled)}
+          </li>
+          {view.secret_configured ? (
+            <li data-testid="model-api-secret-impact-rotation">
+              {t(($) => $.model_api.credential.confirm_impact_rotation)}
+            </li>
+          ) : null}
+        </ul>
+      </ConfirmDialog>
     </div>
   );
 }

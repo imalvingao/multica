@@ -8,6 +8,7 @@ import {
   clearModelApiQuery,
   createModelApiIdempotencyKey,
   formatModelApiIfMatch,
+  isModelApiUuid,
   modelApiApi,
   modelApiErrorInfo,
   modelApiKeys,
@@ -372,6 +373,160 @@ describe("modelApi writes", () => {
       code: null,
       conflict: false,
       denied: false,
+      transient: true,
+    });
+  });
+
+  it("validates credential version IDs as UUIDs before any request", () => {
+    expect(isModelApiUuid("12345678-1234-4123-8123-123456789abc")).toBe(true);
+    expect(isModelApiUuid(" 12345678-1234-4123-8123-123456789ABC ")).toBe(true);
+    expect(isModelApiUuid("sk-live-secret-value")).toBe(false);
+    expect(isModelApiUuid("")).toBe(false);
+    expect(isModelApiUuid("12345678-1234-4123-8123-123456789ab")).toBe(false);
+    expect(isModelApiUuid("12345678-1234-4123-8123-123456789abc extra")).toBe(false);
+  });
+
+  it("binds a credential version with PUT /secret, If-Match, Idempotency-Key and only version_id", async () => {
+    const versionId = "12345678-1234-4123-8123-123456789abc";
+    const controller = new AbortController();
+    const { requests } = installFetch(
+      Response.json({ ...TENANT_VIEW, enabled: false, rev: 4, secret_configured: true }),
+    );
+    const result = await modelApiApi.bindTenantSecret(
+      "t 1",
+      { version_id: versionId },
+      {
+        ifMatch: formatModelApiIfMatch(3),
+        idempotencyKey: "33333333-3333-4333-8333-333333333333",
+        signal: controller.signal,
+      },
+    );
+    expect(result).toMatchObject({
+      enabled: false,
+      rev: 4,
+      secret_configured: true,
+    });
+    expect(requests).toHaveLength(1);
+    expect(new URL(requests[0]!.url).pathname).toBe(
+      "/api/tenants/t%201/model-api/secret",
+    );
+    expect(requests[0]!.init.method).toBe("PUT");
+    expect(requests[0]!.init.headers).toMatchObject({
+      "If-Match": '"3"',
+      "Idempotency-Key": "33333333-3333-4333-8333-333333333333",
+      "Content-Type": "application/json",
+    });
+    expect(requests[0]!.init.signal).toBe(controller.signal);
+    const body = JSON.parse(String(requests[0]!.init.body));
+    expect(body).toEqual({ version_id: versionId });
+    expect(Object.keys(body)).toEqual(["version_id"]);
+  });
+
+  it("falls back to an empty tenant projection when the secret binding response is malformed", async () => {
+    installFetch(Response.json({ unexpected: true }));
+    const result = await modelApiApi.bindTenantSecret(
+      "t1",
+      { version_id: "12345678-1234-4123-8123-123456789abc" },
+      { ifMatch: '"3"', idempotencyKey: "key-bind" },
+    );
+    expect(result).toMatchObject({
+      configured: false,
+      rev: 0,
+      enabled: false,
+      secret_configured: false,
+    });
+  });
+
+  it("tests a saved profile with POST /test and parses the public success result", async () => {
+    const controller = new AbortController();
+    const { requests } = installFetch(
+      Response.json({ ok: true, latency_ms: 142, request_id: "req-probe-1" }),
+    );
+    const result = await modelApiApi.testTenantProfile(
+      "t1",
+      { profile_id: "fast" },
+      {
+        ifMatch: formatModelApiIfMatch(5),
+        idempotencyKey: "44444444-4444-4444-8444-444444444444",
+        signal: controller.signal,
+      },
+    );
+    expect(result).toEqual({
+      ok: true,
+      latency_ms: 142,
+      request_id: "req-probe-1",
+    });
+    expect(new URL(requests[0]!.url).pathname).toBe(
+      "/api/tenants/t1/model-api/test",
+    );
+    expect(requests[0]!.init.method).toBe("POST");
+    expect(requests[0]!.init.headers).toMatchObject({
+      "If-Match": '"5"',
+      "Idempotency-Key": "44444444-4444-4444-8444-444444444444",
+      "Content-Type": "application/json",
+    });
+    expect(requests[0]!.init.signal).toBe(controller.signal);
+    expect(JSON.parse(String(requests[0]!.init.body))).toEqual({
+      profile_id: "fast",
+    });
+  });
+
+  it("never reports a malformed or missing test result as passing", async () => {
+    installFetch(
+      Response.json({ ok: "yes", latency_ms: "fast", request_id: 7 }),
+      Response.json({ unexpected: true }),
+    );
+    const malformed = await modelApiApi.testTenantProfile(
+      "t1",
+      { profile_id: "fast" },
+      { ifMatch: '"5"', idempotencyKey: "key-test-1" },
+    );
+    expect(malformed).toEqual({ ok: false, latency_ms: 0, request_id: "" });
+    const missing = await modelApiApi.testTenantProfile(
+      "t1",
+      { profile_id: "fast" },
+      { ifMatch: '"5"', idempotencyKey: "key-test-2" },
+    );
+    expect(missing.ok).toBe(false);
+  });
+
+  it("classifies probe timeouts and provider failures from the public error envelope", async () => {
+    installFetch(
+      Response.json(
+        { code: "TIMEOUT", reason: "UPSTREAM", request_id: "req-timeout" },
+        { status: 504 },
+      ),
+      Response.json(
+        { code: "RATE_LIMITED", reason: "LIMIT", request_id: "req-limit" },
+        { status: 429 },
+      ),
+    );
+    const timeout = await modelApiApi
+      .testTenantProfile(
+        "t1",
+        { profile_id: "fast" },
+        { ifMatch: '"5"', idempotencyKey: "key-test-3" },
+      )
+      .catch((error: unknown) => error);
+    expect(modelApiErrorInfo(timeout)).toMatchObject({
+      status: 504,
+      code: "TIMEOUT",
+      reason: "UPSTREAM",
+      requestId: "req-timeout",
+      transient: true,
+    });
+    const limited = await modelApiApi
+      .testTenantProfile(
+        "t1",
+        { profile_id: "fast" },
+        { ifMatch: '"5"', idempotencyKey: "key-test-4" },
+      )
+      .catch((error: unknown) => error);
+    expect(modelApiErrorInfo(limited)).toMatchObject({
+      status: 429,
+      code: "RATE_LIMITED",
+      reason: "LIMIT",
+      requestId: "req-limit",
       transient: true,
     });
   });

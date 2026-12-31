@@ -1,6 +1,7 @@
 export {
   createModelApiIdempotencyKey,
   formatModelApiIfMatch,
+  isModelApiUuid,
   modelApiApi,
   workspaceChoicesIfMatch,
 } from "./api";
@@ -18,8 +19,10 @@ export {
   ModelApiErrorBodySchema,
   ModelApiLimitsSchema,
   ModelApiProfileSchema,
+  ModelApiTestResultSchema,
   TenantModelApiViewSchema,
   WorkspaceModelApiViewSchema,
+  emptyModelApiTestResult,
   emptyTenantModelApiView,
   emptyWorkspaceModelApiView,
 } from "./schema";
@@ -30,8 +33,11 @@ export type {
   ModelApiProfile,
   ModelApiProfileInput,
   ModelApiReason,
+  ModelApiTestResult,
   TenantModelApiSavePayload,
+  TenantModelApiSecretPayload,
   TenantModelApiStatePayload,
+  TenantModelApiTestPayload,
   TenantModelApiView,
   WorkspaceModelApiView,
 } from "./schema";

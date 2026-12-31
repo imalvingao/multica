@@ -1993,3 +1993,564 @@ describe("ModelApiTab enterprise editing", () => {
     expect(requests).toHaveLength(1);
   });
 });
+
+const SECRET_PATH = "/api/tenants/t1/model-api/secret";
+const TEST_PATH = "/api/tenants/t1/model-api/test";
+
+function expectNoLeak(value: string) {
+  expect(document.body.innerHTML).not.toContain(value);
+  expect(window.location.href).not.toContain(value);
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index) ?? "";
+      expect(key).not.toContain(value);
+      expect(storage.getItem(key) ?? "").not.toContain(value);
+    }
+  }
+}
+
+describe("ModelApiTab credential version binding and probe (CF)", () => {
+  it("C04F binds a credential version without prefilling, retaining or persisting the input", async () => {
+    const user = userEvent.setup();
+    const versionId = "12345678-1234-4123-8123-123456789abc";
+    const plaintext = "sk-live-should-never-appear";
+    const base = {
+      ...EDITABLE_VIEW,
+      enabled: false,
+      available: false,
+      reason: "DISABLED",
+      secret_configured: false,
+    };
+    const updated = {
+      ...base,
+      rev: 4,
+      generation: 3,
+      secret_configured: true,
+    };
+    let secretPuts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        return Response.json(base);
+      }
+      if (pathname === SECRET_PATH && init.method === "PUT") {
+        secretPuts += 1;
+        return Response.json(updated);
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    const input = screen.getByTestId("model-api-credential-input");
+    expect(input).toHaveValue("");
+    expect(input).toHaveAttribute("autocomplete", "off");
+
+    // A provider secret is not accepted by the version field and is cleared.
+    await user.type(input, plaintext);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    expect(await screen.findByTestId("model-api-credential-invalid")).toHaveTextContent(
+      "Enter a valid credential version ID (UUID).",
+    );
+    expect(input).toHaveValue("");
+    expect(secretPuts).toBe(0);
+    expectNoLeak(plaintext);
+
+    // Opening the confirmation clears the input; cancel leaves it empty.
+    await user.type(input, versionId);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    const dialog = await screen.findByTestId("model-api-secret-dialog");
+    expect(dialog).toHaveTextContent(
+      "This binds the credential for every workspace in the tenant",
+    );
+    expect(input).toHaveValue("");
+    expectNoLeak(versionId);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("model-api-secret-dialog")).not.toBeInTheDocument();
+    });
+    expect(input).toHaveValue("");
+    expect(secretPuts).toBe(0);
+    expectNoLeak(versionId);
+
+    // Confirming submits only the version ID and leaves the input empty.
+    await user.type(input, versionId);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    const confirmDialog = await screen.findByTestId("model-api-secret-dialog");
+    expect(input).toHaveValue("");
+    expectNoLeak(versionId);
+    await user.click(within(confirmDialog).getByTestId("model-api-secret-confirm"));
+    await waitFor(() => expect(secretPuts).toBe(1));
+    expect(await screen.findByTestId("model-api-credential-status")).toHaveTextContent(
+      "Configured",
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+        "Credential version bound",
+      );
+    });
+    const puts = requestsFor(requests, SECRET_PATH, "PUT");
+    expect(puts).toHaveLength(1);
+    expect(headersOf(puts[0]!.init)["If-Match"]).toBe('"3"');
+    expect(headersOf(puts[0]!.init)["Idempotency-Key"]).toMatch(UUID_RE);
+    expect(JSON.parse(String(puts[0]!.init.body))).toEqual({
+      version_id: versionId,
+    });
+    expect(String(puts[0]!.init.body)).not.toContain(plaintext);
+    expect(input).toHaveValue("");
+    expectNoLeak(plaintext);
+    expectNoLeak(versionId);
+  });
+
+  it("C04F requires the configuration to be disabled before replacing the credential version", async () => {
+    const { requests } = renderTenantAdmin((pathname) => {
+      if (pathname === TENANT_PATH) return Response.json(EDITABLE_VIEW);
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    expect(screen.getByTestId("model-api-credential-input")).toBeDisabled();
+    expect(screen.getByTestId("model-api-credential-submit")).toBeDisabled();
+    expect(screen.getByTestId("model-api-credential-submit")).toHaveTextContent(
+      "Replace credential version",
+    );
+    expect(screen.getByTestId("model-api-credential-blocked")).toHaveTextContent(
+      "Disable the model API before replacing the credential version.",
+    );
+    expect(requestsFor(requests, SECRET_PATH, "PUT")).toHaveLength(0);
+  });
+
+  it("C04F replaces the credential version with tenant-wide impact and sends one PUT on double-click", async () => {
+    const versionId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const base = {
+      ...EDITABLE_VIEW,
+      enabled: false,
+      available: false,
+      reason: "DISABLED",
+    };
+    let putCount = 0;
+    let resolvePut: ((response: Response) => void) | undefined;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        return Response.json(base);
+      }
+      if (pathname === SECRET_PATH && init.method === "PUT") {
+        putCount += 1;
+        return new Promise<Response>((resolve) => {
+          resolvePut = resolve;
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    const user = userEvent.setup();
+    const input = screen.getByTestId("model-api-credential-input");
+    await user.type(input, versionId);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    const dialog = await screen.findByTestId("model-api-secret-dialog");
+    expect(dialog).toHaveTextContent(
+      "This replaces the credential version for every workspace in the tenant",
+    );
+    expect(within(dialog).getByTestId("model-api-secret-impact-rotation")).toHaveTextContent(
+      "the previous credential is not restored",
+    );
+    expect(input).toHaveValue("");
+    const confirm = within(dialog).getByTestId("model-api-secret-confirm");
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(putCount).toBe(1));
+    await act(async () => {
+      resolvePut?.(
+        Response.json({
+          ...base,
+          rev: 4,
+          generation: 3,
+          secret_configured: true,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+        "Credential version bound",
+      );
+    });
+    const puts = requestsFor(requests, SECRET_PATH, "PUT");
+    expect(puts).toHaveLength(1);
+    expect(headersOf(puts[0]!.init)["If-Match"]).toBe('"3"');
+    expect(JSON.parse(String(puts[0]!.init.body))).toEqual({
+      version_id: versionId,
+    });
+    expect(input).toHaveValue("");
+    expectNoLeak(versionId);
+  });
+
+  it("C04F refreshes on a 412 binding conflict and only submits again after re-entering the version ID", async () => {
+    const user = userEvent.setup();
+    const firstVersion = "11111111-1111-4111-8111-111111111111";
+    const secondVersion = "22222222-2222-4222-8222-222222222222";
+    const base = {
+      ...EDITABLE_VIEW,
+      enabled: false,
+      available: false,
+      reason: "DISABLED",
+      secret_configured: false,
+    };
+    const latest = { ...base, rev: 4, generation: 3 };
+    let gets = 0;
+    let puts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        gets += 1;
+        return Response.json(gets === 1 ? base : latest);
+      }
+      if (pathname === SECRET_PATH && init.method === "PUT") {
+        puts += 1;
+        if (puts === 1) {
+          return Response.json(
+            { code: "REV_CONFLICT", reason: "STALE", request_id: "req-bind-c1" },
+            { status: 412 },
+          );
+        }
+        return Response.json({
+          ...latest,
+          rev: 5,
+          generation: 4,
+          secret_configured: true,
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    const input = screen.getByTestId("model-api-credential-input");
+    await user.type(input, firstVersion);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    await user.click(await screen.findByTestId("model-api-secret-confirm"));
+
+    const conflict = await screen.findByTestId("model-api-credential-conflict");
+    expect(conflict).toHaveAttribute("role", "alert");
+    expect(conflict).toHaveTextContent(
+      "The configuration changed since you loaded it.",
+    );
+    expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+      "Model API configuration changed on the server. Refresh before binding again.",
+    );
+    expect(input).toHaveValue("");
+    expect(input).toBeDisabled();
+    expect(puts).toBe(1);
+    expect(gets).toBe(1);
+
+    await user.click(screen.getByTestId("model-api-credential-refresh"));
+    await waitFor(() => expect(gets).toBe(2));
+    await waitFor(() => {
+      expect(screen.queryByTestId("model-api-credential-conflict")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+      "Latest configuration loaded. Enter the credential version ID again to submit.",
+    );
+    expect(input).toHaveValue("");
+    expect(input).toBeEnabled();
+    expect(puts).toBe(1);
+
+    await user.type(input, secondVersion);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    await user.click(await screen.findByTestId("model-api-secret-confirm"));
+    await waitFor(() => expect(puts).toBe(2));
+    const secondPut = requestsFor(requests, SECRET_PATH, "PUT")[1]!;
+    expect(headersOf(secondPut.init)["If-Match"]).toBe('"4"');
+    expect(JSON.parse(String(secondPut.init.body))).toEqual({
+      version_id: secondVersion,
+    });
+  });
+
+  it("C04F maps a safe binding failure reason without echoing raw server detail or retrying", async () => {
+    const user = userEvent.setup();
+    const versionId = "33333333-3333-4333-8333-333333333333";
+    const base = {
+      ...EDITABLE_VIEW,
+      enabled: false,
+      available: false,
+      reason: "DISABLED",
+      secret_configured: false,
+    };
+    let puts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        return Response.json(base);
+      }
+      if (pathname === SECRET_PATH && init.method === "PUT") {
+        puts += 1;
+        return Response.json(
+          {
+            code: "INVALID_CONFIG",
+            reason: "NO_SECRET",
+            request_id: "req-bind-fail",
+            raw_detail: "secret sk-live-raw-detail",
+          },
+          { status: 422 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    const input = screen.getByTestId("model-api-credential-input");
+    await user.type(input, versionId);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    await user.click(await screen.findByTestId("model-api-secret-confirm"));
+    await waitFor(() => expect(puts).toBe(1));
+    const error = await screen.findByTestId("model-api-credential-error");
+    expect(error).toHaveTextContent("Binding failed: Secret is not configured.");
+    expect(error).toHaveTextContent("Request ID: req-bind-fail");
+    expect(error).not.toHaveTextContent("secret sk-live-raw-detail");
+    expect(document.body.innerHTML).not.toContain("sk-live-raw-detail");
+    expect(input).toHaveValue("");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(requestsFor(requests, SECRET_PATH, "PUT")).toHaveLength(1);
+  });
+
+  it("C06F2 disables testing while the model API is disabled and does not send a probe", async () => {
+    const base = {
+      ...EDITABLE_VIEW,
+      enabled: false,
+      available: false,
+      reason: "DISABLED",
+    };
+    const { requests } = renderTenantAdmin((pathname) => {
+      if (pathname === TENANT_PATH) return Response.json(base);
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    expect(screen.getByTestId("model-api-test-button")).toBeDisabled();
+    expect(screen.getByTestId("model-api-test-blocked")).toHaveTextContent(
+      "Testing is unavailable while the model API is disabled. Enable it before testing.",
+    );
+    fireEvent.click(screen.getByTestId("model-api-test-button"));
+    expect(requestsFor(requests, TEST_PATH, "POST")).toHaveLength(0);
+  });
+
+  it("C06F2 blocks testing when no credential is bound or egress is denied", async () => {
+    const noSecret = { ...EDITABLE_VIEW, secret_configured: false };
+    const first = renderTenantAdmin((pathname) => {
+      if (pathname === TENANT_PATH) return Response.json(noSecret);
+      return new Response("unexpected", { status: 500 });
+    });
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    expect(screen.getByTestId("model-api-test-blocked")).toHaveTextContent(
+      "Bind a credential version before testing.",
+    );
+    expect(screen.getByTestId("model-api-test-button")).toBeDisabled();
+    expect(requestsFor(first.requests, TEST_PATH, "POST")).toHaveLength(0);
+
+    cleanup();
+    const denied = {
+      ...EDITABLE_VIEW,
+      egress_permit: false,
+      available: false,
+      reason: "POLICY_DENIED",
+    };
+    const second = renderTenantAdmin((pathname) => {
+      if (pathname === TENANT_PATH) return Response.json(denied);
+      return new Response("unexpected", { status: 500 });
+    });
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    expect(screen.getByTestId("model-api-test-blocked")).toHaveTextContent(
+      "Testing is blocked by the egress policy.",
+    );
+    expect(screen.getByTestId("model-api-test-button")).toBeDisabled();
+    expect(requestsFor(second.requests, TEST_PATH, "POST")).toHaveLength(0);
+  });
+
+  it("C06F2 shows a safe timeout reason and does not resend the probe", async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        return Response.json(EDITABLE_VIEW);
+      }
+      if (pathname === TEST_PATH && init.method === "POST") {
+        posts += 1;
+        return Response.json(
+          { code: "TIMEOUT", reason: "UPSTREAM", request_id: "req-timeout-1" },
+          { status: 504 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    await user.click(screen.getByTestId("model-api-test-button"));
+    expect(await screen.findByTestId("model-api-test-failure")).toHaveTextContent(
+      "Connection test failed: the connection test timed out. No automatic retry was sent.",
+    );
+    expect(screen.getByTestId("model-api-test-request-id")).toHaveTextContent(
+      "Request ID: req-timeout-1",
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+        "Connection test failed: the connection test timed out. No automatic retry was sent.",
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(posts).toBe(1);
+    expect(requestsFor(requests, TEST_PATH, "POST")).toHaveLength(1);
+    expect(requestsFor(requests, TENANT_PATH, "PUT")).toHaveLength(0);
+    expect(screen.getByTestId("model-api-test-button")).toBeEnabled();
+  });
+
+  it("C06FC prevents double clicks while testing and announces the successful result", async () => {
+    const view = {
+      ...EDITABLE_VIEW,
+      profiles: [
+        ...EDITABLE_VIEW.profiles,
+        {
+          ...EDITABLE_VIEW.profiles[0]!,
+          id: "slow",
+          label: "Slow",
+          enabled: false,
+        },
+      ],
+    };
+    let posts = 0;
+    let resolveTest: ((response: Response) => void) | undefined;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        return Response.json(view);
+      }
+      if (pathname === TEST_PATH && init.method === "POST") {
+        posts += 1;
+        return new Promise<Response>((resolve) => {
+          resolveTest = resolve;
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    const select = screen.getByTestId("model-api-test-profile");
+    expect(
+      Array.from(select.querySelectorAll("option")).map((option) => option.textContent),
+    ).toEqual(["Fast (fast)", "Balanced (balanced)"]);
+    const button = screen.getByTestId("model-api-test-button");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(posts).toBe(1));
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent("Testing connection...");
+    await act(async () => {
+      resolveTest?.(
+        Response.json({ ok: true, latency_ms: 142, request_id: "req-probe-1" }),
+      );
+    });
+    expect(await screen.findByTestId("model-api-test-success")).toHaveTextContent(
+      "Connection test passed in 142 ms. Request ID: req-probe-1",
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+        "Connection test passed in 142 ms. Request ID: req-probe-1",
+      );
+    });
+    const post = requestsFor(requests, TEST_PATH, "POST")[0]!;
+    expect(headersOf(post.init)["If-Match"]).toBe('"3"');
+    expect(headersOf(post.init)["Idempotency-Key"]).toMatch(UUID_RE);
+    expect(JSON.parse(String(post.init.body))).toEqual({ profile_id: "fast" });
+    expect(posts).toBe(1);
+    expect(requestsFor(requests, TENANT_PATH, "PUT")).toHaveLength(0);
+    expect(button).toBeEnabled();
+  });
+
+  it("C06FC refreshes on a 412 test conflict without auto-resending", async () => {
+    const user = userEvent.setup();
+    const latest = { ...EDITABLE_VIEW, rev: 4, generation: 3 };
+    let gets = 0;
+    let posts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        gets += 1;
+        return Response.json(gets === 1 ? EDITABLE_VIEW : latest);
+      }
+      if (pathname === TEST_PATH && init.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          return Response.json(
+            { code: "REV_CONFLICT", reason: "STALE", request_id: "req-test-c1" },
+            { status: 412 },
+          );
+        }
+        return Response.json({ ok: true, latency_ms: 20, request_id: "req-ok-2" });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    await user.click(screen.getByTestId("model-api-test-button"));
+    await waitFor(() => expect(posts).toBe(1));
+    expect(await screen.findByTestId("model-api-test-failure")).toHaveTextContent(
+      "Connection test failed: the configuration changed on the server.",
+    );
+    expect(screen.getByTestId("model-api-test-button")).toBeDisabled();
+    expect(gets).toBe(1);
+    expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+      "Model API configuration changed on the server. Refresh before testing again.",
+    );
+
+    await user.click(screen.getByTestId("model-api-test-refresh"));
+    await waitFor(() => expect(gets).toBe(2));
+    await waitFor(() => {
+      expect(screen.queryByTestId("model-api-test-result")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("model-api-test-button")).toBeEnabled();
+    expect(posts).toBe(1);
+
+    await user.click(screen.getByTestId("model-api-test-button"));
+    await waitFor(() => expect(posts).toBe(2));
+    const postsList = requestsFor(requests, TEST_PATH, "POST");
+    expect(headersOf(postsList[1]!.init)["If-Match"]).toBe('"4"');
+    expect(headersOf(postsList[1]!.init)["Idempotency-Key"]).not.toBe(
+      headersOf(postsList[0]!.init)["Idempotency-Key"],
+    );
+  });
+
+  it("C03FC exposes no credential binding or probe controls to non-tenant administrators", async () => {
+    const { requests } = installFetch((pathname) => {
+      if (pathname === "/api/workspaces/ws1/model-api") {
+        return Response.json(WORKSPACE_VIEW);
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    renderTab({
+      surface: "workspace",
+      tenantId: null,
+      access: {
+        ...ADMIN_ACCESS,
+        canViewTenant: false,
+        canViewWorkspace: true,
+        canViewAny: true,
+      },
+    });
+
+    expect(
+      (await screen.findAllByText("Inherit enterprise default")).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByTestId("model-api-credential-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("model-api-credential-submit")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("model-api-test-profile")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("model-api-test-button")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Test connection" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Bind credential version" }),
+    ).not.toBeInTheDocument();
+    expect(requests.map((request) => request.pathname)).toEqual([
+      "/api/workspaces/ws1/model-api",
+    ]);
+    expect(
+      requests.filter((request) => (request.init.method ?? "GET") !== "GET"),
+    ).toHaveLength(0);
+  });
+});

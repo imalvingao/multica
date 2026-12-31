@@ -196,6 +196,41 @@ export interface TenantModelApiStatePayload {
   enabled: boolean;
 }
 
+/**
+ * `PUT /api/tenants/{tid}/model-api/secret` payload (§3.2/§3.3). The browser
+ * submits only the immutable version ID from the controlled credential
+ * handoff; provider secrets are never typed into or sent from the browser.
+ */
+export interface TenantModelApiSecretPayload {
+  version_id: string;
+}
+
+/** `POST /api/tenants/{tid}/model-api/test` payload (§3.2). */
+export interface TenantModelApiTestPayload {
+  profile_id: string;
+}
+
+/**
+ * Success body of `POST /api/tenants/{tid}/model-api/test` (§3.2):
+ * `{ok: true, latency_ms, request_id}`. Missing or malformed fields fall back
+ * to a safe failure so a damaged response never presents as a passing test.
+ */
+export const ModelApiTestResultSchema = z
+  .object({
+    ok: z.preprocess(
+      (value) => (typeof value === "boolean" ? value : undefined),
+      z.boolean().default(false),
+    ),
+    latency_ms: numberDefault(0),
+    request_id: stringDefault(""),
+  })
+  .loose();
+export type ModelApiTestResult = z.infer<typeof ModelApiTestResultSchema>;
+
+export function emptyModelApiTestResult(): ModelApiTestResult {
+  return { ok: false, latency_ms: 0, request_id: "" };
+}
+
 export function emptyTenantModelApiView(): TenantModelApiView {
   return {
     configured: false,
