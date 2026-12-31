@@ -205,6 +205,7 @@ func RouteInventory() []Route {
 		{http.MethodPost, "/api/tenants/{tid}/migration/access-conversion/batch", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
 		{http.MethodGet, "/api/tenants/{tid}/model-api", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
 		{http.MethodPut, "/api/tenants/{tid}/model-api", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
+		{http.MethodPut, "/api/tenants/{tid}/model-api/state", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
 
 		// Workspace governance.
 		{http.MethodPost, "/api/workspaces/{id}/join-requests", CategoryWorkspaceGovernance, GuardTenantModeFull, AuthWorkspaceActor},

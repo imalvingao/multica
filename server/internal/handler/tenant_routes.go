@@ -104,6 +104,7 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 		r.Post("/{tid}/migration/access-conversion/batch", h.BatchAccessConversion)
 		r.Get("/{tid}/model-api", h.GetTenantModelAPI)
 		r.Put("/{tid}/model-api", h.PutTenantModelAPI)
+		r.Put("/{tid}/model-api/state", h.PutTenantModelAPIState)
 	})
 
 }

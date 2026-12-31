@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	modelAPITenantRouteScope = "PUT /api/tenants/{tid}/model-api"
-	modelAPICommandTTL       = 24 * time.Hour
-	modelAPIMaxBodyBytes     = 1 << 20
+	modelAPITenantRouteScope      = "PUT /api/tenants/{tid}/model-api"
+	modelAPITenantStateRouteScope = "PUT /api/tenants/{tid}/model-api/state"
+	modelAPICommandTTL            = 24 * time.Hour
+	modelAPIMaxBodyBytes          = 1 << 20
 
 	// modelAPIIdempotencyResultVersionHeader reports the revision produced by
 	// the idempotent PUT command that owns the request's Idempotency-Key. It is
@@ -42,9 +43,12 @@ const (
 
 	modelAPIActionCreated        = "tenant_model_config.created"
 	modelAPIActionUpdated        = "tenant_model_config.updated"
+	modelAPIActionStateUpdated   = "tenant_model_config.state_updated"
 	modelAPIActionNoop           = "tenant_model_config.noop"
 	modelAPIActionPutRejected    = "tenant_model_config.put_rejected"
 	modelAPIActionPutFailed      = "tenant_model_config.put_failed"
+	modelAPIActionStateRejected  = "tenant_model_config.state_rejected"
+	modelAPIActionStateFailed    = "tenant_model_config.state_failed"
 	modelAPIActionTenantReadDeny = "tenant_model_config.read_rejected"
 	modelAPIActionTenantReadFail = "tenant_model_config.read_failed"
 	modelAPIActionWSReadDenied   = "workspace_model_config.read_rejected"
@@ -90,8 +94,9 @@ func writeModelAPISuccess(w http.ResponseWriter, status int, etag string, payloa
 	writeJSON(w, status, payload)
 }
 
-// writeModelAPITenantPutSuccess writes a successful PUT T response. The body
-// and ETag always describe the current authorized projection, while
+// writeModelAPITenantPutSuccess writes a successful idempotent tenant write
+// response (PUT T, PUT T/state and later PUT T/secret). The body and ETag
+// always describe the current authorized projection, while
 // Idempotency-Result-Version preserves the result version of the original
 // idempotent command even when later revisions have advanced the projection.
 func writeModelAPITenantPutSuccess(w http.ResponseWriter, status int, resp modelapi.TenantConfigResponse, resultVersion int64) {
@@ -308,6 +313,14 @@ func (h *Handler) recordTenantModelAPIRejection(r *http.Request, requestID strin
 
 func (h *Handler) recordTenantModelAPIFailure(r *http.Request, requestID string, res modelAPIAuthResult, action string, beforeVersion int64, ce *modelapi.ContractError) {
 	h.recordModelAPIOutcome(r, requestID, res.Actor, res.TenantID, "", "tenant", modelAPITargetTenantConfig, res.TenantID, action, audit.ResultFailure, beforeVersion, nil, nil, ce)
+}
+
+func (h *Handler) recordTenantModelAPIStateRejection(r *http.Request, requestID string, res modelAPIAuthResult, beforeVersion int64, ce *modelapi.ContractError) {
+	h.recordTenantModelAPIRejection(r, requestID, res, modelAPIActionStateRejected, beforeVersion, ce)
+}
+
+func (h *Handler) recordTenantModelAPIStateFailure(r *http.Request, requestID string, res modelAPIAuthResult, beforeVersion int64, ce *modelapi.ContractError) {
+	h.recordTenantModelAPIFailure(r, requestID, res, modelAPIActionStateFailed, beforeVersion, ce)
 }
 
 func (h *Handler) recordWorkspaceModelAPIRejection(r *http.Request, requestID string, res modelAPIAuthResult, beforeVersion int64, ce *modelapi.ContractError) {
@@ -692,6 +705,111 @@ func normalizePutTenantRequest(req modelapi.PutTenantRequest) modelapi.PutTenant
 	return req
 }
 
+func modelAPIStateRequestDigest(req modelapi.PutStateRequest, ifMatch string) string {
+	payload := struct {
+		Body    modelapi.PutStateRequest `json:"body"`
+		IfMatch string                   `json:"if_match"`
+	}{Body: req, IfMatch: ifMatch}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+type modelAPICommandRecord struct {
+	Digest        string
+	Status        string
+	ResultVersion *int64
+	Active        bool
+}
+
+// loadModelAPICommand reads the 24h idempotency record for one actor and
+// route scope. A missing record returns (nil, nil); an expired record is still
+// returned with Active false so the caller can replace it.
+func loadModelAPICommand(ctx context.Context, tx pgx.Tx, tenantID, actorID, routeScope string, key uuid.UUID) (*modelAPICommandRecord, error) {
+	var rec modelAPICommandRecord
+	err := tx.QueryRow(ctx, `
+		SELECT request_digest, status, result_version, expires_at > now()
+		FROM model_command
+		WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND route_scope=$3 AND key=$4::uuid
+	`, tenantID, actorID, routeScope, key.String()).Scan(&rec.Digest, &rec.Status, &rec.ResultVersion, &rec.Active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+type modelAPICommandOutcome int
+
+const (
+	modelAPICommandProceed modelAPICommandOutcome = iota
+	modelAPICommandReplay
+	modelAPICommandConflict
+	modelAPICommandUnavailable
+)
+
+// resolveModelAPICommand classifies an existing idempotency record: an active
+// (unexpired) record either replays the original result version, reports a
+// conflict (reused key, in-progress or previously failed command) or fails
+// closed when a succeeded record lost its result version.
+func resolveModelAPICommand(rec *modelAPICommandRecord, digest string) (modelAPICommandOutcome, int64, *modelapi.ContractError) {
+	if rec == nil || !rec.Active {
+		return modelAPICommandProceed, 0, nil
+	}
+	if rec.Digest != digest {
+		return modelAPICommandConflict, 0, modelAPIError(modelapi.CodeKeyReused, nil, "", "idempotency key was reused with a different request")
+	}
+	switch rec.Status {
+	case modelapi.CommandStatusSucceeded:
+		if rec.ResultVersion == nil {
+			return modelAPICommandUnavailable, 0, modelAPIDependencyUnavailable()
+		}
+		return modelAPICommandReplay, *rec.ResultVersion, nil
+	case modelapi.CommandStatusInProgress:
+		return modelAPICommandConflict, 0, modelAPIError(modelapi.CodeInProgress, nil, "", "request is still in progress")
+	default:
+		return modelAPICommandConflict, 0, modelAPIError(modelapi.CodeUnavailable, nil, "", "previous request failed")
+	}
+}
+
+// lockModelAPITenantAdminForWrite serializes model API writes for one tenant on
+// the tenant row and rechecks the tenant status and the caller's current active
+// admin membership under lock. A revocation committed while the request waited
+// for the lock is therefore rejected before any idempotency lookup or write.
+func lockModelAPITenantAdminForWrite(ctx context.Context, tx pgx.Tx, tenantID, userID string) *modelapi.ContractError {
+	var lockedTenantID, lockedTenantStatus string
+	err := tx.QueryRow(ctx, `SELECT id::text, status FROM tenant WHERE id=$1::uuid FOR UPDATE`, tenantID).Scan(&lockedTenantID, &lockedTenantStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return modelAPINotFound()
+	}
+	if err != nil {
+		slog.Error("model api: lock tenant failed", "error", err)
+		return modelAPIDependencyUnavailable()
+	}
+	if lockedTenantStatus != authz.TenantActive {
+		return modelAPIForbidden()
+	}
+	var lockedMemberRole, lockedMembershipStatus string
+	err = tx.QueryRow(ctx, `
+		SELECT role, status FROM tenant_membership
+		WHERE tenant_id=$1::uuid AND user_id=$2::uuid
+		FOR SHARE
+	`, tenantID, userID).Scan(&lockedMemberRole, &lockedMembershipStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return modelAPINotFound()
+	}
+	if err != nil {
+		slog.Error("model api: recheck tenant membership failed", "error", err)
+		return modelAPIDependencyUnavailable()
+	}
+	if lockedMembershipStatus != authz.MembershipActive || lockedMemberRole != authz.TenantRoleAdmin {
+		return modelAPIForbidden()
+	}
+	return nil
+}
+
 func modelAPIRequestDigest(req modelapi.PutTenantRequest, ifMatch string) string {
 	payload := struct {
 		Body    modelapi.PutTenantRequest `json:"body"`
@@ -818,7 +936,7 @@ func insertModelProfile(ctx context.Context, tx pgx.Tx, tenantID string, p model
 	return err
 }
 
-func upsertModelCommand(ctx context.Context, tx pgx.Tx, tenantID, actorID string, key uuid.UUID, digest string, status string, resultVersion *int64) error {
+func upsertModelCommand(ctx context.Context, tx pgx.Tx, tenantID, actorID, routeScope string, key uuid.UUID, digest string, status string, resultVersion *int64) error {
 	expiresAt := time.Now().UTC().Add(modelAPICommandTTL)
 	_, err := tx.Exec(ctx, `
 		INSERT INTO model_command (tenant_id, actor_id, route_scope, key, request_digest, status, result_version, expires_at)
@@ -829,7 +947,7 @@ func upsertModelCommand(ctx context.Context, tx pgx.Tx, tenantID, actorID string
 			result_version = EXCLUDED.result_version,
 			expires_at = EXCLUDED.expires_at,
 			updated_at = now()
-	`, tenantID, actorID, modelAPITenantRouteScope, key.String(), digest, status, resultVersion, expiresAt)
+	`, tenantID, actorID, routeScope, key.String(), digest, status, resultVersion, expiresAt)
 	return err
 }
 
@@ -925,52 +1043,18 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 	// before the transaction for fast rejection; re-read and lock the tenant
 	// status and the caller's current admin membership inside the transaction so
 	// a revocation committed while this request waited for the lock cannot be
-	// bypassed on first-create or replay.
-	var lockedTenantID, lockedTenantStatus string
-	err = tx.QueryRow(ctx, `SELECT id::text, status FROM tenant WHERE id=$1::uuid FOR UPDATE`, res.TenantID).Scan(&lockedTenantID, &lockedTenantStatus)
-	if errors.Is(err, pgx.ErrNoRows) {
-		reject(0, modelAPINotFound())
-		return
-	}
-	if err != nil {
-		slog.Error("model api: lock tenant failed", "error", err)
-		fail(0, modelAPIDependencyUnavailable())
-		return
-	}
-	if lockedTenantStatus != authz.TenantActive {
-		reject(0, modelAPIForbidden())
-		return
-	}
-	var lockedMemberRole, lockedMembershipStatus string
-	err = tx.QueryRow(ctx, `
-		SELECT role, status FROM tenant_membership
-		WHERE tenant_id=$1::uuid AND user_id=$2::uuid
-		FOR SHARE
-	`, res.TenantID, res.Actor.UserID).Scan(&lockedMemberRole, &lockedMembershipStatus)
-	if errors.Is(err, pgx.ErrNoRows) {
-		reject(0, modelAPINotFound())
-		return
-	}
-	if err != nil {
-		slog.Error("model api: recheck tenant membership failed", "error", err)
-		fail(0, modelAPIDependencyUnavailable())
-		return
-	}
-	if lockedMembershipStatus != authz.MembershipActive || lockedMemberRole != authz.TenantRoleAdmin {
-		reject(0, modelAPIForbidden())
+	// bypassed on first-create, update or replay.
+	if ce := lockModelAPITenantAdminForWrite(ctx, tx, res.TenantID, res.Actor.UserID); ce != nil {
+		if ce.Code == modelapi.CodeDependencyUnavailable {
+			fail(0, ce)
+		} else {
+			reject(0, ce)
+		}
 		return
 	}
 
-	var cmdDigest, cmdStatus string
-	var cmdResultVersion *int64
-	var cmdActive bool
-	err = tx.QueryRow(ctx, `
-		SELECT request_digest, status, result_version, expires_at > now()
-		FROM model_command
-		WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND route_scope=$3 AND key=$4::uuid
-	`, res.TenantID, res.Actor.UserID, modelAPITenantRouteScope, idemKey.String()).Scan(&cmdDigest, &cmdStatus, &cmdResultVersion, &cmdActive)
-	cmdExists := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	cmdRecord, err := loadModelAPICommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantRouteScope, idemKey)
+	if err != nil {
 		slog.Error("model api: load command failed", "error", err)
 		fail(0, modelAPIDependencyUnavailable())
 		return
@@ -987,35 +1071,24 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 		currentRev = state.root.Rev
 	}
 
-	if cmdExists && cmdActive {
-		if cmdDigest != requestDigest {
-			reject(currentRev, modelAPIError(modelapi.CodeKeyReused, nil, "", "idempotency key was reused with a different request"))
+	switch outcome, resultVersion, cmdCE := resolveModelAPICommand(cmdRecord, requestDigest); outcome {
+	case modelAPICommandConflict:
+		reject(currentRev, cmdCE)
+		return
+	case modelAPICommandUnavailable:
+		fail(currentRev, cmdCE)
+		return
+	case modelAPICommandReplay:
+		resp := state.tenantResponse()
+		if verifyErr := modelapi.ValidateTenantConfigResponse(resp); verifyErr != nil {
+			slog.Error("model api: invalid replayed projection", "error", verifyErr)
+			fail(currentRev, modelAPIDependencyUnavailable())
 			return
 		}
-		switch cmdStatus {
-		case modelapi.CommandStatusSucceeded:
-			if cmdResultVersion == nil {
-				slog.Error("model api: succeeded command is missing result_version")
-				fail(currentRev, modelAPIDependencyUnavailable())
-				return
-			}
-			resp := state.tenantResponse()
-			if verifyErr := modelapi.ValidateTenantConfigResponse(resp); verifyErr != nil {
-				slog.Error("model api: invalid replayed projection", "error", verifyErr)
-				fail(currentRev, modelAPIDependencyUnavailable())
-				return
-			}
-			_ = tx.Rollback(ctx)
-			done = true
-			writeModelAPITenantPutSuccess(w, http.StatusOK, resp, *cmdResultVersion)
-			return
-		case modelapi.CommandStatusInProgress:
-			reject(currentRev, modelAPIError(modelapi.CodeInProgress, nil, "", "request is still in progress"))
-			return
-		default:
-			reject(currentRev, modelAPIError(modelapi.CodeUnavailable, nil, "", "previous request failed"))
-			return
-		}
+		_ = tx.Rollback(ctx)
+		done = true
+		writeModelAPITenantPutSuccess(w, http.StatusOK, resp, resultVersion)
+		return
 	}
 
 	expectedETag := modelapi.TenantETag(currentRev)
@@ -1071,7 +1144,7 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if noop {
-		if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &currentRev); err != nil {
+		if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantRouteScope, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &currentRev); err != nil {
 			slog.Error("model api: record noop command failed", "error", err)
 			fail(currentRev, modelAPIDependencyUnavailable())
 			return
@@ -1218,7 +1291,7 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &newRev); err != nil {
+	if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantRouteScope, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &newRev); err != nil {
 		slog.Error("model api: record command failed", "error", err)
 		fail(currentRev, modelAPIDependencyUnavailable())
 		return
@@ -1250,6 +1323,230 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		slog.Error("model api: commit config failed", "error", err)
+		fail(currentRev, modelAPIDependencyUnavailable())
+		return
+	}
+	done = true
+	writeModelAPITenantPutSuccess(w, http.StatusOK, resp, resp.Rev)
+}
+
+// PutTenantModelAPIState serves PUT /api/tenants/{tid}/model-api/state. It
+// independently enables or disables an existing tenant model config with the
+// same idempotency, precondition, lock-order and audit rules as PUT T.
+// Disabling never depends on the old configuration being semantically valid
+// or on the credential being online; enabling requires an egress permit and a
+// complete default profile for every supported step.
+func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request) {
+	requestID := requestID(r)
+	res, ce := h.authorizeModelAPITenantAdmin(r)
+	if ce != nil {
+		h.recordTenantModelAPIStateRejection(r, requestID, res, 0, ce)
+		writeModelAPIError(w, requestID, ce)
+		return
+	}
+	ctx := r.Context()
+
+	idemHeader := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	idemKey, idemErr := uuid.Parse(idemHeader)
+	if idemHeader == "" || idemErr != nil {
+		ce := modelAPIInvalidBody("", "Idempotency-Key must be a valid UUID")
+		h.recordTenantModelAPIStateRejection(r, requestID, res, 0, ce)
+		writeModelAPIError(w, requestID, ce)
+		return
+	}
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+
+	body, ce := readModelAPIBody(r)
+	if ce != nil {
+		h.recordTenantModelAPIStateRejection(r, requestID, res, 0, ce)
+		writeModelAPIError(w, requestID, ce)
+		return
+	}
+	req, ce := modelapi.ParsePutStateRequest(body)
+	if ce != nil {
+		h.recordTenantModelAPIStateRejection(r, requestID, res, 0, ce)
+		writeModelAPIError(w, requestID, ce)
+		return
+	}
+	requestDigest := modelAPIStateRequestDigest(req, ifMatch)
+
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		slog.Error("model api: begin state transaction failed", "error", err)
+		ce := modelAPIDependencyUnavailable()
+		h.recordTenantModelAPIStateFailure(r, requestID, res, 0, ce)
+		writeModelAPIError(w, requestID, ce)
+		return
+	}
+	done := false
+	defer func() {
+		if !done {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	reject := func(beforeVersion int64, ce *modelapi.ContractError) {
+		_ = tx.Rollback(ctx)
+		done = true
+		h.recordTenantModelAPIStateRejection(r, requestID, res, beforeVersion, ce)
+		writeModelAPIError(w, requestID, ce)
+	}
+	fail := func(beforeVersion int64, ce *modelapi.ContractError) {
+		_ = tx.Rollback(ctx)
+		done = true
+		h.recordTenantModelAPIStateFailure(r, requestID, res, beforeVersion, ce)
+		writeModelAPIError(w, requestID, ce)
+	}
+
+	if ce := lockModelAPITenantAdminForWrite(ctx, tx, res.TenantID, res.Actor.UserID); ce != nil {
+		if ce.Code == modelapi.CodeDependencyUnavailable {
+			fail(0, ce)
+		} else {
+			reject(0, ce)
+		}
+		return
+	}
+
+	cmdRecord, err := loadModelAPICommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantStateRouteScope, idemKey)
+	if err != nil {
+		slog.Error("model api: load state command failed", "error", err)
+		fail(0, modelAPIDependencyUnavailable())
+		return
+	}
+
+	state, err := loadModelConfigState(ctx, tx, res.TenantID)
+	if err != nil {
+		slog.Error("model api: load existing config failed", "error", err)
+		fail(0, modelAPIDependencyUnavailable())
+		return
+	}
+	currentRev := int64(0)
+	if state.root != nil {
+		currentRev = state.root.Rev
+	}
+
+	switch outcome, resultVersion, cmdCE := resolveModelAPICommand(cmdRecord, requestDigest); outcome {
+	case modelAPICommandConflict:
+		reject(currentRev, cmdCE)
+		return
+	case modelAPICommandUnavailable:
+		fail(currentRev, cmdCE)
+		return
+	case modelAPICommandReplay:
+		resp := state.tenantResponse()
+		if verifyErr := modelapi.ValidateTenantConfigResponse(resp); verifyErr != nil {
+			slog.Error("model api: invalid replayed state projection", "error", verifyErr)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		_ = tx.Rollback(ctx)
+		done = true
+		writeModelAPITenantPutSuccess(w, http.StatusOK, resp, resultVersion)
+		return
+	}
+
+	expectedETag := modelapi.TenantETag(currentRev)
+	if ifMatch == "" {
+		reject(currentRev, modelAPIError(modelapi.CodePreconditionRequired, nil, "", "If-Match header is required"))
+		return
+	}
+	if ifMatch != expectedETag {
+		reject(currentRev, modelAPIError(modelapi.CodeRevConflict, modelapi.ReasonPtr(modelapi.ReasonStale), "", "resource version does not match If-Match"))
+		return
+	}
+	if state.root == nil {
+		reject(currentRev, modelAPIError(modelapi.CodeInvalidConfig, modelapi.ReasonPtr(modelapi.ReasonMissing), "enabled", "tenant model config is not configured"))
+		return
+	}
+
+	if req.Enabled == state.root.Enabled {
+		if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantStateRouteScope, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &currentRev); err != nil {
+			slog.Error("model api: record state noop command failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		ev := modelConfigAuditEvent(res.TenantID, modelAPIActionNoop, res.Actor, currentRev, currentRev, []string{})
+		ev.RequestID = requestID
+		if err := recordAudit(ctx, tx, r, ev); err != nil {
+			slog.Error("model api: audit state noop failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		resp := state.tenantResponse()
+		if err := modelapi.ValidateTenantConfigResponse(resp); err != nil {
+			slog.Error("model api: invalid noop state projection", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			slog.Error("model api: commit state noop failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		done = true
+		writeModelAPITenantPutSuccess(w, http.StatusOK, resp, currentRev)
+		return
+	}
+
+	if req.Enabled {
+		if !state.root.EgressPermit {
+			reject(currentRev, modelAPIError(modelapi.CodeInvalidConfig, modelapi.ReasonPtr(modelapi.ReasonPolicyDenied), "enabled", "enabling requires an egress permit"))
+			return
+		}
+		if !modelDefaultsComplete(state.root.DefaultProfiles, state.profiles) {
+			reject(currentRev, modelAPIError(modelapi.CodeInvalidConfig, modelapi.ReasonPtr(modelapi.ReasonInvalid), "default_profiles", "enabling requires a complete default profile for every supported step"))
+			return
+		}
+	}
+
+	if state.root.Rev >= modelapi.MaxSafeInteger {
+		reject(currentRev, modelAPIError(modelapi.CodeUnavailable, nil, "", "config revision limit reached"))
+		return
+	}
+	newRev := state.root.Rev + 1
+	newDigest := modelConfigDigest(state.root.BaseURL, state.root.Environment, state.root.EgressPermit, req.Enabled,
+		state.root.Limits, state.root.DefaultProfiles, state.profiles, state.root.SecretVersion, state.root.PolicyDigest)
+	_, err = tx.Exec(ctx, `
+		UPDATE tenant_model_config SET
+			enabled=$2, rev=$3, generation=nextval('tenant_model_generation_seq'),
+			digest=$4, updated_at=now(), updated_by=$5::uuid
+		WHERE tenant_id=$1::uuid
+	`, res.TenantID, req.Enabled, newRev, newDigest, res.Actor.UserID)
+	if err != nil {
+		slog.Error("model api: update tenant config state failed", "error", err)
+		fail(currentRev, modelAPIDependencyUnavailable())
+		return
+	}
+	if err := insertModelOutbox(ctx, tx, res.TenantID, newRev, modelAPIOutboxKindUpdated); err != nil {
+		slog.Error("model api: insert state outbox failed", "error", err)
+		fail(currentRev, modelAPIDependencyUnavailable())
+		return
+	}
+	if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantStateRouteScope, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &newRev); err != nil {
+		slog.Error("model api: record state command failed", "error", err)
+		fail(currentRev, modelAPIDependencyUnavailable())
+		return
+	}
+	ev := modelConfigAuditEvent(res.TenantID, modelAPIActionStateUpdated, res.Actor, currentRev, newRev, []string{"enabled"})
+	ev.RequestID = requestID
+	if err := recordAudit(ctx, tx, r, ev); err != nil {
+		slog.Error("model api: audit state update failed", "error", err)
+		fail(currentRev, modelAPIDependencyUnavailable())
+		return
+	}
+	newState, err := loadModelConfigState(ctx, tx, res.TenantID)
+	if err != nil {
+		slog.Error("model api: reload state config failed", "error", err)
+		fail(currentRev, modelAPIDependencyUnavailable())
+		return
+	}
+	resp := newState.tenantResponse()
+	if err := modelapi.ValidateTenantConfigResponse(resp); err != nil {
+		slog.Error("model api: invalid saved state projection", "error", err)
+		fail(currentRev, modelAPIDependencyUnavailable())
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		slog.Error("model api: commit state config failed", "error", err)
 		fail(currentRev, modelAPIDependencyUnavailable())
 		return
 	}
