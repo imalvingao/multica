@@ -3136,6 +3136,7 @@
       "credential_conflict": "A configuração da API do modelo mudou no servidor. Atualize antes de vincular novamente.",
       "credential_refreshing": "Atualizando a configuração mais recente da API do modelo",
       "credential_refreshed": "Configuração mais recente carregada. Insira novamente o ID da versão da credencial para enviar.",
+      "credential_unconfirmed": "Não foi possível confirmar o resultado da vinculação da credencial. Atualize a configuração mais recente antes de tentar novamente.",
       "test_started": "Testando a configuração salva da API do modelo",
       "test_conflict": "A configuração da API do modelo mudou no servidor. Atualize antes de testar novamente."
     },
@@ -3168,7 +3169,8 @@
       "refresh": "Atualizar configuração",
       "refreshing": "Atualizando configuração",
       "refresh_failed": "Não foi possível atualizar a configuração mais recente. Tente atualizar novamente.",
-      "bound": "Versão da credencial vinculada."
+      "bound": "Versão da credencial vinculada.",
+      "unconfirmed": "Não foi possível confirmar o resultado da vinculação. Atualize a configuração mais recente para verificar o status da credencial antes de tentar novamente."
     },
     "test": {
       "title": "Testar conexão",

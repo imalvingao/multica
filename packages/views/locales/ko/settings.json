@@ -3112,6 +3112,7 @@
       "credential_conflict": "서버의 모델 API 구성이 변경되었습니다. 새로 고친 후 다시 바인딩하세요.",
       "credential_refreshing": "최신 모델 API 구성을 새로 고치는 중",
       "credential_refreshed": "최신 구성을 불러왔습니다. 자격 증명 버전 ID를 다시 입력하여 제출하세요.",
+      "credential_unconfirmed": "자격 증명 바인딩 결과를 확인할 수 없습니다. 최신 구성을 새로고침한 후 다시 시도하세요.",
       "test_started": "저장된 모델 API 구성을 테스트하는 중",
       "test_conflict": "서버의 모델 API 구성이 변경되었습니다. 새로 고친 후 다시 테스트하세요."
     },
@@ -3144,7 +3145,8 @@
       "refresh": "구성 새로 고치기",
       "refreshing": "구성 새로 고치는 중",
       "refresh_failed": "최신 구성을 새로 고칠 수 없습니다. 다시 시도하세요.",
-      "bound": "자격 증명 버전이 바인딩되었습니다."
+      "bound": "자격 증명 버전이 바인딩되었습니다.",
+      "unconfirmed": "바인딩 결과를 확인할 수 없습니다. 최신 구성을 새로고침하여 자격 증명 상태를 확인한 후 다시 시도하세요."
     },
     "test": {
       "title": "연결 테스트",

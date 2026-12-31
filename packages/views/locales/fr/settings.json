@@ -3136,6 +3136,7 @@
       "credential_conflict": "La configuration de l'API du modèle a changé sur le serveur. Actualisez avant de lier de nouveau.",
       "credential_refreshing": "Actualisation de la dernière configuration de l'API du modèle",
       "credential_refreshed": "Dernière configuration chargée. Saisissez de nouveau l'ID de version des identifiants pour soumettre.",
+      "credential_unconfirmed": "Impossible de confirmer le résultat de l'association de l'identifiant. Actualisez la configuration la plus récente avant de réessayer.",
       "test_started": "Test de la configuration enregistrée de l'API du modèle",
       "test_conflict": "La configuration de l'API du modèle a changé sur le serveur. Actualisez avant de tester de nouveau."
     },
@@ -3168,7 +3169,8 @@
       "refresh": "Actualiser la configuration",
       "refreshing": "Actualisation de la configuration",
       "refresh_failed": "Impossible d'actualiser la dernière configuration. Réessayez l'actualisation.",
-      "bound": "Version des identifiants liée."
+      "bound": "Version des identifiants liée.",
+      "unconfirmed": "Impossible de confirmer le résultat de l'association. Actualisez la configuration la plus récente pour vérifier l'état de l'identifiant avant de réessayer."
     },
     "test": {
       "title": "Tester la connexion",

@@ -3112,6 +3112,7 @@
       "credential_conflict": "服务端上的模型 API 配置已更改。请刷新后再绑定。",
       "credential_refreshing": "正在刷新最新模型 API 配置",
       "credential_refreshed": "已加载最新配置。请重新输入凭据版本 ID 后提交。",
+      "credential_unconfirmed": "无法确认凭据绑定结果。请刷新最新配置后再重试。",
       "test_started": "正在测试已保存的模型 API 配置",
       "test_conflict": "服务端上的模型 API 配置已更改。请刷新后再测试。"
     },
@@ -3144,7 +3145,8 @@
       "refresh": "刷新配置",
       "refreshing": "正在刷新配置",
       "refresh_failed": "无法刷新最新配置。请重试刷新。",
-      "bound": "凭据版本已绑定。"
+      "bound": "凭据版本已绑定。",
+      "unconfirmed": "无法确认绑定结果。请刷新最新配置核实凭据状态后再重试。"
     },
     "test": {
       "title": "测试连接",

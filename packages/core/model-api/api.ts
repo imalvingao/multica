@@ -4,6 +4,7 @@ import {
   emptyModelApiTestResult,
   emptyTenantModelApiView,
   emptyWorkspaceModelApiView,
+  isTenantModelApiProjection,
   ModelApiTestResultSchema,
   TenantModelApiViewSchema,
   WorkspaceModelApiViewSchema,
@@ -175,6 +176,9 @@ export const modelApiApi = {
       `/api/tenants/${encodeURIComponent(tenantId)}/model-api/secret`,
       writeInit("PUT", { version_id: payload.version_id }, options),
     );
+    if (!isTenantModelApiProjection(raw)) {
+      return emptyTenantModelApiView();
+    }
     return parseWithFallback(
       raw,
       TenantModelApiViewSchema,

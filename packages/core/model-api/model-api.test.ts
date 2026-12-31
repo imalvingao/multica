@@ -423,16 +423,40 @@ describe("modelApi writes", () => {
   });
 
   it("falls back to an empty tenant projection when the secret binding response is malformed", async () => {
-    installFetch(Response.json({ unexpected: true }));
-    const result = await modelApiApi.bindTenantSecret(
+    installFetch(
+      Response.json({ unexpected: true }),
+      Response.json({ rev: 9, configured: true, secret_configured: true }),
+      Response.json({ ...TENANT_VIEW, rev: "4" }),
+    );
+    const unexpected = await modelApiApi.bindTenantSecret(
       "t1",
       { version_id: "12345678-1234-4123-8123-123456789abc" },
-      { ifMatch: '"3"', idempotencyKey: "key-bind" },
+      { ifMatch: '"3"', idempotencyKey: "key-bind-1" },
     );
-    expect(result).toMatchObject({
+    expect(unexpected).toMatchObject({
       configured: false,
       rev: 0,
       enabled: false,
+      secret_configured: false,
+    });
+    const partial = await modelApiApi.bindTenantSecret(
+      "t1",
+      { version_id: "12345678-1234-4123-8123-123456789abc" },
+      { ifMatch: '"3"', idempotencyKey: "key-bind-2" },
+    );
+    expect(partial).toMatchObject({
+      configured: false,
+      rev: 0,
+      secret_configured: false,
+    });
+    const wrongType = await modelApiApi.bindTenantSecret(
+      "t1",
+      { version_id: "12345678-1234-4123-8123-123456789abc" },
+      { ifMatch: '"3"', idempotencyKey: "key-bind-3" },
+    );
+    expect(wrongType).toMatchObject({
+      configured: false,
+      rev: 0,
       secret_configured: false,
     });
   });
@@ -475,6 +499,11 @@ describe("modelApi writes", () => {
     installFetch(
       Response.json({ ok: "yes", latency_ms: "fast", request_id: 7 }),
       Response.json({ unexpected: true }),
+      Response.json({ ok: true }),
+      Response.json({ ok: true, latency_ms: "fast", request_id: "req-bad-1" }),
+      Response.json({ ok: true, latency_ms: -1, request_id: "req-bad-2" }),
+      Response.json({ ok: true, latency_ms: 142 }),
+      Response.json({ ok: true, latency_ms: 142, request_id: "" }),
     );
     const malformed = await modelApiApi.testTenantProfile(
       "t1",
@@ -482,12 +511,25 @@ describe("modelApi writes", () => {
       { ifMatch: '"5"', idempotencyKey: "key-test-1" },
     );
     expect(malformed).toEqual({ ok: false, latency_ms: 0, request_id: "" });
-    const missing = await modelApiApi.testTenantProfile(
-      "t1",
-      { profile_id: "fast" },
-      { ifMatch: '"5"', idempotencyKey: "key-test-2" },
-    );
-    expect(missing.ok).toBe(false);
+    for (const [index, label] of [
+      "missing body",
+      "missing fields",
+      "invalid latency type",
+      "negative latency",
+      "missing request id",
+      "empty request id",
+    ].entries()) {
+      const result = await modelApiApi.testTenantProfile(
+        "t1",
+        { profile_id: "fast" },
+        { ifMatch: '"5"', idempotencyKey: `key-test-${index + 2}` },
+      );
+      expect(result, label).toEqual({
+        ok: false,
+        latency_ms: 0,
+        request_id: "",
+      });
+    }
   });
 
   it("classifies probe timeouts and provider failures from the public error envelope", async () => {

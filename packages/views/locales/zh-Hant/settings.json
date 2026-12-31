@@ -3112,6 +3112,7 @@
       "credential_conflict": "伺服器上的模型 API 設定已變更。請重新整理後再綁定。",
       "credential_refreshing": "正在重新整理最新模型 API 設定",
       "credential_refreshed": "已載入最新設定。請重新輸入憑證版本 ID 後提交。",
+      "credential_unconfirmed": "無法確認憑證綁定結果。請重新整理最新設定後再試一次。",
       "test_started": "正在測試已儲存的模型 API 設定",
       "test_conflict": "伺服器上的模型 API 設定已變更。請重新整理後再測試。"
     },
@@ -3144,7 +3145,8 @@
       "refresh": "重新整理設定",
       "refreshing": "正在重新整理設定",
       "refresh_failed": "無法重新整理最新設定。請再試一次。",
-      "bound": "憑證版本已綁定。"
+      "bound": "憑證版本已綁定。",
+      "unconfirmed": "無法確認綁定結果。請重新整理最新設定以確認憑證狀態後再試一次。"
     },
     "test": {
       "title": "測試連線",

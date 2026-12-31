@@ -3136,6 +3136,7 @@
       "credential_conflict": "Model API configuration changed on the server. Refresh before binding again.",
       "credential_refreshing": "Refreshing the latest model API configuration",
       "credential_refreshed": "Latest configuration loaded. Enter the credential version ID again to submit.",
+      "credential_unconfirmed": "Could not confirm the credential binding result. Refresh the latest configuration before trying again.",
       "test_started": "Testing the saved model API configuration",
       "test_conflict": "Model API configuration changed on the server. Refresh before testing again."
     },
@@ -3168,7 +3169,8 @@
       "refresh": "Refresh configuration",
       "refreshing": "Refreshing configuration",
       "refresh_failed": "Could not refresh the latest configuration. Try refreshing again.",
-      "bound": "Credential version bound."
+      "bound": "Credential version bound.",
+      "unconfirmed": "The binding result could not be confirmed. Refresh the latest configuration to verify the credential status before trying again."
     },
     "test": {
       "title": "Test connection",

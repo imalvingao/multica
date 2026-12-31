@@ -532,6 +532,7 @@ type CredentialFeedback =
   | { kind: "failed"; reason: ModelApiReason | null; requestId: string | null }
   | { kind: "conflict" }
   | { kind: "enabled" }
+  | { kind: "unconfirmed" }
   | { kind: "refresh_failed" };
 
 type TestFeedback =
@@ -1285,6 +1286,7 @@ export function ModelApiEnterpriseEditor({
           : null;
   const secretConflictPending =
     secretFeedback?.kind === "conflict" ||
+    secretFeedback?.kind === "unconfirmed" ||
     secretFeedback?.kind === "refresh_failed";
   let testBlocker: TestBlocker | null = null;
   if (!view.configured) testBlocker = "not_configured";
@@ -1515,6 +1517,22 @@ export function ModelApiEnterpriseEditor({
         pendingSecretRef.current = null;
         setSecretConfirmOpen(false);
         resetCredentialInput();
+        const confirmed =
+          Number.isSafeInteger(updated.rev) &&
+          updated.rev > view.rev &&
+          updated.configured &&
+          updated.secret_configured &&
+          !updated.enabled;
+        if (!confirmed) {
+          // Never write an unverified projection into the cache or report a
+          // binding as successful. Keep the last trusted view and ask the
+          // administrator to refresh before trying again.
+          setSecretFeedback({ kind: "unconfirmed" });
+          setAnnouncement(
+            t(($) => $.model_api.announce.credential_unconfirmed),
+          );
+          return;
+        }
         setSecretFeedback(null);
         onSaved(updated);
         if (!dirty) {
@@ -1671,11 +1689,14 @@ export function ModelApiEnterpriseEditor({
       .then(
         (result) => {
           if (settled) return;
-          if (result.ok) {
-            const latencyMs =
-              Number.isFinite(result.latency_ms) && result.latency_ms >= 0
-                ? Math.round(result.latency_ms)
-                : 0;
+          const validSuccess =
+            result.ok &&
+            Number.isFinite(result.latency_ms) &&
+            result.latency_ms >= 0 &&
+            typeof result.request_id === "string" &&
+            result.request_id.trim().length > 0;
+          if (validSuccess) {
+            const latencyMs = Math.round(result.latency_ms);
             const requestId = safeRequestId(result.request_id);
             finish(() => {
               setTestFeedback({ state: "success", latencyMs, requestId });
@@ -2688,6 +2709,7 @@ export function ModelApiEnterpriseEditor({
         ) : null}
         {secretFeedback ? (
           secretFeedback.kind === "conflict" ||
+          secretFeedback.kind === "unconfirmed" ||
           secretFeedback.kind === "refresh_failed" ? (
             <div
               role="alert"
@@ -2702,7 +2724,9 @@ export function ModelApiEnterpriseEditor({
                 <span className="min-w-0 text-pretty">
                   {secretFeedback.kind === "conflict"
                     ? t(($) => $.model_api.credential.conflict)
-                    : t(($) => $.model_api.credential.refresh_failed)}
+                    : secretFeedback.kind === "unconfirmed"
+                      ? t(($) => $.model_api.credential.unconfirmed)
+                      : t(($) => $.model_api.credential.refresh_failed)}
                 </span>
               </div>
               <Button

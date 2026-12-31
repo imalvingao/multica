@@ -123,6 +123,37 @@ export const TenantModelApiViewSchema = z
 export type TenantModelApiView = z.infer<typeof TenantModelApiViewSchema>;
 
 /**
+ * Structural check for a full tenant projection returned by a write endpoint
+ * (`PUT T/secret` success returns the latest T, §3.2). Lenient parsing fills
+ * missing fields with safe defaults, so callers need this check before treating
+ * a 200 body as a confirmed latest projection and writing it to the cache.
+ */
+export function isTenantModelApiProjection(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const isCount = (item: unknown) =>
+    typeof item === "number" && Number.isSafeInteger(item) && item >= 0;
+  return (
+    typeof record.configured === "boolean" &&
+    isCount(record.rev) &&
+    isCount(record.generation) &&
+    typeof record.enabled === "boolean" &&
+    typeof record.base_url === "string" &&
+    typeof record.environment === "string" &&
+    typeof record.egress_permit === "boolean" &&
+    (record.limits === null ||
+      (typeof record.limits === "object" && !Array.isArray(record.limits))) &&
+    typeof record.default_profiles === "object" &&
+    record.default_profiles !== null &&
+    !Array.isArray(record.default_profiles) &&
+    Array.isArray(record.profiles) &&
+    typeof record.secret_configured === "boolean" &&
+    typeof record.available === "boolean" &&
+    (record.reason === null || typeof record.reason === "string")
+  );
+}
+
+/**
  * `GET /api/workspaces/{wid}/model-api` (workspace administrator projection):
  * the tenant projection minus secret availability and egress policy, only
  * enabled profiles, plus the workspace's per-step choices.
@@ -212,17 +243,25 @@ export interface TenantModelApiTestPayload {
 
 /**
  * Success body of `POST /api/tenants/{tid}/model-api/test` (§3.2):
- * `{ok: true, latency_ms, request_id}`. Missing or malformed fields fall back
- * to a safe failure so a damaged response never presents as a passing test.
+ * `{ok: true, latency_ms, request_id}`. Every field is required: missing or
+ * malformed fields fail parsing and fall back to a safe failure, so a damaged
+ * response never presents as a passing test (for example with 0 ms).
  */
 export const ModelApiTestResultSchema = z
   .object({
     ok: z.preprocess(
       (value) => (typeof value === "boolean" ? value : undefined),
-      z.boolean().default(false),
+      z.boolean(),
     ),
-    latency_ms: numberDefault(0),
-    request_id: stringDefault(""),
+    latency_ms: z.preprocess(
+      (value) =>
+        typeof value === "number" && Number.isFinite(value) ? value : undefined,
+      z.number().nonnegative(),
+    ),
+    request_id: z.preprocess(
+      (value) => (typeof value === "string" ? value : undefined),
+      z.string().min(1),
+    ),
   })
   .loose();
 export type ModelApiTestResult = z.infer<typeof ModelApiTestResultSchema>;

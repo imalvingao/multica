@@ -2310,6 +2310,97 @@ describe("ModelApiTab credential version binding and probe (CF)", () => {
     expect(requestsFor(requests, SECRET_PATH, "PUT")).toHaveLength(1);
   });
 
+  it("C04F rejects a malformed binding response, keeps the trusted view and recovers after refresh", async () => {
+    const user = userEvent.setup();
+    const versionId = "44444444-4444-4444-8444-444444444444";
+    const base = {
+      ...EDITABLE_VIEW,
+      enabled: false,
+      available: false,
+      reason: "DISABLED",
+      secret_configured: false,
+    };
+    const latest = { ...base, rev: 4, generation: 3, secret_configured: true };
+    let gets = 0;
+    let puts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        gets += 1;
+        return Response.json(gets === 1 ? base : latest);
+      }
+      if (pathname === SECRET_PATH && init.method === "PUT") {
+        puts += 1;
+        return Response.json({ unexpected: true });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    const key = modelApiKeys.tenant("u1", "t1");
+    expect(qc.getQueryData(key)).toMatchObject({
+      configured: true,
+      rev: 3,
+      secret_configured: false,
+    });
+    expect(screen.getByTestId("model-api-credential-status")).toHaveTextContent(
+      "Not configured",
+    );
+    const input = screen.getByTestId("model-api-credential-input");
+    await user.type(input, versionId);
+    await user.click(screen.getByTestId("model-api-credential-submit"));
+    await user.click(await screen.findByTestId("model-api-secret-confirm"));
+    await waitFor(() => expect(puts).toBe(1));
+
+    const alert = await screen.findByTestId("model-api-credential-conflict");
+    expect(alert).toHaveAttribute("role", "alert");
+    expect(alert).toHaveTextContent(
+      "The binding result could not be confirmed. Refresh the latest configuration to verify the credential status before trying again.",
+    );
+    const announce = screen.getByTestId("model-api-editor-announce");
+    expect(announce).toHaveTextContent(
+      "Could not confirm the credential binding result. Refresh the latest configuration before trying again.",
+    );
+    expect(announce).not.toHaveTextContent("Credential version bound");
+    expect(input).toHaveValue("");
+    expect(input).toBeDisabled();
+    expect(screen.getByTestId("model-api-credential-status")).toHaveTextContent(
+      "Not configured",
+    );
+    expect(screen.queryByTestId("model-api-secret-dialog")).not.toBeInTheDocument();
+    expect(qc.getQueryData(key)).toMatchObject({
+      configured: true,
+      rev: 3,
+      secret_configured: false,
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(puts).toBe(1);
+    expect(gets).toBe(1);
+    expect(requestsFor(requests, SECRET_PATH, "PUT")).toHaveLength(1);
+
+    await user.click(screen.getByTestId("model-api-credential-refresh"));
+    await waitFor(() => expect(gets).toBe(2));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("model-api-credential-conflict"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("model-api-credential-status")).toHaveTextContent(
+      "Configured",
+    );
+    expect(screen.getByTestId("model-api-credential-input")).toBeEnabled();
+    expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+      "Latest configuration loaded. Enter the credential version ID again to submit.",
+    );
+    expect(qc.getQueryData(key)).toMatchObject({
+      rev: 4,
+      configured: true,
+      secret_configured: true,
+    });
+    expect(puts).toBe(1);
+  });
+
   it("C06F2 disables testing while the model API is disabled and does not send a probe", async () => {
     const base = {
       ...EDITABLE_VIEW,
@@ -2391,6 +2482,80 @@ describe("ModelApiTab credential version binding and probe (CF)", () => {
     await waitFor(() => {
       expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
         "Connection test failed: the connection test timed out. No automatic retry was sent.",
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(posts).toBe(1);
+    expect(requestsFor(requests, TEST_PATH, "POST")).toHaveLength(1);
+    expect(requestsFor(requests, TENANT_PATH, "PUT")).toHaveLength(0);
+    expect(screen.getByTestId("model-api-test-button")).toBeEnabled();
+  });
+
+  it("C06F2 treats a 200 probe result with missing fields as a safe failure without resending", async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        return Response.json(EDITABLE_VIEW);
+      }
+      if (pathname === TEST_PATH && init.method === "POST") {
+        posts += 1;
+        return Response.json({ ok: true });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    await user.click(screen.getByTestId("model-api-test-button"));
+    expect(await screen.findByTestId("model-api-test-failure")).toHaveTextContent(
+      "Connection test failed: the test did not pass. No automatic retry was sent.",
+    );
+    expect(screen.queryByTestId("model-api-test-success")).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("0 ms");
+    await waitFor(() => {
+      expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+        "Connection test failed: the test did not pass. No automatic retry was sent.",
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(posts).toBe(1);
+    expect(requestsFor(requests, TEST_PATH, "POST")).toHaveLength(1);
+    expect(requestsFor(requests, TENANT_PATH, "PUT")).toHaveLength(0);
+    expect(screen.getByTestId("model-api-test-button")).toBeEnabled();
+  });
+
+  it("C06F2 treats a 200 probe result with an invalid latency as a safe failure without resending", async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    const { requests } = renderTenantAdmin((pathname, init) => {
+      if (pathname === TENANT_PATH && (init.method ?? "GET") === "GET") {
+        return Response.json(EDITABLE_VIEW);
+      }
+      if (pathname === TEST_PATH && init.method === "POST") {
+        posts += 1;
+        return Response.json({
+          ok: true,
+          latency_ms: "fast",
+          request_id: "req-bad-latency",
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+    await user.click(screen.getByTestId("model-api-test-button"));
+    expect(await screen.findByTestId("model-api-test-failure")).toHaveTextContent(
+      "Connection test failed: the test did not pass. No automatic retry was sent.",
+    );
+    expect(screen.queryByTestId("model-api-test-success")).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("0 ms");
+    await waitFor(() => {
+      expect(screen.getByTestId("model-api-editor-announce")).toHaveTextContent(
+        "Connection test failed: the test did not pass. No automatic retry was sent.",
       );
     });
     await act(async () => {
