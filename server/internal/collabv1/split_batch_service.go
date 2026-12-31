@@ -49,6 +49,7 @@ func decodeSplitBatchPayload(raw []byte) (*SplitBatch, *Error) {
 	if batch.Steps == nil {
 		batch.Steps = []SplitStep{}
 	}
+	batch.Executor = splitExecutorOrDefault(batch.Executor)
 	return &batch, nil
 }
 
@@ -260,27 +261,78 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 	}
 	key = strings.TrimSpace(key)
 	operation := SplitReceiptOperationCreate
-	requestHash := splitReceiptRequestHash(map[string]any{
-		"operation":        operation,
-		"source":           req.Source,
-		"snapshot_hash":    req.SnapshotHash,
-		"steps":            req.Steps,
-		"include_children": req.IncludeChildren,
-		"existing_primary": req.ExistingPrimary,
-	})
+	executor := splitExecutorOrDefault(req.Executor)
+	externalCfg, cfgErr := s.splitExternalConfig(ctx, base.Scope)
+	if cfgErr != nil {
+		return nil, 0, false, cfgErr
+	}
+	if executor == SplitExecutorExternal && !externalCfg.Enabled {
+		return nil, 0, false, splitErrLLMUnavailable("executor")
+	}
+	if executor == SplitExecutorLocal && externalCfg.Enabled {
+		for i, step := range req.Steps {
+			if step.AgentID != nil {
+				conflict := newError(http.StatusConflict, "REV_CONFLICT", "refresh split options; external executor requires profile_id and agent_id bindings", "steps["+itoa(i)+"].profile_id")
+				return nil, 0, false, conflict
+			}
+		}
+	}
+	var requestHash string
+	var src SplitResolvedSource
+	resolvedSteps := cloneSplitSteps(req.Steps)
+	if executor == SplitExecutorExternal {
+		if req.Generation != externalCfg.Generation {
+			conflict := newError(http.StatusConflict, "REV_CONFLICT", "external configuration generation changed; refresh split options", "generation")
+			return nil, 0, false, conflict
+		}
+		var rerr *Error
+		resolvedSrc, rerr := s.resolver.Resolve(ctx, ident, req.Source.Kind, req.Source.ID)
+		if rerr != nil {
+			return nil, 0, false, rerr
+		}
+		src = *resolvedSrc
+		var serr *Error
+		resolvedSteps, serr = s.splitResolveCreateSteps(ctx, ident, &src, externalCfg, req.Steps)
+		if serr != nil {
+			return nil, 0, false, serr
+		}
+		requestHash = splitReceiptRequestHash(map[string]any{
+			"operation":        operation,
+			"source":           req.Source,
+			"snapshot_hash":    req.SnapshotHash,
+			"steps":            resolvedSteps,
+			"include_children": req.IncludeChildren,
+			"existing_primary": req.ExistingPrimary,
+			"executor":         executor,
+			"generation":       externalCfg.Generation,
+			"policy_rev":       externalCfg.PolicyRev,
+		})
+	} else {
+		requestHash = splitReceiptRequestHash(map[string]any{
+			"operation":        operation,
+			"source":           req.Source,
+			"snapshot_hash":    req.SnapshotHash,
+			"steps":            req.Steps,
+			"include_children": req.IncludeChildren,
+			"existing_primary": req.ExistingPrimary,
+		})
+	}
 	if replay, status, found, rerr := s.splitReceiptPrecheck(ctx, base.Scope, ident.UserID, operation, key, requestHash); rerr != nil {
 		return nil, 0, false, rerr
 	} else if found {
 		return replay, status, true, nil
 	}
 
-	src, rerr := s.resolver.Resolve(ctx, ident, req.Source.Kind, req.Source.ID)
-	if rerr != nil {
-		return nil, 0, false, rerr
+	if executor == SplitExecutorLocal || src.ID == "" {
+		resolvedSrc, rerr := s.resolver.Resolve(ctx, ident, req.Source.Kind, req.Source.ID)
+		if rerr != nil {
+			return nil, 0, false, rerr
+		}
+		src = *resolvedSrc
 	}
 	if err := s.guard.AuthorizeWrite(ctx, ident, SplitWriteInput{
-		Source:               src,
-		Steps:                req.Steps,
+		Source:               &src,
+		Steps:                resolvedSteps,
 		RequestedScope:       src.Scope,
 		ExpectedSourceRev:    req.Source.Rev,
 		ExpectedSnapshotHash: req.SnapshotHash,
@@ -290,7 +342,7 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 	}); err != nil {
 		return nil, 0, false, err
 	}
-	if req.ExistingPrimary == nil && src.Kind == SplitSourceStory && src.ExistingPrimaryID != "" && splitStepsContainKind(req.Steps, SplitKindIssue) {
+	if req.ExistingPrimary == nil && src.Kind == SplitSourceStory && src.ExistingPrimaryID != "" && splitStepsContainKind(resolvedSteps, SplitKindIssue) {
 		conflict := newError(http.StatusConflict, "ALREADY_LINKED", "story already has a primary issue; append sub-issues instead", "steps")
 		return nil, 0, false, conflict
 	}
@@ -298,7 +350,7 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 	// driven. A manual first layer prefills and pauses at that layer; later
 	// agent layers are started explicitly through /generate.
 	agentStep := -1
-	if len(req.Steps) > 0 && req.Steps[0].AgentID != nil {
+	if len(resolvedSteps) > 0 && resolvedSteps[0].AgentID != nil {
 		agentStep = 0
 	}
 	if agentStep >= 0 && s.Generator == nil {
@@ -315,23 +367,42 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 	attempts := []SplitAttemptRecord{}
 	var initialAttemptID string
 	if agentStep >= 0 {
-		step := req.Steps[agentStep]
+		step := resolvedSteps[agentStep]
 		initialAttemptID = uuid.NewString()
-		attempts = append(attempts, SplitAttemptRecord{
-			ID:      initialAttemptID,
-			Step:    step.Kind,
-			Attempt: 1,
-			AgentID: *step.AgentID,
-			InputHash: splitReceiptRequestHash(map[string]any{
+		attempt := SplitAttemptRecord{
+			ID:       initialAttemptID,
+			Step:     step.Kind,
+			Attempt:  1,
+			AgentID:  *step.AgentID,
+			Status:   SplitAttemptStatusPending,
+			Deadline: now.Add(SplitLayerTimeout),
+		}
+		if executor == SplitExecutorExternal {
+			if step.ProfileID == nil || step.Generation < 1 || step.Model == "" || step.TemplateDigest == "" || step.PolicyRev < 1 {
+				return nil, 0, false, ErrInternal()
+			}
+			attempt.Executor = SplitExecutorExternal
+			attempt.ProfileID = *step.ProfileID
+			attempt.Generation = step.Generation
+			attempt.Model = step.Model
+			attempt.TemplateDigest = step.TemplateDigest
+			attempt.PolicyRev = step.PolicyRev
+			attempt.CallID = uuid.NewString()
+			attempt.InputHash = splitExternalAttemptInputHash(batchID, step.Kind, 1, "", req.SnapshotHash, attempt)
+		} else {
+			attempt.InputHash = splitReceiptRequestHash(map[string]any{
 				"batch_id":      batchID,
 				"step":          step.Kind,
 				"attempt":       1,
 				"tree_hash":     "",
 				"snapshot_hash": req.SnapshotHash,
-			}),
-			Status:   SplitAttemptStatusPending,
-			Deadline: now.Add(SplitLayerTimeout),
-		})
+			})
+		}
+		attempts = append(attempts, attempt)
+	}
+	generation := int64(0)
+	if executor == SplitExecutorExternal {
+		generation = externalCfg.Generation
 	}
 	rec := SplitBatchRecord{
 		ID:              batchID,
@@ -342,11 +413,13 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		Actor:           ident.UserID,
+		Executor:        executor,
+		Generation:      generation,
 		Source:          SplitSource{Kind: src.Kind, ID: src.ID, Rev: src.Rev},
 		BaselineID:      src.BaselineID,
 		TemplateRev:     maxInt64(src.TemplateRev, 1),
 		SnapshotHash:    req.SnapshotHash,
-		Steps:           cloneSplitSteps(req.Steps),
+		Steps:           resolvedSteps,
 		Status:          status,
 		TreeHash:        "",
 		IncludeChildren: req.IncludeChildren,
@@ -354,7 +427,7 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 		Attempts:        attempts,
 		Violations:      []SplitViolation{},
 	}
-	perm := splitBatchAuditPermission(src, req.Steps, nil)
+	perm := splitBatchAuditPermission(&src, resolvedSteps, nil)
 	var result *SplitBatch
 	var replayStatus int
 	replayed := false
@@ -368,8 +441,8 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 			return nil
 		}
 		if agentStep >= 0 {
-			step := req.Steps[agentStep]
-			sourceInput, trustedFields := splitSourceCandidateInput(*src)
+			step := resolvedSteps[agentStep]
+			sourceInput, trustedFields := splitSourceCandidateInput(src)
 			start, err := s.Generator.StartSplitGeneration(txCtx, SplitGenerationRequest{
 				Identity:     ident,
 				BatchID:      rec.ID,
@@ -388,7 +461,11 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 			if err != nil {
 				return err
 			}
-			if start.TaskID != "" {
+			if rec.Executor == SplitExecutorExternal {
+				if start.TaskID != "" || start.RunID != "" {
+					return ErrInternal()
+				}
+			} else if start.TaskID != "" {
 				rec.Attempts[0].TaskID = start.TaskID
 				rec.Attempts[0].RunID = start.RunID
 				rec.Attempts[0].Status = SplitAttemptStatusRunning
@@ -496,11 +573,15 @@ func (s *SplitService) ReplaceTree(ctx context.Context, ident Identity, batchID,
 	}
 	key = strings.TrimSpace(key)
 	operation := SplitReceiptOperationTreePrefix + batchID
+	mergedSteps, merr := s.splitMergeTreeSteps(rec, req.Steps)
+	if merr != nil {
+		return nil, false, merr
+	}
 	requestHash := splitReceiptRequestHash(map[string]any{
 		"operation":        operation,
 		"expected_rev":     expectedRev,
 		"nodes":            orderSplitNodes(req.Nodes),
-		"steps":            req.Steps,
+		"steps":            mergedSteps,
 		"include_children": req.IncludeChildren,
 	})
 	if replay, _, found, rerr := s.splitReceiptPrecheck(ctx, rec.Scope, ident.UserID, operation, key, requestHash); rerr != nil {
@@ -515,7 +596,7 @@ func (s *SplitService) ReplaceTree(ctx context.Context, ident Identity, batchID,
 		return nil, false, ErrRevConflict("")
 	}
 	appendMode := splitBatchAppendMode(rec.Steps)
-	if splitBatchAppendMode(req.Steps) != appendMode {
+	if splitBatchAppendMode(mergedSteps) != appendMode {
 		return nil, false, ErrInvalidField("steps", "steps must keep the batch append mode")
 	}
 	var requestedExisting *string
@@ -527,7 +608,7 @@ func (s *SplitService) ReplaceTree(ctx context.Context, ident Identity, batchID,
 		requestedExisting = &id
 	}
 	if !appendMode {
-		if err := validateSplitStepsForSource(rec.Source.Kind, req.Steps, req.IncludeChildren, nil); err != nil {
+		if err := validateSplitStepsForSource(rec.Source.Kind, mergedSteps, req.IncludeChildren, nil); err != nil {
 			return nil, false, err
 		}
 	}
@@ -544,16 +625,16 @@ func (s *SplitService) ReplaceTree(ctx context.Context, ident Identity, batchID,
 		existingPrimary = &id
 		requestedExisting = &id
 	}
-	if err := validateSplitStepsForSource(rec.Source.Kind, req.Steps, req.IncludeChildren, requestedExisting); err != nil {
+	if err := validateSplitStepsForSource(rec.Source.Kind, mergedSteps, req.IncludeChildren, requestedExisting); err != nil {
 		return nil, false, err
 	}
 	if err := ValidateSplitTreeStructure(rec.Source.Kind, existingPrimary, req.Nodes); err != nil {
 		return nil, false, err
 	}
-	perm := splitBatchAuditPermission(fresh, req.Steps, req.Nodes)
+	perm := splitBatchAuditPermission(fresh, mergedSteps, req.Nodes)
 	if err := s.guard.AuthorizeWrite(ctx, ident, SplitWriteInput{
 		Source:               fresh,
-		Steps:                req.Steps,
+		Steps:                mergedSteps,
 		Nodes:                req.Nodes,
 		RequestedScope:       rec.Scope,
 		ExpectedSnapshotHash: rec.SnapshotHash,
@@ -598,7 +679,11 @@ func (s *SplitService) ReplaceTree(ctx context.Context, ident Identity, batchID,
 		if err != nil {
 			return err
 		}
-		txAppend := splitBatchAppendMode(req.Steps)
+		txMergedSteps, txMergeErr := s.splitMergeTreeSteps(batch, req.Steps)
+		if txMergeErr != nil {
+			return txMergeErr
+		}
+		txAppend := splitBatchAppendMode(txMergedSteps)
 		var txExistingPrimary *string
 		if txAppend {
 			if txFresh.ExistingPrimaryID == "" {
@@ -612,7 +697,7 @@ func (s *SplitService) ReplaceTree(ctx context.Context, ident Identity, batchID,
 		}
 		if err := s.guard.AuthorizeWrite(txCtx, ident, SplitWriteInput{
 			Source:               txFresh,
-			Steps:                req.Steps,
+			Steps:                txMergedSteps,
 			Nodes:                req.Nodes,
 			RequestedScope:       batch.Scope,
 			ExpectedSnapshotHash: batch.SnapshotHash,
@@ -625,10 +710,10 @@ func (s *SplitService) ReplaceTree(ctx context.Context, ident Identity, batchID,
 		nodes := orderSplitNodes(req.Nodes)
 		updated := cloneSplitBatchRecord(batch)
 		updated.Nodes = splitApplyTreeEdit(batch.Nodes, nodes)
-		updated.Steps = cloneSplitSteps(req.Steps)
+		updated.Steps = cloneSplitSteps(txMergedSteps)
 		updated.IncludeChildren = req.IncludeChildren
 		updated.TreeHash = ComputeSplitTreeHash(nodes)
-		updated.Violations = ComputeSplitTreeViolations(batch.Source.Kind, txExistingPrimary, req.Steps, nodes)
+		updated.Violations = ComputeSplitTreeViolations(batch.Source.Kind, txExistingPrimary, txMergedSteps, nodes)
 		if updated.Violations == nil {
 			updated.Violations = []SplitViolation{}
 		}
@@ -768,6 +853,11 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 	if req.RetryOf != nil && *req.RetryOf < 1 {
 		return nil, false, ErrInvalidField("retry_of", "retry_of must be at least 1")
 	}
+	if req.Binding != nil {
+		if err := req.Binding.Validate(); err != nil {
+			return nil, false, err
+		}
+	}
 	if s.Generator == nil {
 		return nil, false, splitErrPortUnavailable(req.Step)
 	}
@@ -778,14 +868,98 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 	if err := s.guard.AuthorizeDraftMutation(ctx, ident, &base, batchID, "user", rec.Actor); err != nil {
 		return nil, false, err
 	}
+	executor := splitExecutorOrDefault(rec.Executor)
+	external := executor == SplitExecutorExternal
+	if !external && req.Binding != nil {
+		return nil, false, newError(http.StatusConflict, "REV_CONFLICT", "local batch cannot use an external binding", "binding")
+	}
+	var externalCfg SplitExternalConfig
+	var resolvedBinding *SplitExternalBindingResolution
+	if external {
+		cfg, cfgErr := s.splitExternalConfig(ctx, rec.Scope)
+		if cfgErr != nil {
+			return nil, false, cfgErr
+		}
+		if !cfg.Enabled {
+			return nil, false, splitErrLLMUnavailable("binding")
+		}
+		externalCfg = cfg
+		step, ok := splitFindStep(rec.Steps, req.Step)
+		if !ok {
+			return nil, false, ErrInvalidField("step", "step is not an agent layer of this batch")
+		}
+		if req.Binding != nil {
+			if req.Binding.Generation != cfg.Generation {
+				conflict := newError(http.StatusConflict, "REV_CONFLICT", "external configuration generation changed; refresh split options", "binding.generation")
+				return nil, false, conflict
+			}
+			if s.ExternalBindings == nil {
+				return nil, false, splitErrLLMUnavailable("binding")
+			}
+			rreq := SplitExternalBindingRequest{
+				Step:       req.Step,
+				ProfileID:  req.Binding.ProfileID,
+				AgentID:    req.Binding.AgentID,
+				Generation: cfg.Generation,
+			}
+			res, rerr := s.ExternalBindings.ResolveSplitBinding(ctx, ident, &base, rreq)
+			if rerr != nil {
+				return nil, false, rerr
+			}
+			if verr := validateSplitExternalResolution(rreq, res); verr != nil {
+				return nil, false, verr
+			}
+			resolvedBinding = &res
+		} else {
+			if step.ProfileID == nil || step.AgentID == nil {
+				return nil, false, ErrInvalidField("step", "step is not an agent layer of this batch")
+			}
+			if step.Generation != cfg.Generation {
+				conflict := newError(http.StatusConflict, "REV_CONFLICT", "external configuration generation changed; provide a binding for the current generation", "binding.generation")
+				return nil, false, conflict
+			}
+			res := SplitExternalBindingResolution{
+				ProfileID:      *step.ProfileID,
+				AgentID:        *step.AgentID,
+				Generation:     step.Generation,
+				Model:          step.Model,
+				TemplateDigest: step.TemplateDigest,
+				PolicyRev:      step.PolicyRev,
+			}
+			rreq := SplitExternalBindingRequest{Step: req.Step, ProfileID: res.ProfileID, AgentID: res.AgentID, Generation: res.Generation}
+			if verr := validateSplitExternalResolution(rreq, res); verr != nil {
+				return nil, false, verr
+			}
+			resolvedBinding = &res
+		}
+	}
 	key = strings.TrimSpace(key)
 	operation := SplitReceiptOperationGeneratePrefix + batchID
-	requestHash := splitReceiptRequestHash(map[string]any{
-		"operation":    operation,
-		"expected_rev": expectedRev,
-		"step":         req.Step,
-		"retry_of":     req.RetryOf,
-	})
+	var requestHash string
+	if external {
+		requestHash = splitReceiptRequestHash(map[string]any{
+			"operation":         operation,
+			"expected_rev":      expectedRev,
+			"step":              req.Step,
+			"retry_of":          req.RetryOf,
+			"executor":          executor,
+			"generation":        resolvedBinding.Generation,
+			"profile_id":        resolvedBinding.ProfileID,
+			"agent_id":          resolvedBinding.AgentID,
+			"model":             resolvedBinding.Model,
+			"template_digest":   resolvedBinding.TemplateDigest,
+			"policy_rev":        resolvedBinding.PolicyRev,
+			"config_generation": externalCfg.Generation,
+			"config_policy_rev": externalCfg.PolicyRev,
+		})
+	} else {
+		requestHash = splitReceiptRequestHash(map[string]any{
+			"operation":    operation,
+			"expected_rev": expectedRev,
+			"step":         req.Step,
+			"retry_of":     req.RetryOf,
+		})
+	}
 	if replay, _, found, rerr := s.splitReceiptPrecheck(ctx, rec.Scope, ident.UserID, operation, key, requestHash); rerr != nil {
 		return nil, false, rerr
 	} else if found {
@@ -801,7 +975,7 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		return nil, false, ErrRevConflict("")
 	}
 	step, ok := splitFindStep(rec.Steps, req.Step)
-	if !ok || step.AgentID == nil {
+	if !ok || (!external && step.AgentID == nil) {
 		return nil, false, ErrInvalidField("step", "step is not an agent layer of this batch")
 	}
 	maxAttempt := 0
@@ -849,9 +1023,26 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		if batch.Rev != expectedRev {
 			return ErrRevConflict("")
 		}
-		step, ok := splitFindStep(batch.Steps, req.Step)
-		if !ok || step.AgentID == nil {
+		txExternal := splitExecutorOrDefault(batch.Executor) == SplitExecutorExternal
+		if txExternal != external {
+			return ErrRevConflict("batch executor changed")
+		}
+		stepIdx, step, ok := splitFindStepIndex(batch.Steps, req.Step)
+		if !ok || (!txExternal && step.AgentID == nil) {
 			return ErrInvalidField("step", "step is not an agent layer of this batch")
+		}
+		if txExternal {
+			if resolvedBinding == nil {
+				return ErrInternal()
+			}
+			newStep := splitApplyStepResolution(step, *resolvedBinding)
+			if !splitStepSnapshotMatches(step, newStep) && splitHasReviewedDownstreamNodes(batch, stepIdx) {
+				return newError(http.StatusConflict, "REV_CONFLICT", "reviewed downstream nodes must be discarded before changing the binding", "binding")
+			}
+			if resolvedBinding.Generation < batch.Generation {
+				return newError(http.StatusConflict, "REV_CONFLICT", "binding generation cannot move backwards", "binding.generation")
+			}
+			step = newStep
 		}
 		nextAttempt := 1
 		var latest *SplitAttemptRecord
@@ -872,21 +1063,41 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		}
 		now := splitNow(s.Now)
 		attempt := SplitAttemptRecord{
-			ID:      uuid.NewString(),
-			Step:    req.Step,
-			Attempt: nextAttempt,
-			AgentID: *step.AgentID,
-			InputHash: splitReceiptRequestHash(map[string]any{
+			ID:       uuid.NewString(),
+			Step:     req.Step,
+			Attempt:  nextAttempt,
+			AgentID:  *step.AgentID,
+			Status:   SplitAttemptStatusPending,
+			Deadline: now.Add(SplitLayerTimeout),
+		}
+		if txExternal {
+			if step.ProfileID == nil || step.Generation < 1 || step.Model == "" || step.TemplateDigest == "" || step.PolicyRev < 1 {
+				return ErrInternal()
+			}
+			attempt.Executor = SplitExecutorExternal
+			attempt.ProfileID = *step.ProfileID
+			attempt.Generation = step.Generation
+			attempt.Model = step.Model
+			attempt.TemplateDigest = step.TemplateDigest
+			attempt.PolicyRev = step.PolicyRev
+			attempt.CallID = uuid.NewString()
+			attempt.InputHash = splitExternalAttemptInputHash(batch.ID, req.Step, nextAttempt, batch.TreeHash, batch.SnapshotHash, attempt)
+		} else {
+			attempt.InputHash = splitReceiptRequestHash(map[string]any{
 				"batch_id":      batch.ID,
 				"step":          req.Step,
 				"attempt":       nextAttempt,
 				"tree_hash":     batch.TreeHash,
 				"snapshot_hash": batch.SnapshotHash,
-			}),
-			Status:   SplitAttemptStatusPending,
-			Deadline: now.Add(SplitLayerTimeout),
+			})
 		}
 		updated := cloneSplitBatchRecord(batch)
+		if txExternal {
+			updated.Steps[stepIdx] = splitStepSnapshot(step)
+			if step.Generation > updated.Generation {
+				updated.Generation = step.Generation
+			}
+		}
 		updated.Attempts = append(updated.Attempts, attempt)
 		updated.Status = SplitBatchStatusGenerating
 		updated.Rev = batch.Rev + 1
@@ -911,7 +1122,12 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		if gerr != nil {
 			return gerr
 		}
-		if start.TaskID != "" {
+		if txExternal {
+			if start.TaskID != "" || start.RunID != "" {
+				return ErrInternal()
+			}
+			updated.Attempts[len(updated.Attempts)-1].Status = SplitAttemptStatusPending
+		} else if start.TaskID != "" {
 			attempt.TaskID = start.TaskID
 			attempt.RunID = start.RunID
 			attempt.Status = SplitAttemptStatusRunning
@@ -935,13 +1151,20 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		}); err != nil {
 			return err
 		}
-		s.auditSplitSuccess(txCtx, ident, perm, updated, map[string]any{
+		audit := map[string]any{
 			"operation": "generate",
 			"batch_id":  updated.ID,
 			"step":      req.Step,
 			"attempt":   nextAttempt,
 			"agent_id":  *step.AgentID,
-		})
+		}
+		if txExternal {
+			audit["executor"] = SplitExecutorExternal
+			audit["profile_id"] = *step.ProfileID
+			audit["generation"] = step.Generation
+			audit["call_id"] = attempt.CallID
+		}
+		s.auditSplitSuccess(txCtx, ident, perm, updated, audit)
 		contract := updated.Contract()
 		result = &contract
 		return nil
@@ -951,6 +1174,31 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		return nil, false, txErr
 	}
 	return result, replayed, nil
+}
+
+func splitFindStepIndex(steps []SplitStep, kind string) (int, SplitStep, bool) {
+	for i, step := range steps {
+		if step.Kind == kind {
+			return i, step, true
+		}
+	}
+	return -1, SplitStep{}, false
+}
+
+// splitHasReviewedDownstreamNodes reports whether the batch already contains
+// nodes produced by the target layer or any later layer. Changing a binding
+// cannot silently leave those reviewed nodes attributed to the old binding.
+func splitHasReviewedDownstreamNodes(batch SplitBatchRecord, stepIdx int) bool {
+	kinds := make(map[string]bool)
+	for i := stepIdx; i < len(batch.Steps); i++ {
+		kinds[batch.Steps[i].Kind] = true
+	}
+	for _, node := range batch.Nodes {
+		if kinds[node.Kind] {
+			return true
+		}
+	}
+	return false
 }
 
 func splitFindStep(steps []SplitStep, kind string) (SplitStep, bool) {
@@ -1456,7 +1704,7 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 			return err
 		}
 		runIDs := splitAttemptRunIDs(batch.Attempts)
-		if err := tx.RecordConfirmationEvent(txCtx, SplitConfirmationEvent{
+		confirmEvent := SplitConfirmationEvent{
 			ID:           uuid.NewString(),
 			Scope:        batch.Scope,
 			SourceKind:   freshSrc.Kind,
@@ -1469,7 +1717,12 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 			Result:       results,
 			RunIDs:       runIDs,
 			At:           now,
-		}); err != nil {
+		}
+		if splitExecutorOrDefault(batch.Executor) == SplitExecutorExternal {
+			confirmEvent.Executor = SplitExecutorExternal
+			confirmEvent.Generation = batch.Generation
+		}
+		if err := tx.RecordConfirmationEvent(txCtx, confirmEvent); err != nil {
 			return err
 		}
 		if err := tx.PutReceipt(txCtx, SplitReceiptRecord{

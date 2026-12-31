@@ -42,7 +42,8 @@ func NewPGSplitBatchStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGSplitBatchSto
 const splitBatchSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
 	rev, created_by::text, updated_by::text, created_at, updated_at, actor::text,
 	source_kind, source_id::text, source_rev, baseline_id::text, template_rev, snapshot_hash,
-	steps, status, tree_hash, include_children, COALESCE(confirmed_by::text, ''), confirmed_at, COALESCE(result, 'null'::jsonb)`
+	steps, status, tree_hash, include_children, COALESCE(confirmed_by::text, ''), confirmed_at, COALESCE(result, 'null'::jsonb),
+	executor, generation`
 
 func scanSplitBatchRow(row interface{ Scan(dest ...any) error }) (SplitBatchRecord, *Error) {
 	var (
@@ -57,6 +58,7 @@ func scanSplitBatchRow(row interface{ Scan(dest ...any) error }) (SplitBatchReco
 		&rec.Rev, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.Actor,
 		&rec.Source.Kind, &rec.Source.ID, &rec.Source.Rev, &rec.BaselineID, &rec.TemplateRev, &rec.SnapshotHash,
 		&stepsJSON, &rec.Status, &rec.TreeHash, &rec.IncludeChildren, &rec.ConfirmedBy, &confirmedAt, &resultJSON,
+		&rec.Executor, &rec.Generation,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -66,6 +68,7 @@ func scanSplitBatchRow(row interface{ Scan(dest ...any) error }) (SplitBatchReco
 	}
 	rec.Scope.Kind = ScopeKind(scopeKind)
 	rec.ConfirmedAt = timePtrFromPG(confirmedAt)
+	rec.Executor = splitExecutorOrDefault(rec.Executor)
 	if len(stepsJSON) > 0 && string(stepsJSON) != "null" {
 		if uerr := json.Unmarshal(stepsJSON, &rec.Steps); uerr != nil {
 			return SplitBatchRecord{}, ErrInternal()
@@ -187,7 +190,8 @@ func loadSplitNodesPG(ctx context.Context, q PGExecutor, scope Scope, batchID st
 
 func loadSplitAttemptsPG(ctx context.Context, q PGExecutor, scope Scope, batchID string) ([]SplitAttemptRecord, *Error) {
 	rows, err := q.Query(ctx, `SELECT id::text, step, attempt, agent_id::text, COALESCE(task_id::text, ''),
-		COALESCE(run_id::text, ''), input_hash, output_hash, status, deadline, error_code
+		COALESCE(run_id::text, ''), input_hash, output_hash, status, deadline, error_code,
+		executor, COALESCE(profile_id, ''), generation, model, template_digest, policy_rev, COALESCE(call_id::text, '')
 		FROM collab.split_attempt
 		WHERE tenant_id = $1::uuid AND scope_kind = $2::text AND scope_key = $3::uuid AND batch_id = $4::uuid
 		ORDER BY step ASC, attempt ASC, id ASC`,
@@ -202,9 +206,11 @@ func loadSplitAttemptsPG(ctx context.Context, q PGExecutor, scope Scope, batchID
 		if serr := rows.Scan(
 			&rec.ID, &rec.Step, &rec.Attempt, &rec.AgentID, &rec.TaskID,
 			&rec.RunID, &rec.InputHash, &rec.OutputHash, &rec.Status, &rec.Deadline, &rec.ErrorCode,
+			&rec.Executor, &rec.ProfileID, &rec.Generation, &rec.Model, &rec.TemplateDigest, &rec.PolicyRev, &rec.CallID,
 		); serr != nil {
 			return nil, ErrInternal()
 		}
+		rec.Executor = splitExecutorOrDefault(rec.Executor)
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
@@ -499,6 +505,10 @@ func (t *pgSplitTx) CreateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 	if t == nil || t.tx == nil {
 		return ErrInternal()
 	}
+	executor, generation, eerr := normalizeSplitBatchExecutor(rec.Executor, rec.Generation)
+	if eerr != nil {
+		return eerr
+	}
 	stepsJSON, err := json.Marshal(cloneSplitSteps(rec.Steps))
 	if err != nil {
 		return ErrInternal()
@@ -527,17 +537,20 @@ func (t *pgSplitTx) CreateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at, actor,
 		source_kind, source_id, source_rev, baseline_id, template_rev, snapshot_hash,
-		steps, status, tree_hash, include_children, confirmed_by, confirmed_at, result
+		steps, status, tree_hash, include_children, confirmed_by, confirmed_at, result,
+		executor, generation
 	) VALUES (
 		$1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::uuid, $7,
 		$8::uuid, $9::uuid, $10::timestamptz, $11::timestamptz, $12::uuid,
 		$13::text, $14::uuid, $15, $16::uuid, $17, $18::text,
-		$19::jsonb, $20::text, $21::text, $22, $23::uuid, $24::timestamptz, $25::jsonb
+		$19::jsonb, $20::text, $21::text, $22, $23::uuid, $24::timestamptz, $25::jsonb,
+		$26::text, $27
 	)`,
 		rec.ID, rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(), rec.Rev,
 		rec.CreatedBy, rec.UpdatedBy, createdAt.UTC(), updatedAt.UTC(), actor,
 		rec.Source.Kind, rec.Source.ID, rec.Source.Rev, rec.BaselineID, maxInt64(rec.TemplateRev, 1), rec.SnapshotHash,
-		stepsJSON, rec.Status, rec.TreeHash, rec.IncludeChildren, nullableScopeUUID(rec.ConfirmedBy), nullableTimeArg(rec.ConfirmedAt), resultArg)
+		stepsJSON, rec.Status, rec.TreeHash, rec.IncludeChildren, nullableScopeUUID(rec.ConfirmedBy), nullableTimeArg(rec.ConfirmedAt), resultArg,
+		executor, generation)
 	if err != nil {
 		return splitMapPGError(err)
 	}
@@ -550,25 +563,45 @@ func (t *pgSplitTx) CreateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 	return nil
 }
 
+func splitAttemptBindingArgs(attempt SplitAttemptRecord) (*Error, string, any, int64, string, string, int64, any) {
+	if err := normalizeSplitAttemptRecord(&attempt); err != nil {
+		return err, "", nil, 0, "", "", 0, nil
+	}
+	executor := attempt.Executor
+	var profileArg, callArg any
+	if executor == SplitExecutorExternal {
+		profileArg = attempt.ProfileID
+		callArg = attempt.CallID
+	}
+	return nil, executor, profileArg, attempt.Generation, attempt.Model, attempt.TemplateDigest, attempt.PolicyRev, callArg
+}
+
 func (t *pgSplitTx) insertAttempts(ctx context.Context, rec SplitBatchRecord) *Error {
 	for _, attempt := range rec.Attempts {
 		deadline := attempt.Deadline
 		if deadline.IsZero() {
 			deadline = rec.UpdatedAt.Add(SplitLayerTimeout)
 		}
+		berr, executor, profileArg, generation, model, digest, policyRev, callArg := splitAttemptBindingArgs(attempt)
+		if berr != nil {
+			return berr
+		}
 		_, err := t.tx.Exec(ctx, `INSERT INTO collab.split_attempt (
 			id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 			created_by, updated_by, created_at, updated_at, batch_id,
-			step, attempt, agent_id, task_id, run_id, input_hash, output_hash, status, deadline, error_code
+			step, attempt, agent_id, task_id, run_id, input_hash, output_hash, status, deadline, error_code,
+			executor, profile_id, generation, model, template_digest, policy_rev, call_id
 		) VALUES (
 			$1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::uuid, 1,
 			$7::uuid, $8::uuid, $9::timestamptz, $9::timestamptz, $10::uuid,
-			$11::text, $12, $13::uuid, $14::uuid, $15::uuid, $16::text, $17::text, $18::text, $19::timestamptz, $20::text
+			$11::text, $12, $13::uuid, $14::uuid, $15::uuid, $16::text, $17::text, $18::text, $19::timestamptz, $20::text,
+			$21::text, $22::text, $23, $24::text, $25::text, $26, $27::uuid
 		)`,
 			attempt.ID, rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 			rec.CreatedBy, rec.UpdatedBy, rec.CreatedAt.UTC(), rec.ID,
 			attempt.Step, attempt.Attempt, attempt.AgentID, nullableScopeUUID(attempt.TaskID), nullableScopeUUID(attempt.RunID),
-			attempt.InputHash, attempt.OutputHash, attempt.Status, deadline.UTC(), attempt.ErrorCode)
+			attempt.InputHash, attempt.OutputHash, attempt.Status, deadline.UTC(), attempt.ErrorCode,
+			executor, profileArg, generation, model, digest, policyRev, callArg)
 		if err != nil {
 			return splitMapPGError(err)
 		}
@@ -646,10 +679,10 @@ func (t *pgSplitTx) UpdateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 	if t == nil || t.tx == nil {
 		return ErrInternal()
 	}
-	var curRev int64
-	var curStatus string
-	err := t.tx.QueryRow(ctx, `SELECT rev, status FROM collab.split_batch WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
-		rec.Scope.TenantID, rec.ID).Scan(&curRev, &curStatus)
+	var curRev, curGeneration int64
+	var curStatus, curExecutor string
+	err := t.tx.QueryRow(ctx, `SELECT rev, status, executor, generation FROM collab.split_batch WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+		rec.Scope.TenantID, rec.ID).Scan(&curRev, &curStatus, &curExecutor, &curGeneration)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound()
@@ -662,6 +695,19 @@ func (t *pgSplitTx) UpdateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 	if rec.Rev != curRev+1 {
 		return ErrRevConflict("")
 	}
+	executor, generation, eerr := normalizeSplitBatchExecutor(rec.Executor, rec.Generation)
+	if eerr != nil {
+		return eerr
+	}
+	if curExecutor == "" {
+		curExecutor = SplitExecutorLocal
+	}
+	if executor != curExecutor {
+		return ErrRevConflict("batch executor is immutable")
+	}
+	if generation < curGeneration {
+		return ErrRevConflict("batch generation must not decrease")
+	}
 	updatedAt := rec.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
@@ -672,24 +718,34 @@ func (t *pgSplitTx) UpdateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 		if deadline.IsZero() {
 			deadline = updatedAt.Add(SplitLayerTimeout)
 		}
+		berr, executor, profileArg, generation, model, digest, policyRev, callArg := splitAttemptBindingArgs(attempt)
+		if berr != nil {
+			return berr
+		}
 		_, aerr := t.tx.Exec(ctx, `INSERT INTO collab.split_attempt (
 			id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 			created_by, updated_by, created_at, updated_at, batch_id,
-			step, attempt, agent_id, task_id, run_id, input_hash, output_hash, status, deadline, error_code
+			step, attempt, agent_id, task_id, run_id, input_hash, output_hash, status, deadline, error_code,
+			executor, profile_id, generation, model, template_digest, policy_rev, call_id
 		) VALUES (
 			$1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::uuid, 1,
 			$7::uuid, $8::uuid, $9::timestamptz, $9::timestamptz, $10::uuid,
-			$11::text, $12, $13::uuid, $14::uuid, $15::uuid, $16::text, $17::text, $18::text, $19::timestamptz, $20::text
+			$11::text, $12, $13::uuid, $14::uuid, $15::uuid, $16::text, $17::text, $18::text, $19::timestamptz, $20::text,
+			$21::text, $22::text, $23, $24::text, $25::text, $26, $27::uuid
 		)
 		ON CONFLICT (tenant_id, scope_kind, scope_key, batch_id, step, attempt) DO UPDATE SET
 			agent_id = EXCLUDED.agent_id, task_id = EXCLUDED.task_id, run_id = EXCLUDED.run_id,
 			input_hash = EXCLUDED.input_hash, output_hash = EXCLUDED.output_hash,
 			status = EXCLUDED.status, deadline = EXCLUDED.deadline, error_code = EXCLUDED.error_code,
+			executor = EXCLUDED.executor, profile_id = EXCLUDED.profile_id, generation = EXCLUDED.generation,
+			model = EXCLUDED.model, template_digest = EXCLUDED.template_digest, policy_rev = EXCLUDED.policy_rev,
+			call_id = EXCLUDED.call_id,
 			updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at, rev = collab.split_attempt.rev + 1`,
 			attempt.ID, rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 			rec.UpdatedBy, rec.UpdatedBy, updatedAt.UTC(), rec.ID,
 			attempt.Step, attempt.Attempt, attempt.AgentID, nullableScopeUUID(attempt.TaskID), nullableScopeUUID(attempt.RunID),
-			attempt.InputHash, attempt.OutputHash, attempt.Status, deadline.UTC(), attempt.ErrorCode)
+			attempt.InputHash, attempt.OutputHash, attempt.Status, deadline.UTC(), attempt.ErrorCode,
+			executor, profileArg, generation, model, digest, policyRev, callArg)
 		if aerr != nil {
 			return splitMapPGError(aerr)
 		}
@@ -792,6 +848,10 @@ func (t *pgSplitTx) UpdateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 			return ErrInternal()
 		}
 	}
+	executor, generation, eerr = normalizeSplitBatchExecutor(rec.Executor, rec.Generation)
+	if eerr != nil {
+		return eerr
+	}
 	stepsJSON, err := json.Marshal(cloneSplitSteps(rec.Steps))
 	if err != nil {
 		return ErrInternal()
@@ -807,11 +867,12 @@ func (t *pgSplitTx) UpdateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 	tag, err := t.tx.Exec(ctx, `UPDATE collab.split_batch SET
 		rev = $3, updated_by = $4::uuid, updated_at = $5::timestamptz,
 		steps = $6::jsonb, status = $7::text, tree_hash = $8::text, include_children = $9,
-		confirmed_by = $10::uuid, confirmed_at = $11::timestamptz, result = $12::jsonb
+		confirmed_by = $10::uuid, confirmed_at = $11::timestamptz, result = $12::jsonb,
+		generation = $14
 		WHERE tenant_id = $1::uuid AND id = $2::uuid AND rev = $13`,
 		rec.Scope.TenantID, rec.ID, rec.Rev, rec.UpdatedBy, updatedAt.UTC(),
 		stepsJSON, rec.Status, rec.TreeHash, rec.IncludeChildren,
-		nullableScopeUUID(rec.ConfirmedBy), nullableTimeArg(rec.ConfirmedAt), resultArg, curRev)
+		nullableScopeUUID(rec.ConfirmedBy), nullableTimeArg(rec.ConfirmedAt), resultArg, curRev, generation)
 	if err != nil {
 		return splitMapPGError(err)
 	}
@@ -909,23 +970,33 @@ func (t *pgSplitTx) RecordConfirmationEvent(ctx context.Context, ev SplitConfirm
 	if err != nil {
 		return ErrInternal()
 	}
-	refsJSON, err := json.Marshal(map[string]any{
+	confRefs := map[string]any{
 		"batch_id":      ev.BatchID,
 		"source_kind":   ev.SourceKind,
 		"source_id":     ev.SourceID,
 		"baseline_id":   ev.BaselineID,
 		"tree_hash":     ev.TreeHash,
 		"snapshot_hash": ev.SnapshotHash,
-	})
+	}
+	if splitExecutorOrDefault(ev.Executor) == SplitExecutorExternal {
+		confRefs["executor"] = SplitExecutorExternal
+		confRefs["generation"] = ev.Generation
+	}
+	refsJSON, err := json.Marshal(confRefs)
 	if err != nil {
 		return ErrInternal()
 	}
-	payloadJSON, err := json.Marshal(map[string]any{
+	confPayload := map[string]any{
 		"batch_id":     ev.BatchID,
 		"confirmed_by": ev.ConfirmedBy,
 		"result":       ev.Result,
 		"run_ids":      ev.RunIDs,
-	})
+	}
+	if splitExecutorOrDefault(ev.Executor) == SplitExecutorExternal {
+		confPayload["executor"] = SplitExecutorExternal
+		confPayload["generation"] = ev.Generation
+	}
+	payloadJSON, err := json.Marshal(confPayload)
 	if err != nil {
 		return ErrInternal()
 	}

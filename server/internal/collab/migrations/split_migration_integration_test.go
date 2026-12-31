@@ -308,8 +308,8 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 		}
 	}
 
-	// Apply the incremental split_01 migration: one table migration and three
-	// single-statement concurrent index migrations.
+	// Apply the incremental split_01 and split_d7m1 migrations: two table
+	// migrations and three single-statement concurrent index migrations.
 	result, err = Run(ctx, pool, Options{Direction: Up})
 	if err != nil {
 		t.Fatalf("Run(up split_01) error = %v", err)
@@ -319,14 +319,15 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 		"v01.0109_split_attempt_run_idx",
 		"v01.0110_split_origin_target_idx",
 		"v01.0111_split_origin_source_idx",
+		"v01.0112_split_d7m1",
 	})
 	if len(result.RolledBack) != 0 {
 		t.Fatalf("split_01 up rolled back = %v, want empty", result.RolledBack)
 	}
-	if got := ledgerVersionCount(t, ctx, pool); got != 111 {
-		t.Fatalf("ledger count after split_01 = %d, want 111", got)
+	if got := ledgerVersionCount(t, ctx, pool); got != 112 {
+		t.Fatalf("ledger count after split_01 = %d, want 112", got)
 	}
-	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 7 || indexes != 3 || triggers != 5 || functions != 3 {
+	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 8 || indexes != 3 || triggers != 5 || functions != 3 {
 		t.Fatalf("split objects after split_01: tables=%d indexes=%d triggers=%d functions=%d", tables, indexes, triggers, functions)
 	}
 	if got := snapshotLegacyTables(t, ctx, pool); !reflect.DeepEqual(got, seeded) {
@@ -716,6 +717,7 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 		t.Fatalf("Run(down split_01) error = %v", err)
 	}
 	assertMigrationVersions(t, result.RolledBack, []string{
+		"v01.0112_split_d7m1",
 		"v01.0111_split_origin_source_idx",
 		"v01.0110_split_origin_target_idx",
 		"v01.0109_split_attempt_run_idx",
@@ -745,11 +747,12 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 		"v01.0109_split_attempt_run_idx",
 		"v01.0110_split_origin_target_idx",
 		"v01.0111_split_origin_source_idx",
+		"v01.0112_split_d7m1",
 	})
-	if got := ledgerVersionCount(t, ctx, pool); got != 111 {
-		t.Fatalf("ledger count after re-up = %d, want 111", got)
+	if got := ledgerVersionCount(t, ctx, pool); got != 112 {
+		t.Fatalf("ledger count after re-up = %d, want 112", got)
 	}
-	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 7 || indexes != 3 || triggers != 5 || functions != 3 {
+	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 8 || indexes != 3 || triggers != 5 || functions != 3 {
 		t.Fatalf("split objects after re-up: tables=%d indexes=%d triggers=%d functions=%d", tables, indexes, triggers, functions)
 	}
 	if got := snapshotLegacyTables(t, ctx, pool); !reflect.DeepEqual(got, seeded) {

@@ -20,6 +20,10 @@ func (t *pgSplitTx) EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *E
 		!ValidUUID(job.AttemptID) || !ValidUUID(job.AgentID) || !ValidUUID(job.Actor) {
 		return ErrInternal()
 	}
+	if err := ValidateSplitLayerJobBinding(job); err != nil {
+		return err
+	}
+	job.Executor = splitExecutorOrDefault(job.Executor)
 	if job.ID == "" {
 		job.ID = uuid.NewString()
 	}
@@ -49,13 +53,20 @@ func (t *pgSplitTx) EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *E
 	if err != nil {
 		return ErrInternal()
 	}
-	refsJSON, err := json.Marshal(map[string]any{
+	refs := map[string]any{
 		"batch_id":   job.BatchID,
 		"step":       job.Step,
 		"attempt":    job.Attempt,
 		"attempt_id": job.AttemptID,
 		"agent_id":   job.AgentID,
-	})
+	}
+	if job.Executor == SplitExecutorExternal {
+		refs["executor"] = job.Executor
+		refs["profile_id"] = job.ProfileID
+		refs["generation"] = job.Generation
+		refs["call_id"] = job.CallID
+	}
+	refsJSON, err := json.Marshal(refs)
 	if err != nil {
 		return ErrInternal()
 	}
@@ -83,7 +94,7 @@ func (t *pgSplitTx) EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *E
 		$8::uuid, $9::text, 0, $7::timestamptz, NULL, 'pending'
 	)`,
 		job.TenantID, job.ScopeKind, nullableScopeUUID(job.WorkspaceID), nullableScopeUUID(job.ProjectID), job.ScopeKey,
-		job.Actor, at, job.ID, SplitGenerateOutboxDestination)
+		job.Actor, at, job.ID, SplitLayerJobDestination(job.Executor))
 	if err != nil {
 		return splitMapPGError(err)
 	}
@@ -220,6 +231,7 @@ func (q *PGSplitLayerQueue) GetSplitLayerJob(ctx context.Context, tenantID, batc
 		SELECT payload FROM collab.event
 		WHERE tenant_id = $1::uuid AND source = $2 AND stream = $3 AND type = $4
 		  AND payload->>'step' = $5 AND (payload->>'attempt')::int = $6
+		  AND COALESCE(payload->>'executor', 'local') = 'local'
 		ORDER BY seq DESC LIMIT 1
 	`, tenantID, SplitLayerEventSource, SplitLayerStreamPrefix+batchID, SplitLayerEventRequested, step, attempt).Scan(&payloadRaw)
 	if err != nil {
@@ -250,6 +262,7 @@ func (s *PGSplitBatchStore) ListExpiredSplitAttempts(ctx context.Context, now ti
 		FROM collab.split_attempt a
 		JOIN collab.split_batch b ON b.tenant_id = a.tenant_id AND b.id = a.batch_id
 		WHERE b.status = 'generating'
+		  AND a.executor = 'local'
 		  AND a.status IN ('pending', 'running')
 		  AND a.deadline <= $1
 		ORDER BY a.deadline ASC, b.id ASC, a.step ASC, a.attempt ASC

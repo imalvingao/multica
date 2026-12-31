@@ -48,7 +48,7 @@ type splitSchedulerEnv struct {
 // newSplitSchedulerEnv wires the layered scheduler behind the split service so
 // tests exercise the batch transaction, durable outbox, strict validation,
 // audit and confirm writer boundary together.
-func newSplitSchedulerEnv(t *testing.T) *splitSchedulerEnv {
+func newSplitSchedulerEnv(t *testing.T, configure ...func(*SplitDeps)) *splitSchedulerEnv {
 	t.Helper()
 	start := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
 	clock := start
@@ -69,6 +69,9 @@ func newSplitSchedulerEnv(t *testing.T) *splitSchedulerEnv {
 			Now:     func() time.Time { return clock },
 		})
 		deps.Generator = sched
+		for _, fn := range configure {
+			fn(deps)
+		}
 	})
 	env.svc.Now = func() time.Time { return clock }
 	se := &splitSchedulerEnv{splitBatchTestEnv: env, sched: sched, tasks: tasks, clock: &clock, batches: mem}
@@ -1174,4 +1177,102 @@ func TestSplitSchedulerMergedTreePayloadLimit(t *testing.T) {
 			t.Fatalf("batch after under-limit = status:%s nodes:%d writes:%d", got.Status, len(got.Nodes), env.writerCalls())
 		}
 	})
+}
+
+// TestSplitD7ExternalOutboxIsolation verifies the local scheduler never claims
+// external outbox jobs or expired external attempts, local callbacks cannot
+// apply external attempts, and local jobs still dispatch while external jobs
+// remain isolated in their separate destination.
+func TestSplitD7ExternalOutboxIsolation(t *testing.T) {
+	fake := newSplitFakeExternalReady(SplitExternalConfig{Enabled: true, Generation: 3, PolicyRev: 4})
+	env := newSplitSchedulerEnv(t, func(deps *SplitDeps) {
+		deps.ExternalConfig = fake
+		deps.ExternalOptions = fake
+		deps.ExternalBindings = fake
+	})
+	req, _ := env.eligibleRequirement("External outbox isolation", nil)
+	options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+	body := map[string]any{
+		"source":           map[string]any{"kind": SplitSourceRequirement, "id": req.ID, "rev": req.Rev},
+		"snapshot_hash":    options.SnapshotHash,
+		"executor":         SplitExecutorExternal,
+		"generation":       3,
+		"steps":            []map[string]any{splitStepJSON(SplitKindEpic, "p1", "30000000-0000-4000-8000-000000000001")},
+		"include_children": false,
+	}
+	createRec := env.do(http.MethodPost, APIPrefix+"/split/batches", humanP(env.memberA), jsonBody(body), writeHeaders(uuid.NewString(), ""))
+	externalBatch := splitDecodeBatch(t, createRec, http.StatusAccepted)
+	if externalBatch.Executor != SplitExecutorExternal || len(externalBatch.Attempts) != 1 ||
+		externalBatch.Attempts[0].CallID == nil || externalBatch.Attempts[0].RunID != nil {
+		t.Fatalf("external batch = %+v", externalBatch)
+	}
+	if calls := env.tasks.Calls(); len(calls) != 0 {
+		t.Fatalf("external create dispatched local tasks: %+v", calls)
+	}
+	// Local queue claim ignores the external destination.
+	mem := env.batches.(*MemorySplitStore)
+	claimed, cerr := mem.ClaimSplitLayers(context.Background(), *env.clock, time.Minute, 10)
+	if cerr != nil || len(claimed) != 0 {
+		t.Fatalf("local claim of external job = %+v, err=%+v", claimed, cerr)
+	}
+	n, derr := env.sched.DispatchPending(context.Background(), 10)
+	if derr != nil || n != 0 {
+		t.Fatalf("dispatch external job = %d, err=%+v", n, derr)
+	}
+	if _, found, gerr := mem.GetSplitLayerJob(context.Background(), env.tenantA, externalBatch.ID, SplitKindEpic, 1); gerr != nil || found {
+		t.Fatalf("local GetSplitLayerJob found external job=%v err=%+v", found, gerr)
+	}
+	// Expired external attempts are not listed for local timeout handling.
+	env.advance(SplitLayerTimeout + time.Minute)
+	expired, eerr := mem.ListExpiredSplitAttempts(context.Background(), env.now, 10)
+	if eerr != nil {
+		t.Fatalf("list expired: %+v", eerr)
+	}
+	for _, ref := range expired {
+		if ref.BatchID == externalBatch.ID {
+			t.Fatalf("external attempt listed as expired local work: %+v", ref)
+		}
+	}
+	// A late local callback for the external attempt is dropped, never applied.
+	rec := env.getBatch(t, externalBatch.ID)
+	externalAttempt := rec.Attempts[0]
+	res, aerr := env.sched.ApplyLayerResult(context.Background(), SplitLayerResultInput{
+		TenantID:  env.tenantA,
+		BatchID:   externalBatch.ID,
+		Step:      SplitKindEpic,
+		Attempt:   1,
+		AttemptID: externalAttempt.ID,
+		Status:    "succeeded",
+		Output:    []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{splitCandidateItem("$source", "Should not apply")})),
+		At:        *env.clock,
+	})
+	if aerr != nil {
+		t.Fatalf("external callback error = %+v", aerr)
+	}
+	if res.Disposition != SplitLayerDispositionDroppedMismatch || res.Code != "EXTERNAL_ATTEMPT" {
+		t.Fatalf("external callback result = %+v", res)
+	}
+	after := env.getBatch(t, externalBatch.ID)
+	if len(after.Nodes) != 0 || after.Attempts[0].Status != SplitAttemptStatusPending || after.Rev != rec.Rev {
+		t.Fatalf("external callback mutated batch: %+v", after)
+	}
+	if splitFindLayerAudit(env.audit.Records(), externalBatch.ID, SplitAuditLayerDropped, SplitLayerDispositionDroppedMismatch) == 0 {
+		t.Fatal("external callback drop was not audited")
+	}
+
+	// While the external job stays pending, a local job still dispatches
+	// normally through the same local worker.
+	fake.cfg.Enabled = false
+	localBatch, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+	if localBatch.Executor != SplitExecutorLocal || localBatch.Generation != 0 {
+		t.Fatalf("local batch executor/generation = %s/%d", localBatch.Executor, localBatch.Generation)
+	}
+	dispatched, derr := env.sched.DispatchPending(context.Background(), 10)
+	if derr != nil || dispatched != 1 {
+		t.Fatalf("local dispatch = %d, err=%+v", dispatched, derr)
+	}
+	calls := env.tasks.Calls()
+	if len(calls) != 1 || calls[0].BatchID != localBatch.ID {
+		t.Fatalf("local task dispatches = %+v, want only local batch %s", calls, localBatch.ID)
+	}
 }

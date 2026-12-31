@@ -97,26 +97,64 @@ type SplitLayerInput struct {
 }
 
 // SplitLayerJob is one durable layer dispatch job committed with the batch
-// transaction and delivered through the collab outbox.
+// transaction and delivered through the collab outbox. Executor defaults to
+// local for legacy jobs. External jobs carry the server-resolved binding
+// snapshot and call_id and are written to SplitExternalGenerateOutboxDestination
+// so the legacy local worker never consumes them.
 type SplitLayerJob struct {
-	ID          string          `json:"id"`
-	TenantID    string          `json:"tenant_id"`
-	WorkspaceID string          `json:"workspace_id,omitempty"`
-	ProjectID   string          `json:"project_id,omitempty"`
-	ScopeKind   string          `json:"scope_kind"`
-	ScopeKey    string          `json:"scope_key"`
-	BatchID     string          `json:"batch_id"`
-	Step        string          `json:"step"`
-	Attempt     int             `json:"attempt"`
-	AttemptID   string          `json:"attempt_id"`
-	AgentID     string          `json:"agent_id"`
-	Actor       string          `json:"actor"`
-	InputHash   string          `json:"input_hash"`
-	Input       SplitLayerInput `json:"input"`
-	Trusted     SplitNodeFields `json:"trusted,omitempty"`
-	CreatedAt   time.Time       `json:"created_at,omitempty"`
-	QueueStatus string          `json:"-"`
-	QueueTries  int             `json:"-"`
+	ID             string          `json:"id"`
+	TenantID       string          `json:"tenant_id"`
+	WorkspaceID    string          `json:"workspace_id,omitempty"`
+	ProjectID      string          `json:"project_id,omitempty"`
+	ScopeKind      string          `json:"scope_kind"`
+	ScopeKey       string          `json:"scope_key"`
+	BatchID        string          `json:"batch_id"`
+	Step           string          `json:"step"`
+	Attempt        int             `json:"attempt"`
+	AttemptID      string          `json:"attempt_id"`
+	AgentID        string          `json:"agent_id"`
+	Executor       string          `json:"executor,omitempty"`
+	ProfileID      string          `json:"profile_id,omitempty"`
+	Generation     int64           `json:"generation,omitempty"`
+	Model          string          `json:"model,omitempty"`
+	TemplateDigest string          `json:"template_digest,omitempty"`
+	PolicyRev      int64           `json:"policy_rev,omitempty"`
+	CallID         string          `json:"call_id,omitempty"`
+	Actor          string          `json:"actor"`
+	InputHash      string          `json:"input_hash"`
+	Input          SplitLayerInput `json:"input"`
+	Trusted        SplitNodeFields `json:"trusted,omitempty"`
+	CreatedAt      time.Time       `json:"created_at,omitempty"`
+	QueueStatus    string          `json:"-"`
+	QueueTries     int             `json:"-"`
+}
+
+// SplitLayerJobDestination returns the outbox destination for a layer job.
+func SplitLayerJobDestination(executor string) string {
+	if splitExecutorOrDefault(executor) == SplitExecutorExternal {
+		return SplitExternalGenerateOutboxDestination
+	}
+	return SplitGenerateOutboxDestination
+}
+
+// ValidateSplitLayerJobBinding checks the executor binding invariant shared by
+// the memory and PostgreSQL queues.
+func ValidateSplitLayerJobBinding(job SplitLayerJob) *Error {
+	switch splitExecutorOrDefault(job.Executor) {
+	case SplitExecutorLocal:
+		if job.ProfileID != "" || job.Generation != 0 || job.Model != "" || job.TemplateDigest != "" || job.PolicyRev != 0 || job.CallID != "" {
+			return ErrInternal()
+		}
+	case SplitExecutorExternal:
+		if strings.TrimSpace(job.ProfileID) == "" || job.Generation < 1 ||
+			strings.TrimSpace(job.Model) == "" || strings.TrimSpace(job.TemplateDigest) == "" ||
+			job.PolicyRev < 1 || !ValidUUID(job.CallID) {
+			return ErrInternal()
+		}
+	default:
+		return ErrInternal()
+	}
+	return nil
 }
 
 // SplitLayerResultInput is the outcome of one candidate layer run delivered to
@@ -208,6 +246,9 @@ type SplitLayerAudit struct {
 	Attempt     int
 	AttemptID   string
 	AgentID     string
+	ProfileID   string
+	Generation  int64
+	CallID      string
 	RunID       string
 	TaskID      string
 	Actor       string

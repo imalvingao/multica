@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func newSplitSchedulerPGEnv(t *testing.T, pool *pgxpool.Pool) *splitSchedulerEnv {
+func newSplitSchedulerPGEnv(t *testing.T, pool *pgxpool.Pool, configure ...func(*SplitDeps)) *splitSchedulerEnv {
 	t.Helper()
 	start := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
 	clock := start
@@ -32,6 +32,9 @@ func newSplitSchedulerPGEnv(t *testing.T, pool *pgxpool.Pool) *splitSchedulerEnv
 			Now:     func() time.Time { return clock },
 		})
 		deps.Generator = sched
+		for _, fn := range configure {
+			fn(deps)
+		}
 	})
 	env.svc.Now = func() time.Time { return clock }
 	se := &splitSchedulerEnv{splitBatchTestEnv: env, sched: sched, tasks: tasks, clock: &clock, batches: pgStore}
@@ -547,4 +550,154 @@ func TestPGSplitSchedulerLeaseRecoveryIntegration(t *testing.T) {
 			t.Fatalf("final batch after link conflict = status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
 		}
 	})
+}
+
+// TestPGSplitD7ExternalOutboxIntegration verifies PostgreSQL persistence of an
+// external batch/attempt and its separate outbox destination, and that the
+// local scheduler queue, timeout sweep and callback path leave external work
+// alone while still dispatching local work.
+func TestPGSplitD7ExternalOutboxIntegration(t *testing.T) {
+	pool, ctx := newTemplateIntegrationPool(t)
+	fake := newSplitFakeExternalReady(SplitExternalConfig{Enabled: true, Generation: 3, PolicyRev: 4})
+	env := newSplitSchedulerPGEnv(t, pool, func(deps *SplitDeps) {
+		deps.ExternalConfig = fake
+		deps.ExternalOptions = fake
+		deps.ExternalBindings = fake
+	})
+
+	req, _ := env.eligibleRequirement("PG external outbox isolation", nil)
+	options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+	if options.Executor != SplitExecutorExternal || options.Generation != 3 {
+		t.Fatalf("external options executor/generation = %s/%d", options.Executor, options.Generation)
+	}
+	body := map[string]any{
+		"source":           map[string]any{"kind": SplitSourceRequirement, "id": req.ID, "rev": req.Rev},
+		"snapshot_hash":    options.SnapshotHash,
+		"executor":         SplitExecutorExternal,
+		"generation":       3,
+		"steps":            []map[string]any{splitStepJSON(SplitKindEpic, "p1", "30000000-0000-4000-8000-000000000001")},
+		"include_children": false,
+	}
+	createRec := env.do(http.MethodPost, APIPrefix+"/split/batches", humanP(env.memberA), jsonBody(body), writeHeaders(uuid.NewString(), ""))
+	batch := splitDecodeBatch(t, createRec, http.StatusAccepted)
+	if batch.Executor != SplitExecutorExternal || batch.Generation != 3 || len(batch.Attempts) != 1 ||
+		batch.Attempts[0].CallID == nil || !validUUID(*batch.Attempts[0].CallID) ||
+		batch.Attempts[0].RunID != nil {
+		t.Fatalf("PG external create = %+v", batch)
+	}
+	callID := *batch.Attempts[0].CallID
+	if got := splitPGCount(t, pool, ctx, `
+		SELECT count(*) FROM collab.split_batch
+		WHERE id=$1::uuid AND executor='external' AND generation=3
+		  AND (steps->0->>'profile_id')='p1' AND (steps->0->>'generation')::bigint=3
+		  AND (steps->0->>'model')='model-epic' AND (steps->0->>'template_digest')='digest-epic-2'
+		  AND (steps->0->>'policy_rev')::bigint=4
+	`, batch.ID); got != 1 {
+		t.Fatalf("external batch snapshot row count = %d, want 1", got)
+	}
+	if got := splitPGCount(t, pool, ctx, `
+		SELECT count(*) FROM collab.split_attempt
+		WHERE batch_id=$1::uuid AND step='epic' AND attempt=1
+		  AND executor='external' AND profile_id='p1' AND generation=3
+		  AND model='model-epic' AND template_digest='digest-epic-2' AND policy_rev=4
+		  AND call_id=$2::uuid AND task_id IS NULL AND run_id IS NULL AND status='pending'
+	`, batch.ID, callID); got != 1 {
+		t.Fatalf("external attempt snapshot row count = %d, want 1", got)
+	}
+	if got := splitPGCount(t, pool, ctx, `
+		SELECT count(*) FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id
+		WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND o.status='pending'
+		  AND o.destination=$3 AND (e.payload->>'executor')='external'
+		  AND (e.payload->>'profile_id')='p1' AND (e.payload->>'generation')::bigint=3
+		  AND (e.payload->>'model')='model-epic' AND (e.payload->>'template_digest')='digest-epic-2'
+		  AND (e.payload->>'policy_rev')::bigint=4 AND (e.payload->>'call_id')=$4
+	`, env.tenantA, SplitLayerStreamPrefix+batch.ID, SplitExternalGenerateOutboxDestination, callID); got != 1 {
+		t.Fatalf("external outbox rows = %d, want 1", got)
+	}
+	if got := splitPGCount(t, pool, ctx, `
+		SELECT count(*) FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id
+		WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND o.destination=$3
+	`, env.tenantA, SplitLayerStreamPrefix+batch.ID, SplitGenerateOutboxDestination); got != 0 {
+		t.Fatalf("external batch local outbox rows = %d, want 0", got)
+	}
+
+	// The PostgreSQL local queue and scheduler never claim external jobs.
+	queue := NewPGSplitLayerQueue(pool)
+	if claimed, cerr := queue.ClaimSplitLayers(ctx, env.now, time.Minute, 10); cerr != nil || len(claimed) != 0 {
+		t.Fatalf("PG local claim of external job = %+v err=%+v", claimed, cerr)
+	}
+	if n, derr := env.sched.DispatchPending(ctx, 10); derr != nil || n != 0 {
+		t.Fatalf("PG dispatch external job = %d err=%+v", n, derr)
+	}
+	if calls := env.tasks.Calls(); len(calls) != 0 {
+		t.Fatalf("PG external job dispatched local tasks: %+v", calls)
+	}
+	if _, found, gerr := queue.GetSplitLayerJob(ctx, env.tenantA, batch.ID, SplitKindEpic, 1); gerr != nil || found {
+		t.Fatalf("PG GetSplitLayerJob found external job=%v err=%+v", found, gerr)
+	}
+
+	// The timeout sweep ignores the external attempt and leaves it pending.
+	env.advance(SplitLayerTimeout + time.Minute)
+	if expired, eerr := env.sched.ExpireLayers(ctx, 10); eerr != nil || expired != 0 {
+		t.Fatalf("PG expire external attempt = %d err=%+v, want 0", expired, eerr)
+	}
+	if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_batch WHERE id=$1::uuid AND status='generating'`, batch.ID); got != 1 {
+		t.Fatalf("external batch status after local sweep = %d, want generating", got)
+	}
+	if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_attempt WHERE batch_id=$1::uuid AND status='pending'`, batch.ID); got != 1 {
+		t.Fatalf("external attempt status after local sweep = %d, want pending", got)
+	}
+
+	// A late local callback for the external attempt is dropped without
+	// mutating the batch or nodes.
+	before := env.getBatch(t, batch.ID)
+	out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{splitCandidateItem(SplitOrphanSource, "Should not apply")})
+	res, aerr := env.sched.ApplyLayerResult(ctx, SplitLayerResultInput{
+		TenantID:  env.tenantA,
+		BatchID:   batch.ID,
+		Step:      SplitKindEpic,
+		Attempt:   1,
+		AttemptID: before.Attempts[0].ID,
+		Status:    "succeeded",
+		Output:    []byte(out),
+		At:        *env.clock,
+	})
+	if aerr != nil || res.Disposition != SplitLayerDispositionDroppedMismatch || res.Code != "EXTERNAL_ATTEMPT" {
+		t.Fatalf("PG external callback = %+v err=%+v", res, aerr)
+	}
+	after := env.getBatch(t, batch.ID)
+	if after.Rev != before.Rev || after.Status != SplitBatchStatusGenerating ||
+		after.Attempts[0].Status != SplitAttemptStatusPending || len(after.Nodes) != 0 {
+		t.Fatalf("PG external callback mutated batch: %+v", after)
+	}
+	if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, batch.ID); got != 0 {
+		t.Fatalf("PG external callback node rows = %d, want 0", got)
+	}
+
+	// Local work still dispatches while the external job remains pending.
+	fake.cfg.Enabled = false
+	local, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+	if local.Executor != SplitExecutorLocal || local.Generation != 0 {
+		t.Fatalf("PG local batch executor/generation = %s/%d", local.Executor, local.Generation)
+	}
+	dispatched, derr := env.sched.DispatchPending(ctx, 10)
+	if derr != nil || dispatched != 1 {
+		t.Fatalf("PG local dispatch = %d err=%+v, want 1", dispatched, derr)
+	}
+	calls := env.tasks.Calls()
+	if len(calls) != 1 || calls[0].BatchID != local.ID {
+		t.Fatalf("PG local task dispatches = %+v, want only %s", calls, local.ID)
+	}
+	if got := splitPGCount(t, pool, ctx, `
+		SELECT count(*) FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id
+		WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND o.destination=$3 AND o.status='sent'
+	`, env.tenantA, SplitLayerStreamPrefix+local.ID, SplitGenerateOutboxDestination); got != 1 {
+		t.Fatalf("local sent outbox rows = %d, want 1", got)
+	}
+	if got := splitPGCount(t, pool, ctx, `
+		SELECT count(*) FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id
+		WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND o.destination=$3 AND o.status='pending'
+	`, env.tenantA, SplitLayerStreamPrefix+batch.ID, SplitExternalGenerateOutboxDestination); got != 1 {
+		t.Fatalf("external pending outbox rows after local dispatch = %d, want 1", got)
+	}
 }

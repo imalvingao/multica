@@ -60,6 +60,15 @@ type SplitDeps struct {
 	StateSync SplitStateSync
 	// Replay is the split.confirm outbox store used by the manual retry endpoint.
 	Replay SplitReplayStore
+	// ExternalConfig reads the shared external-executor switch and generation.
+	// Nil keeps split writes on the legacy local executor.
+	ExternalConfig SplitExternalConfigReader
+	// ExternalOptions resolves external-mode profile options per layer; nil
+	// keeps the local agent options response.
+	ExternalOptions SplitExternalOptionsProvider
+	// ExternalBindings revalidates and resolves external profile/agent
+	// bindings; nil rejects external profile writes with 503.
+	ExternalBindings SplitExternalBindingResolver
 }
 
 // SplitService owns the split options read model and the shared eligibility,
@@ -92,6 +101,9 @@ type SplitService struct {
 	Progress               SplitProgressReader
 	StateSync              SplitStateSync
 	Replay                 SplitReplayStore
+	ExternalConfig         SplitExternalConfigReader
+	ExternalOptions        SplitExternalOptionsProvider
+	ExternalBindings       SplitExternalBindingResolver
 
 	guard    *SplitGuard
 	resolver *SplitEligibilityResolver
@@ -128,6 +140,9 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Progress:               deps.Progress,
 		StateSync:              deps.StateSync,
 		Replay:                 deps.Replay,
+		ExternalConfig:         deps.ExternalConfig,
+		ExternalOptions:        deps.ExternalOptions,
+		ExternalBindings:       deps.ExternalBindings,
 	}
 	if svc.Audit == nil {
 		svc.Audit = NopAuditSink{}
@@ -246,18 +261,60 @@ func (s *SplitService) Options(ctx context.Context, ident Identity, kind, source
 	if existing == nil {
 		existing = []SplitExisting{}
 	}
+	externalCfg, cfgErr := s.splitExternalConfig(ctx, src.Scope)
+	if cfgErr != nil {
+		return nil, cfgErr
+	}
+	executor := SplitExecutorLocal
+	generation := int64(0)
+	steps := s.optionsSteps(src, eligible, workspaceDefaults, unavailable)
+	if externalCfg.Enabled {
+		if s.ExternalOptions == nil {
+			return nil, splitErrLLMUnavailable("options")
+		}
+		resolved, rerr := s.ExternalOptions.ResolveSplitExternalOptions(ctx, ident, src, workspaceCfg, externalCfg)
+		if rerr != nil {
+			return nil, rerr
+		}
+		executor = SplitExecutorExternal
+		generation = externalCfg.Generation
+		steps = make([]SplitOptionStep, 0, len(resolved.Steps))
+		for _, step := range resolved.Steps {
+			if step.Profiles == nil {
+				step.Profiles = []SplitProfileOption{}
+			}
+			if step.DefaultProfileID != nil && !splitProfileOptionExists(step.Profiles, *step.DefaultProfileID) {
+				step.DefaultProfileID = nil
+			}
+			if step.Blocker == nil && len(step.Profiles) == 0 && step.AgentAvailable {
+				step.AgentAvailable = false
+			}
+			steps = append(steps, step)
+		}
+	}
 	resp := &SplitOptionsResponse{
 		Allowed:      len(blockers) == 0,
 		Blockers:     blockers,
 		SourceRev:    src.Rev,
 		BaselineID:   src.BaselineID,
 		SnapshotHash: src.SnapshotHash,
-		Steps:        s.optionsSteps(src, eligible, workspaceDefaults, unavailable),
+		Executor:     executor,
+		Generation:   generation,
+		Steps:        steps,
 		Prefill:      splitOptionsPrefill(src),
 		Existing:     existing,
 		PolicyRev:    src.PolicyRev,
 	}
 	return resp, nil
+}
+
+func splitProfileOptionExists(profiles []SplitProfileOption, id string) bool {
+	for _, profile := range profiles {
+		if profile.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeSplitWorkspaceDefaults(base, dynamic map[string]string) map[string]string {
@@ -318,6 +375,7 @@ func (s *SplitService) optionsSteps(src *SplitResolvedSource, eligible []SplitAg
 			ManualAllowed:          manual,
 			AgentAvailable:         len(eligible) > 0,
 			AgentUnavailableReason: unavailableReason,
+			Profiles:               []SplitProfileOption{},
 		})
 	}
 	return steps

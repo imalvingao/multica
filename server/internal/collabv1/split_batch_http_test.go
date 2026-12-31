@@ -76,6 +76,11 @@ func (g *splitFakeGenerator) StartSplitGeneration(_ context.Context, req SplitGe
 	g.calls = append(g.calls, req)
 	n := len(g.calls)
 	g.mu.Unlock()
+	// External attempts never link a local task or run; their outbox handling
+	// is covered by the real scheduler tests.
+	if splitExecutorOrDefault(req.Batch.Executor) == SplitExecutorExternal {
+		return SplitGenerationStart{}, nil
+	}
 	return SplitGenerationStart{
 		TaskID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("split-test-task:%s:%d", req.BatchID, n))).String(),
 		RunID:  uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("split-test-run:%s:%d", req.BatchID, n))).String(),

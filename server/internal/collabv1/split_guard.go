@@ -263,7 +263,10 @@ func (g *SplitGuard) AuthorizeWrite(ctx context.Context, ident Identity, in Spli
 			splitBlockerField(err, field, step.Kind)
 			return deny(err, map[string]any{"step": step.Kind})
 		}
-		if step.AgentID != nil {
+		// External profile steps are validated by the server-side binding
+		// resolver against external eligibility, which replaces the local
+		// runtime capability probe. Local agent steps keep the directory check.
+		if step.AgentID != nil && step.ProfileID == nil {
 			if _, ok := FindSplitAgent(eligible, *step.AgentID); !ok {
 				err := newError(http.StatusUnprocessableEntity, CodeRoleForbidden, "selected agent is not eligible for split generation", "steps["+itoa(i)+"].agent_id")
 				return deny(err, map[string]any{"step": step.Kind, "field": "steps[" + itoa(i) + "].agent_id"})
