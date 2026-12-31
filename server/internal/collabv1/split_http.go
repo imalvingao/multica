@@ -27,6 +27,7 @@ func RegisterSplitRoutes(rt *Router, deps SplitDeps) *SplitService {
 	rt.HandleRaw(http.MethodPost, "/split/batches/{batchID}/cancel", svc.handleCancelBatch)
 	rt.HandleRaw(http.MethodPost, "/split/batches/{batchID}/confirm", svc.handleConfirmBatch)
 	rt.HandleRaw(http.MethodGet, "/split/trace", svc.handleTrace)
+	rt.HandleRaw(http.MethodPost, "/split/events/{eventID}/retry", svc.handleRetrySplitEvent)
 	rt.HandleRaw(http.MethodGet, "/templates/{templateID}/split-policy", svc.handleGetSplitPolicy)
 	rt.HandleRaw(http.MethodPut, "/templates/{templateID}/split-policy", svc.handlePutSplitPolicy)
 	return svc

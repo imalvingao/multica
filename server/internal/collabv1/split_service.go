@@ -58,6 +58,8 @@ type SplitDeps struct {
 	Progress SplitProgressReader
 	// StateSync drives the two-hop state sync recompute after a policy switch.
 	StateSync SplitStateSync
+	// Replay is the split.confirm outbox store used by the manual retry endpoint.
+	Replay SplitReplayStore
 }
 
 // SplitService owns the split options read model and the shared eligibility,
@@ -89,6 +91,7 @@ type SplitService struct {
 	SourceLocker           SplitSourceLocker
 	Progress               SplitProgressReader
 	StateSync              SplitStateSync
+	Replay                 SplitReplayStore
 
 	guard    *SplitGuard
 	resolver *SplitEligibilityResolver
@@ -124,6 +127,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		SourceLocker:           deps.SourceLocker,
 		Progress:               deps.Progress,
 		StateSync:              deps.StateSync,
+		Replay:                 deps.Replay,
 	}
 	if svc.Audit == nil {
 		svc.Audit = NopAuditSink{}

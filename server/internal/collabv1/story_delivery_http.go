@@ -2108,6 +2108,10 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 		view StoryView
 	}
 	items := make([]storyListItem, 0, len(records))
+	// Read visibility depends only on the resource scope, so evaluate each
+	// distinct scope once per list request instead of once per story. List
+	// filtering is side-effect free and must not emit one audit row per item.
+	scopeReadAllowed := map[Scope]bool{}
 	for _, rec := range records {
 		visibleTarget := true
 		for _, issueScope := range filterIssueScopes {
@@ -2126,7 +2130,16 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if s.authz != nil {
-			if _, authErr := s.authz.AuthorizeObject(r.Context(), ident, PermStoryRead, scope, storyResourceMeta(rec)); authErr != nil {
+			allowed, evaluated := scopeReadAllowed[rec.Scope]
+			if !evaluated {
+				var authErr *Error
+				allowed, authErr = s.authz.CanAccessScope(r.Context(), ident, PermStoryRead, rec.Scope)
+				if authErr != nil {
+					allowed = false
+				}
+				scopeReadAllowed[rec.Scope] = allowed
+			}
+			if !allowed {
 				continue
 			}
 		}

@@ -224,6 +224,48 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		splitWriters[collabv1.SplitKindSubIssue] = collabv1.NewSplitSubIssueWriter(h.DB, splitIssuePort)
 		splitDeps.IssueProjects = newCollabSplitIssueProjectGuard(h)
 	}
+	splitReplayStore := collabv1.NewPGSplitReplayStore(h.DB, h.TxStarter)
+	splitReplayWorker := collabv1.NewSplitReplayWorker(splitReplayStore, auditSink, nil)
+	splitReplayWorker.NotifyFailure = func(ctx context.Context, failure collabv1.SplitReplayFailure) error {
+		refs := map[string]any{
+			"batch_id":  failure.BatchID,
+			"event_id":  failure.EventID,
+			"source_id": failure.SourceID,
+		}
+		payload := map[string]any{
+			"batch_id":      failure.BatchID,
+			"event_id":      failure.EventID,
+			"source_kind":   failure.SourceKind,
+			"source_id":     failure.SourceID,
+			"confirmed_by":  failure.RecipientID,
+			"recipient_ids": []string{failure.RecipientID},
+			"attempt":       failure.Attempt,
+		}
+		switch failure.SourceKind {
+		case collabv1.SplitSourceRequirement:
+			payload["requirement_id"] = failure.SourceID
+		case collabv1.SplitSourceStory:
+			payload["story_id"] = failure.SourceID
+		case collabv1.SplitSourceEpic:
+			payload["epic_id"] = failure.SourceID
+		}
+		_, err := traceSvc.ReportFailure(ctx, trace.FailureReport{
+			Kind:       trace.FailureSyncFailed,
+			Source:     trace.SourceExecution,
+			Scope:      failure.Scope,
+			EntityType: "split_batch",
+			EntityID:   failure.BatchID,
+			Reason:     failure.Reason,
+			ErrorCode:  failure.ErrorCode,
+			Retryable:  true,
+			OccurredAt: failure.At,
+			Refs:       refs,
+			Payload:    payload,
+		})
+		return err
+	}
+	h.CollabSplitReplayWorker = splitReplayWorker
+	splitDeps.Replay = splitReplayStore
 	collabv1.RegisterSplitRoutes(h.CollabV1, splitDeps)
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()
