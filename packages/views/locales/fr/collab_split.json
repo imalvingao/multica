@@ -31,7 +31,8 @@
     "notRdAllowedState": "Cette source n'a pas terminé la revue et ne peut pas encore entrer en R&D.",
     "notRdAllowedTemplate": "Ce modèle n'est pas ouvert à la R&D. Activez la R&D sur le modèle d'abord.",
     "roleUnmapped": "Un rôle requis n'a pas de titulaire. Attribuez les rôles avant de découper.",
-    "solutionRequired": "Sélectionnez une solution avant de découper."
+    "solutionRequired": "Sélectionnez une solution avant de découper.",
+    "NO_ELIGIBLE_PROFILE": "Aucun profil de modèle éligible n'est configuré pour cette couche."
   },
   "title": "Découper et créer",
   "title_epic": "Créer ou découper des épopées",
@@ -226,8 +227,24 @@
       "AGENT_TIMEOUT": "L'agent a expiré. Réessayez cette couche ou continuez manuellement.",
       "AGENT_FAILED": "L'agent a échoué. Réessayez cette couche ou continuez manuellement.",
       "CANCELLED": "La génération a été annulée.",
-      "GENERIC": "La génération a échoué ({{code}}). Réessayez cette couche ou continuez manuellement."
-    }
+      "GENERIC": "La génération a échoué ({{code}}). Réessayez cette couche ou continuez manuellement.",
+      "PROVIDER_NETWORK": "La requête réseau vers le fournisseur externe a échoué. Réessayez cette couche ou continuez manuellement.",
+      "PROVIDER_SERVER_ERROR": "Le fournisseur externe a renvoyé une erreur serveur. Réessayez cette couche ou continuez manuellement.",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "Le fournisseur externe manque temporairement de capacité ou limite les requêtes. Réessayez plus tard ou continuez manuellement."
+    },
+    "attempt_pending": "En attente",
+    "attempt_label": "Tentative",
+    "call_title": "Détails de l'appel",
+    "call_link": "Voir les détails de l'appel",
+    "call_id": "ID d'appel",
+    "call_status": "Statut",
+    "call_error": "Motif de l'échec",
+    "call_profile": "Profil de modèle",
+    "call_model": "Modèle",
+    "call_template": "Version du modèle",
+    "call_agent": "Agent lié",
+    "call_generation": "Génération de configuration",
+    "reselect_staged": "Le profil sélectionné sera utilisé lors de la prochaine nouvelle tentative ou génération de cette couche."
   },
   "offline": {
     "title": "Vous êtes hors ligne",
@@ -260,7 +277,8 @@
     "RATE_LIMITED": "Trop de requêtes. Réessayez dans un instant.",
     "PORT_UNAVAILABLE": "Le service est temporairement indisponible. La nouvelle tentative est sans risque.",
     "NETWORK": "Réseau indisponible. Les modifications ont été conservées pour récupération.",
-    "GENERIC": "Une erreur est survenue. Réessayez."
+    "GENERIC": "Une erreur est survenue. Réessayez.",
+    "SPLIT_LLM_UNAVAILABLE": "La génération de modèles externe est indisponible. Vérifiez la configuration de l'espace de travail et réessayez."
   },
   "epics_section_title": "Épopées liées",
   "epics_empty": "Aucune épopée n'est encore liée à cette exigence.",
@@ -357,7 +375,16 @@
     "saved": "Politique de découpage enregistrée.",
     "saveError": "Impossible d'enregistrer la politique de découpage",
     "conflict": "La politique de découpage a été modifiée ailleurs. Rechargez la dernière version avant d'enregistrer à nouveau.",
-    "reload": "Recharger"
+    "reload": "Recharger",
+    "legacyAgents": "Affectations d'agents héritées",
+    "legacyAgentsHint": "Stockées dans cette politique de modèle sous agents epic, story et issue. L'enregistrement les conserve sans jamais les effacer.",
+    "profileMapping": "Mappage des profils de modèle externes (lecture seule)",
+    "profileMappingHint": "Géré dans les paramètres de l'espace de travail. Cet éditeur de modèle le lit uniquement ; enregistrer la politique de modèle ne modifie ni n'efface jamais les mappages de profils.",
+    "profileMappingEmpty": "Aucun mappage de profils n'est configuré dans l'espace de travail.",
+    "profileMappingEnabled": "L'exécution externe de l'espace de travail est activée.",
+    "profileMappingDisabled": "L'exécution externe de l'espace de travail est désactivée ou non configurée.",
+    "profileMappingBans": "Agents interdits : {{agents}} ; groupes interdits : {{groups}}.",
+    "notSet": "Non configuré"
   },
   "summary": {
     "title": "État de développement",
@@ -393,5 +420,16 @@
   },
   "list": {
     "failureEntry": "Échec de synchronisation · ouvrir pour réessayer"
-  }
+  },
+  "step_switch_external": "Choisissez un profil de modèle pour chaque couche ou passez une couche en saisie manuelle pour y suspendre la génération.",
+  "step_egress_hint": "Les couches d'agents utilisent le fournisseur de modèles externe configuré. Les informations de connexion et le contenu des modèles ne sont jamais affichés ici.",
+  "step_choose_profile": "Choisir un profil de modèle pour la couche {{kind}}",
+  "step_profile_option": "{{label}} · {{model}} · modèle v{{version}}",
+  "step_profile_model": "Modèle : {{model}}",
+  "step_profile_template": "Version du modèle : {{version}}",
+  "step_profile_bound_agent": "Agent lié : {{agent}}",
+  "step_profile_manual": "Saisie manuelle (aucun profil n'est envoyé)",
+  "step_profile_unavailable": "Le profil de cette étape n'est plus éligible. Actualisez les options et choisissez un profil ou continuez manuellement.",
+  "start_external_unavailable": "La génération externe est indisponible tant que les options ne sont pas chargées avec la configuration actuelle. Continuez manuellement ou actualisez.",
+  "step_profile_generation_changed": "La configuration a changé (génération {{current}} vers {{latest}}). Choisissez un profil et réessayez pour utiliser la génération actuelle."
 }

@@ -31,7 +31,8 @@
     "notRdAllowedState": "该来源尚未完成评审，暂不能进入研发。",
     "notRdAllowedTemplate": "该模板未开放研发，请先在模板中开启研发。",
     "roleUnmapped": "必需角色尚未指定人员，请先分配角色后再拆分。",
-    "solutionRequired": "请先选择方案，再进行拆分。"
+    "solutionRequired": "请先选择方案，再进行拆分。",
+    "NO_ELIGIBLE_PROFILE": "该层没有可用的模型档案。"
   },
   "title": "拆分与创建",
   "title_epic": "创建/拆分史诗",
@@ -226,8 +227,24 @@
       "AGENT_TIMEOUT": "智能体运行超时。请重试本层或改用手工继续。",
       "AGENT_FAILED": "智能体运行失败。请重试本层或改用手工继续。",
       "CANCELLED": "生成已取消。",
-      "GENERIC": "生成失败（{{code}}）。请重试本层或改用手工继续。"
-    }
+      "GENERIC": "生成失败（{{code}}）。请重试本层或改用手工继续。",
+      "PROVIDER_NETWORK": "外部模型服务网络请求失败。请重试该层或改为手工继续。",
+      "PROVIDER_SERVER_ERROR": "外部模型服务返回服务端错误。请重试该层或改为手工继续。",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "外部模型服务容量不足或触发限流。请稍后重试或改为手工继续。"
+    },
+    "attempt_pending": "等待中",
+    "attempt_label": "尝试",
+    "call_title": "调用详情",
+    "call_link": "查看调用详情",
+    "call_id": "调用 ID",
+    "call_status": "状态",
+    "call_error": "失败原因",
+    "call_profile": "模型档案",
+    "call_model": "模型",
+    "call_template": "模板版本",
+    "call_agent": "绑定归属",
+    "call_generation": "配置代次",
+    "reselect_staged": "重新选择的档案将在该层下次重试或生成时使用。"
   },
   "offline": {
     "title": "当前处于断网状态",
@@ -260,7 +277,8 @@
     "RATE_LIMITED": "请求过于频繁，请稍后重试。",
     "PORT_UNAVAILABLE": "服务暂时不可用，可安全重试同一请求。",
     "NETWORK": "网络不可用，改动已保留以便恢复。",
-    "GENERIC": "操作失败，请重试。"
+    "GENERIC": "操作失败，请重试。",
+    "SPLIT_LLM_UNAVAILABLE": "外部模型生成当前不可用。请检查工作区配置后重试。"
   },
   "epics_section_title": "已关联史诗",
   "epics_empty": "该需求尚未关联史诗。",
@@ -357,7 +375,16 @@
     "saved": "拆分策略已保存。",
     "saveError": "无法保存拆分策略",
     "conflict": "拆分策略已在别处被修改。请重新加载最新版本后再保存。",
-    "reload": "重新加载"
+    "reload": "重新加载",
+    "legacyAgents": "原智能体配置",
+    "legacyAgentsHint": "保存在模板策略中的 epic、story、issue 智能体配置。保存时保持不变，不会被清空。",
+    "profileMapping": "外部模型档案映射（只读）",
+    "profileMappingHint": "由工作区设置维护。模板编辑器仅展示该映射；保存模板策略不会修改或清空档案映射。",
+    "profileMappingEmpty": "工作区尚未配置模型档案映射。",
+    "profileMappingEnabled": "工作区外部执行已启用。",
+    "profileMappingDisabled": "工作区外部执行未启用或未配置。",
+    "profileMappingBans": "禁用智能体：{{agents}}；禁用组：{{groups}}。",
+    "notSet": "未配置"
   },
   "summary": {
     "title": "研发状态",
@@ -393,5 +420,16 @@
   },
   "list": {
     "failureEntry": "同步失败 · 打开处理"
-  }
+  },
+  "step_switch_external": "为每一层选择模型档案，或切换为手工预填以在该层暂停生成。",
+  "step_egress_hint": "智能体层会使用工作区配置的外部模型服务。此处不展示连接信息或模板正文。",
+  "step_choose_profile": "为 {{kind}} 层选择模型档案",
+  "step_profile_option": "{{label}} · {{model}} · 模板 v{{version}}",
+  "step_profile_model": "模型：{{model}}",
+  "step_profile_template": "模板版本：{{version}}",
+  "step_profile_bound_agent": "绑定归属：{{agent}}",
+  "step_profile_manual": "手工预填（不发送档案）",
+  "step_profile_unavailable": "该步骤的档案已不可用。请刷新选项并重新选择档案，或改为手工继续。",
+  "start_external_unavailable": "外部生成当前不可用，请等待选项加载到最新配置，或改为手工继续。",
+  "step_profile_generation_changed": "配置已变更（代次 {{current}} 至 {{latest}}）。请重新选择档案并重试，以使用当前代次。"
 }

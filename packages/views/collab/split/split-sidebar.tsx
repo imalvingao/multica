@@ -26,6 +26,7 @@ import {
   canStartWithAgents,
   clearSplitBatches,
   clearSplitOfflineDraft,
+  clearSplitStepChoices,
   collabSplitApi,
   createSplitTreeState,
   defaultSplitEndpoint,
@@ -36,10 +37,14 @@ import {
   isSplitConflictError,
   isSplitOfflineError,
   loadSplitOfflineDraft,
+  loadSplitStepChoices,
   mergeSplitViolations,
   newSplitIdempotencyKey,
   remapSplitSolutionNodes,
+  saveSplitStepChoices,
   setSplitStepAgent,
+  setSplitStepManual,
+  setSplitStepProfile,
   splitAttemptRun,
   splitAvailableStepOptions,
   splitAvailableSteps,
@@ -47,6 +52,7 @@ import {
   splitErrorCode,
   splitKeys,
   splitLatestFailedAttempt,
+  splitStepIsManual,
   splitStepsPausedAt,
   splitStepsToEndpoint,
   toEditableNodes,
@@ -62,9 +68,11 @@ import {
   type SplitAttempt,
   type SplitBatch,
   type SplitBatchCreateInput,
+  type SplitBindingInput,
   type SplitEditableNode,
   type SplitKind,
   type SplitOfflineDraft,
+  type SplitProfile,
   type SplitQueryContext,
   type SplitResultItem,
   type SplitRetryOptions,
@@ -178,6 +186,8 @@ function blockerLabel(t: SplitT, code: string): string {
       return t(($) => $.blocker.NOT_FOUND);
     case "REVIEW_PENDING":
       return t(($) => $.blocker.REVIEW_PENDING);
+    case "NO_ELIGIBLE_PROFILE":
+      return t(($) => $.blocker.NO_ELIGIBLE_PROFILE);
     default:
       return t(($) => $.blocker.GENERIC);
   }
@@ -273,6 +283,10 @@ export function SplitSidebarPanel({
   const [switchingManual, setSwitchingManual] = React.useState(false);
   const [stepChoices, setStepChoices] = React.useState<SplitStep[]>([]);
   const [endpointKind, setEndpointKind] = React.useState<SplitKind | null>(null);
+  const [rebindProfiles, setRebindProfiles] = React.useState<
+    Record<string, { profile_id: string; agent_id: string }>
+  >({});
+  const [selectedCallKey, setSelectedCallKey] = React.useState<string | null>(null);
   const stepChoicesKeyRef = React.useRef("");
   const confirmKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
   const contextRef = React.useRef(context);
@@ -288,12 +302,21 @@ export function SplitSidebarPanel({
     setSnapshotAck(false);
     setSnapshotConflictError(null);
     setOldDraftKept(null);
+    setRebindProfiles({});
+    setSelectedCallKey(null);
   }, [batchIdProp]);
 
   const optionsQuery = useSplitOptions(context, source.kind, source.id, { existingPrimaryId });
   const options = optionsQuery.data;
   const batchQuery = useSplitBatch(context, batchId ?? "", { enabled: !!batchId });
   const batch = batchQuery.data ?? createdBatch;
+  // A batch locks its executor: legacy/local batches stay local even when the
+  // workspace currently enables external execution, so they never egress.
+  const externalMode = batch
+    ? batch.executor === "external"
+    : options?.executor === "external";
+  const externalOptionsReady =
+    !externalMode || (typeof options?.generation === "number" && options.generation >= 1);
 
   const solutionLock = React.useMemo(
     () =>
@@ -346,7 +369,11 @@ export function SplitSidebarPanel({
   // generating batch that would reject the tree with 409 REV_CONFLICT.
   const hasAgentSteps = !!batch?.steps.some((step) => step.agent_id !== null);
   const rereviewBlocked =
-    !!batch && !!options && hasAgentSteps && !options.steps.every((step) => step.manual_allowed);
+    !!batch &&
+    !!options &&
+    hasAgentSteps &&
+    (!options.steps.every((step) => step.manual_allowed) ||
+      (externalMode && (typeof options.generation !== "number" || options.generation < 1)));
   const defaultSolutionRefs =
     source.kind === "epic" ? options?.prefill.solution_refs ?? [] : [];
 
@@ -481,10 +508,10 @@ export function SplitSidebarPanel({
     );
   }
 
-  // Per-step agent choices live in local state so switching one layer keeps
-  // the other choices; `effectiveSplitSteps` pauses at the first manual layer.
-  // The default endpoint is the layer directly below the source; the user can
-  // extend it up to the main issue (and sub-issues when enabled).
+  // Per-step agent/profile choices live in local state so switching one layer
+  // keeps the other choices; `effectiveSplitSteps` pauses at the first manual
+  // layer. The default endpoint is the layer directly below the source; the
+  // user can extend it up to the main issue (and sub-issues when enabled).
   const availableStepOptions = React.useMemo(
     () => splitAvailableStepOptions(options, source.kind, includeChildren, existingPrimaryId),
     [options, source.kind, includeChildren, existingPrimaryId],
@@ -493,15 +520,104 @@ export function SplitSidebarPanel({
     () => splitAvailableSteps(options, source.kind, includeChildren, existingPrimaryId),
     [options, source.kind, includeChildren, existingPrimaryId],
   );
-  const stepChoicesKey = `${source.kind}:${source.id}:${options?.source_rev ?? ""}:${options?.snapshot_hash ?? ""}:${startSteps ? startSteps.map((s) => `${s.kind}=${s.agent_id ?? ""}`).join(",") : ""}`;
+  const stepOptionsForKind = React.useCallback(
+    (kind: SplitKind) =>
+      availableStepOptions.find((option) => option.kind === kind) ??
+      options?.steps.find((option) => option.kind === kind),
+    [availableStepOptions, options],
+  );
+  const profileInOptions = React.useCallback(
+    (kind: SplitKind, profileId: string | null | undefined, agentId: string | null | undefined): SplitProfile | null => {
+      if (!profileId) return null;
+      const option = stepOptionsForKind(kind);
+      return (
+        option?.profiles?.find(
+          (profile) => profile.id === profileId && profile.agent_id === agentId,
+        ) ?? null
+      );
+    },
+    [stepOptionsForKind],
+  );
+  const stepChoicesKey = `${source.kind}:${source.id}:${options?.source_rev ?? ""}:${options?.snapshot_hash ?? ""}:${options?.executor ?? ""}:${options?.generation ?? ""}:${startSteps ? startSteps.map((s) => `${s.kind}=${s.agent_id ?? ""}:${s.profile_id ?? ""}`).join(",") : ""}`;
   React.useEffect(() => {
     if (stepChoicesKeyRef.current === stepChoicesKey && stepChoices.length > 0) return;
     stepChoicesKeyRef.current = stepChoicesKey;
-    setStepChoices(startSteps ? startSteps.map((step) => ({ ...step })) : availableSteps);
+    if (startSteps) {
+      setStepChoices(startSteps.map((step) => ({ ...step })));
+      return;
+    }
+    if (
+      options?.executor === "external" &&
+      typeof options.generation === "number" &&
+      options.generation >= 1 &&
+      options.snapshot_hash
+    ) {
+      const saved = loadSplitStepChoices(
+        contextRef.current,
+        source.kind,
+        source.id,
+        snapshotHash ?? options.snapshot_hash,
+      );
+      if (saved && saved.generation === options.generation) {
+        const restored = availableStepOptions.map((option) => {
+          const fallback =
+            availableSteps.find((step) => step.kind === option.kind) ?? {
+              kind: option.kind,
+              agent_id: option.default_agent_id ?? null,
+              profile_id: option.default_profile_id ?? null,
+            };
+          const chosen = saved.steps.find((step) => step.kind === option.kind);
+          if (!chosen) return { ...fallback };
+          if (splitStepIsManual(chosen)) {
+            return option.manual_allowed
+              ? { kind: option.kind, agent_id: null, profile_id: null }
+              : { ...fallback };
+          }
+          const profile = (option.profiles ?? []).find(
+            (item) => item.id === chosen.profile_id && item.agent_id === chosen.agent_id,
+          );
+          return profile
+            ? { kind: option.kind, agent_id: profile.agent_id, profile_id: profile.id }
+            : { ...fallback };
+        });
+        setStepChoices(restored);
+        if (saved.endpointKind && availableStepOptions.some((step) => step.kind === saved.endpointKind)) {
+          setEndpointKind(saved.endpointKind);
+        }
+        return;
+      }
+    }
+    setStepChoices(availableSteps);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stepChoicesKey]);
   const resolvedStepChoices = React.useMemo<SplitStep[]>(() => {
     if (startSteps) return startSteps;
+    if (options?.executor === "external") {
+      if (availableStepOptions.length === 0) {
+        return stepChoices.length > 0 ? stepChoices : defaultSplitSteps(options);
+      }
+      return availableStepOptions.map((option) => {
+        const fallback =
+          availableSteps.find((step) => step.kind === option.kind) ?? {
+            kind: option.kind,
+            agent_id: option.default_agent_id ?? null,
+            profile_id: option.default_profile_id ?? null,
+          };
+        const chosen = stepChoices.find((step) => step.kind === option.kind);
+        if (!chosen) return { ...fallback };
+        if (splitStepIsManual(chosen)) {
+          return option.manual_allowed
+            ? { kind: option.kind, agent_id: null, profile_id: null }
+            : { ...fallback };
+        }
+        const profile = (option.profiles ?? []).find(
+          (item) => item.id === chosen.profile_id && item.agent_id === chosen.agent_id,
+        );
+        return profile
+          ? { kind: option.kind, agent_id: profile.agent_id, profile_id: profile.id }
+          : { ...fallback };
+      });
+    }
     if (availableSteps.length === 0) {
       return stepChoices.length > 0 ? stepChoices : defaultSplitSteps(options);
     }
@@ -512,7 +628,7 @@ export function SplitSidebarPanel({
         agent_id: chosen ? chosen.agent_id ?? null : fallback.agent_id ?? null,
       };
     });
-  }, [startSteps, availableSteps, stepChoices, options]);
+  }, [startSteps, options, availableStepOptions, availableSteps, stepChoices]);
   const effectiveEndpoint = React.useMemo<SplitKind | null>(() => {
     if (startSteps) return startSteps[startSteps.length - 1]?.kind ?? null;
     if (endpointKind && availableStepOptions.some((step) => step.kind === endpointKind)) {
@@ -530,20 +646,78 @@ export function SplitSidebarPanel({
   const effectiveStepChoices = React.useMemo(() => effectiveSplitSteps(chosenSteps), [chosenSteps]);
   const pausedLayer = splitStepsPausedAt(chosenSteps);
   const manualSteps = React.useMemo<SplitStep[]>(
-    () => effectiveStepChoices.map((step) => ({ kind: step.kind, agent_id: null })),
-    [effectiveStepChoices],
+    () =>
+      effectiveStepChoices.map((step) =>
+        externalMode
+          ? { kind: step.kind, agent_id: null, profile_id: null }
+          : { kind: step.kind, agent_id: null },
+      ),
+    [effectiveStepChoices, externalMode],
   );
   const manualAllowedFor = (kind: SplitKind): boolean =>
     startSteps ? true : options?.steps.find((step) => step.kind === kind)?.manual_allowed ?? true;
   const optionsManualAllowed =
     startSteps ? true : (options?.steps ?? []).every((step) => step.manual_allowed);
-  const canStartAgent = canStartWithAgents(chosenSteps);
+  const profileStepReady = (kind: SplitKind): boolean => {
+    if (!externalMode) return true;
+    const option = stepOptionsForKind(kind);
+    if (!option) return false;
+    const chosen =
+      resolvedStepChoices.find((step) => step.kind === kind) ??
+      effectiveStepChoices.find((step) => step.kind === kind);
+    if (!chosen) return false;
+    if (splitStepIsManual(chosen)) return option.manual_allowed;
+    const profile = (option.profiles ?? []).find(
+      (item) => item.id === chosen.profile_id && item.agent_id === chosen.agent_id,
+    );
+    return !!profile && option.agent_available !== false;
+  };
+  const canStartAgent = externalMode
+    ? externalOptionsReady &&
+      canStartWithAgents(chosenSteps) &&
+      chosenSteps.every((step) => profileStepReady(step.kind))
+    : canStartWithAgents(chosenSteps);
   const agentName = (agentId: string | null) => {
     if (!agentId) return t(($) => $.step_unknown);
     return agents.find((agent) => agent.id === agentId)?.name ?? t(($) => $.step_unknown);
   };
+  const boundAgentLabel = (agentId: string | null | undefined): string => {
+    if (!agentId) return "—";
+    return agents.find((agent) => agent.id === agentId)?.name ?? agentId;
+  };
   const agentKnown = (agentId: string | null) =>
     !!agentId && agents.some((agent) => agent.id === agentId);
+
+  function persistChoices(nextSteps: SplitStep[], nextEndpoint: SplitKind | null = endpointKind) {
+    if (startSteps || options?.executor !== "external") return;
+    if (typeof options.generation !== "number" || options.generation < 1) return;
+    const hash = snapshotHash ?? options.snapshot_hash;
+    if (!hash) return;
+    saveSplitStepChoices(contextRef.current, source.kind, source.id, hash, {
+      generation: options.generation,
+      steps: nextSteps,
+      endpointKind: nextEndpoint,
+    });
+  }
+
+  function chooseStepProfile(kind: SplitKind, profileId: string | null) {
+    const option = stepOptionsForKind(kind);
+    const profile = profileId ? option?.profiles?.find((item) => item.id === profileId) : null;
+    if (profileId && !profile) return;
+    const base = resolvedStepChoices.some((step) => step.kind === kind)
+      ? resolvedStepChoices
+      : [...resolvedStepChoices, { kind, agent_id: null, profile_id: null }];
+    const next = profile
+      ? setSplitStepProfile(base, kind, profile.id, profile.agent_id)
+      : setSplitStepProfile(base, kind, null, null);
+    setStepChoices(next);
+    persistChoices(next);
+  }
+
+  function chooseEndpoint(next: SplitKind) {
+    setEndpointKind(next);
+    persistChoices(resolvedStepChoices, next);
+  }
 
   function chooseStepAgent(kind: SplitKind, agentId: string | null) {
     setStepChoices(setSplitStepAgent(resolvedStepChoices, kind, agentId));
@@ -566,6 +740,8 @@ export function SplitSidebarPanel({
   }
 
   function runHrefFor(attempt: SplitAttempt): string | undefined {
+    // External calls have no agent run: their details stay inside the batch.
+    if (attempt.call_id) return undefined;
     const step = steps.find((item) => item.kind === attempt.step);
     const custom = resolveRunHref?.(attempt, step);
     if (custom) return custom;
@@ -576,18 +752,23 @@ export function SplitSidebarPanel({
 
   async function handleStart(useAgents: boolean) {
     if (!options) return;
+    if (externalMode && !externalOptionsReady) return;
     const startStepsInput = useAgents ? effectiveStepChoices : manualSteps;
     if (useAgents && !canStartAgent) return;
+    const startSnapshotHash = snapshotHash ?? options.snapshot_hash;
     const input: SplitBatchCreateInput = {
       source: {
         kind: source.kind,
         id: source.id,
         rev: sourceRev ?? options.source_rev,
       },
-      snapshot_hash: snapshotHash ?? options.snapshot_hash,
+      snapshot_hash: startSnapshotHash,
       steps: startStepsInput,
       include_children: includeChildren,
       ...(existingPrimaryId ? { existing_primary_id: existingPrimaryId } : {}),
+      ...(externalMode
+        ? { executor: "external" as const, generation: options.generation }
+        : {}),
     };
     setActionError(null);
     setConflictError(null);
@@ -605,6 +786,9 @@ export function SplitSidebarPanel({
       });
       setCreatedBatch(created);
       setBatchId(created.id);
+      if (externalMode) {
+        clearSplitStepChoices(contextRef.current, source.kind, source.id, startSnapshotHash);
+      }
     } catch (error) {
       setActionError(error);
       if (isSplitConflictError(error)) setConflictError(error);
@@ -622,6 +806,7 @@ export function SplitSidebarPanel({
         nodes: treeState.nodes,
         steps: batch.steps,
         includeChildren,
+        executor: externalMode ? "external" : undefined,
         // Store the server baseline hash so an offline draft's staleness can be
         // checked against server revisions without mixing hash algorithms.
         treeHash: batch.tree_hash,
@@ -652,6 +837,7 @@ export function SplitSidebarPanel({
             nodes: treeState.nodes,
             steps: batch.steps,
             includeChildren,
+            executor: externalMode ? "external" : undefined,
             treeHash: batch.tree_hash,
           });
         } finally {
@@ -688,8 +874,28 @@ export function SplitSidebarPanel({
 
   async function handleGenerate(step: SplitStep, retryOf?: number) {
     if (!batch) return;
+    if (externalMode && !externalOptionsReady) return;
     setActionError(null);
     setConflictError(null);
+    let binding: SplitBindingInput | undefined;
+    if (externalMode) {
+      const currentStep = batch.steps.find((item) => item.kind === step.kind);
+      const staged = rebindProfiles[step.kind];
+      const profile = profileInOptions(
+        step.kind,
+        staged?.profile_id ?? currentStep?.profile_id,
+        staged?.agent_id ?? currentStep?.agent_id,
+      );
+      if (!profile || !profile.agent_id) return;
+      const generation = options?.generation ?? 0;
+      if (
+        profile.id !== currentStep?.profile_id ||
+        profile.agent_id !== currentStep?.agent_id ||
+        (currentStep?.generation ?? 0) !== generation
+      ) {
+        binding = { profile_id: profile.id, agent_id: profile.agent_id, generation };
+      }
+    }
     try {
       // Retrying or regenerating must keep reviewed and edited content: save
       // the local edits first so the server only fills the missing layer.
@@ -700,6 +906,7 @@ export function SplitSidebarPanel({
           nodes: treeState.nodes,
           steps: batch.steps,
           includeChildren,
+          executor: externalMode ? "external" : undefined,
           treeHash: batch.tree_hash,
         });
       }
@@ -707,7 +914,16 @@ export function SplitSidebarPanel({
         rev: current.rev,
         step: step.kind,
         ...(retryOf !== undefined ? { retry_of: retryOf } : {}),
+        ...(binding ? { binding } : {}),
       });
+      if (externalMode) {
+        setRebindProfiles((current) => {
+          if (!(step.kind in current)) return current;
+          const next = { ...current };
+          delete next[step.kind];
+          return next;
+        });
+      }
     } catch (error) {
       setActionError(error);
       captureConflict(error);
@@ -725,15 +941,28 @@ export function SplitSidebarPanel({
     setSwitchingManual(true);
     setActionError(null);
     setConflictError(null);
-    const nextSteps = effectiveSplitSteps(setSplitStepAgent(batch.steps, stepKind, null));
+    const nextSteps = effectiveSplitSteps(
+      externalMode
+        ? setSplitStepManual(batch.steps, stepKind)
+        : setSplitStepAgent(batch.steps, stepKind, null),
+    );
     try {
       await saveMutation.mutateAsync({
         rev: batch.rev,
         nodes: treeState.nodes,
         steps: nextSteps,
         includeChildren,
+        executor: externalMode ? "external" : undefined,
         treeHash: batch.tree_hash,
       });
+      if (externalMode) {
+        setRebindProfiles((current) => {
+          if (!(stepKind in current)) return current;
+          const next = { ...current };
+          delete next[stepKind];
+          return next;
+        });
+      }
       setConflictLocal(null);
       setConflictRefreshed(false);
       refreshDraft();
@@ -780,6 +1009,7 @@ export function SplitSidebarPanel({
         nodes: draft.nodes,
         steps: draft.steps,
         includeChildren: draft.includeChildren,
+        executor: externalMode ? "external" : undefined,
         treeHash: draft.treeHash,
         idempotencyKey: draft.idempotencyKey,
       });
@@ -810,9 +1040,11 @@ export function SplitSidebarPanel({
     // agent so the new batch lands in review and accepts the uploaded tree.
     const keepDraftEditable =
       hasAgentSteps && options.steps.every((step) => step.manual_allowed);
-    const rereviewSteps = keepDraftEditable
-      ? batch.steps.map((step) => ({ ...step, agent_id: null }))
-      : batch.steps;
+    const rereviewSteps = externalMode
+      ? batch.steps.map((step) => ({ kind: step.kind, agent_id: null, profile_id: null }))
+      : keepDraftEditable
+        ? batch.steps.map((step) => ({ ...step, agent_id: null }))
+        : batch.steps;
     try {
       const created = await createMutation.mutateAsync({
         input: {
@@ -821,6 +1053,9 @@ export function SplitSidebarPanel({
           steps: rereviewSteps,
           include_children: includeChildren,
           ...(existingPrimaryId ? { existing_primary_id: existingPrimaryId } : {}),
+          ...(externalMode
+            ? { executor: "external" as const, generation: options.generation }
+            : {}),
         },
       });
       const remapped = remapSplitSolutionNodes(treeState.nodes, {
@@ -834,6 +1069,7 @@ export function SplitSidebarPanel({
           nodes: toWireNodes(remapped),
           steps: created.steps,
           include_children: includeChildren,
+          ...(externalMode ? { executor: "external" as const } : {}),
         },
         {
           rev: created.rev,
@@ -928,14 +1164,56 @@ export function SplitSidebarPanel({
 
   const totalSteps = batch?.steps ?? [];
   const failedAttempt = splitLatestFailedAttempt(batch?.attempts);
-  const agentBatchSteps = totalSteps.filter((step) => !!step.agent_id);
+  const agentBatchSteps = totalSteps.filter(
+    (step) => !!step.agent_id || (externalMode && !!rebindProfiles[step.kind]?.profile_id),
+  );
   const firstRegenerateStep = agentBatchSteps[0];
+  const failedAgentStep = failedAttempt
+    ? agentBatchSteps.find((step) => step.kind === failedAttempt.step) ?? agentBatchSteps[0]
+    : undefined;
   const lastAttemptForFirstStep = firstRegenerateStep
     ? [...(batch?.attempts ?? [])]
         .reverse()
         .find((attempt) => attempt.step === firstRegenerateStep.kind)
     : undefined;
   const batchPausedLayer = splitStepsPausedAt(totalSteps);
+  const externalAttempts = (batch?.attempts ?? []).filter((attempt) => !!attempt.call_id);
+  const selectedCallAttempt = selectedCallKey
+    ? externalAttempts.find((attempt) => `${attempt.step}:${attempt.attempt}` === selectedCallKey)
+    : undefined;
+  const activeCallAttempt = selectedCallAttempt ?? externalAttempts[externalAttempts.length - 1];
+  const activeCallStep = activeCallAttempt
+    ? totalSteps.find((step) => step.kind === activeCallAttempt.step)
+    : undefined;
+  const activeCallProfile = activeCallAttempt && activeCallStep
+    ? profileInOptions(activeCallAttempt.step, activeCallStep.profile_id, activeCallStep.agent_id) ??
+      (activeCallStep.profile_id
+        ? (stepOptionsForKind(activeCallAttempt.step)?.profiles ?? []).find(
+            (profile) => profile.id === activeCallStep.profile_id,
+          ) ?? null
+        : null)
+    : null;
+
+  function externalStepReady(step: SplitStep | undefined): boolean {
+    if (!externalMode) return true;
+    if (!step || !externalOptionsReady) return false;
+    const staged = rebindProfiles[step.kind];
+    const profile = profileInOptions(
+      step.kind,
+      staged?.profile_id ?? step.profile_id,
+      staged?.agent_id ?? step.agent_id,
+    );
+    if (!profile) return false;
+    const generation = options?.generation ?? 0;
+    return generation >= 1 && generation >= (batch?.generation ?? 0);
+  }
+
+  function attemptStatusText(attempt: SplitAttempt): string {
+    if (attempt.status === "pending") return t(($) => $.generate.attempt_pending);
+    if (attempt.status === "running") return t(($) => $.generate.attempt_running);
+    if (attempt.status === "succeeded") return t(($) => $.generate.attempt_succeeded);
+    return t(($) => $.generate.attempt_failed, { code: attempt.error_code || "-" });
+  }
 
   const body = (
     <div className="flex flex-col gap-4" data-testid="split-sidebar-panel">
@@ -1041,7 +1319,14 @@ export function SplitSidebarPanel({
           ) : (
             <>
               <SplitSection title={t(($) => $.steps_title)}>
-                <p className="text-caption text-muted-foreground">{t(($) => $.step_switch)}</p>
+                <p className="text-caption text-muted-foreground">
+                  {externalMode ? t(($) => $.step_switch_external) : t(($) => $.step_switch)}
+                </p>
+                {externalMode ? (
+                  <p className="text-caption text-muted-foreground" data-testid="split-egress-hint">
+                    {t(($) => $.step_egress_hint)}
+                  </p>
+                ) : null}
                 <div className="flex flex-col gap-1">
                   <Label htmlFor="split-endpoint" className="text-caption">
                     {t(($) => $.endpoint_label)}
@@ -1053,7 +1338,7 @@ export function SplitSidebarPanel({
                     }))}
                     value={effectiveEndpoint ?? ""}
                     disabled={createMutation.isPending || availableStepOptions.length === 0}
-                    onValueChange={(next) => setEndpointKind(next as SplitKind)}
+                    onValueChange={(next) => chooseEndpoint(next as SplitKind)}
                   >
                     <SelectTrigger
                       id="split-endpoint"
@@ -1081,13 +1366,134 @@ export function SplitSidebarPanel({
                       ? chosenSteps.findIndex((item) => item.kind === pausedLayer)
                       : -1;
                     const forcedManual = pausedIndex >= 0 && index > pausedIndex;
-                    const currentAgent = forcedManual
-                      ? null
-                      : effectiveStepChoices.find((item) => item.kind === step.kind)?.agent_id ?? null;
+                    const effective = effectiveStepChoices.find((item) => item.kind === step.kind);
+                    const currentAgent = forcedManual ? null : effective?.agent_id ?? null;
+                    const currentProfileId = forcedManual ? null : effective?.profile_id ?? null;
+                    const option = stepOptionsForKind(step.kind);
+                    const profiles = option?.profiles ?? [];
+                    const selectedProfile = profileInOptions(step.kind, currentProfileId, currentAgent);
+                    const unavailable = !option || option.agent_available === false || profiles.length === 0;
+                    const manualAllowed = manualAllowedFor(step.kind);
+                    if (externalMode) {
+                      const manualSelected = !currentProfileId;
+                      const profileStillListed = profiles.some((profile) => profile.id === currentProfileId);
+                      const selectItems = [
+                        ...(manualAllowed
+                          ? [{ value: "__manual__", label: t(($) => $.step_manual) }]
+                          : []),
+                        ...profiles.map((profile) => ({
+                          value: profile.id,
+                          label: t(($) => $.step_profile_option, {
+                            label: profile.label || profile.id,
+                            model: profile.model || "—",
+                            version: profile.template_version || "—",
+                          }),
+                        })),
+                        ...(currentProfileId && !profileStillListed
+                          ? [{ value: currentProfileId, label: currentProfileId }]
+                          : []),
+                      ];
+                      return (
+                        <li key={step.kind} className="flex flex-col gap-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Label htmlFor={`split-step-profile-${step.kind}`} className="text-caption">
+                              {kindLabel(t, step.kind)}
+                            </Label>
+                            <Select
+                              items={selectItems}
+                              value={currentProfileId ?? "__manual__"}
+                              disabled={
+                                createMutation.isPending ||
+                                forcedManual ||
+                                (unavailable && manualSelected) ||
+                                (unavailable && !manualAllowed)
+                              }
+                              onValueChange={(next) =>
+                                chooseStepProfile(step.kind, next === "__manual__" ? null : next)
+                              }
+                            >
+                              <SelectTrigger
+                                id={`split-step-profile-${step.kind}`}
+                                className="w-72"
+                                data-testid={`split-step-profile-${step.kind}`}
+                                aria-label={t(($) => $.step_choose_profile, {
+                                  kind: kindLabel(t, step.kind),
+                                })}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {manualAllowed ? (
+                                  <SelectItem value="__manual__">{t(($) => $.step_manual)}</SelectItem>
+                                ) : null}
+                                {profiles.map((profile) => (
+                                  <SelectItem key={profile.id} value={profile.id}>
+                                    {t(($) => $.step_profile_option, {
+                                      label: profile.label || profile.id,
+                                      model: profile.model || "—",
+                                      version: profile.template_version || "—",
+                                    })}
+                                  </SelectItem>
+                                ))}
+                                {currentProfileId && !profileStillListed ? (
+                                  <SelectItem value={currentProfileId}>{currentProfileId}</SelectItem>
+                                ) : null}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          {!forcedManual && selectedProfile ? (
+                            <div
+                              className="flex flex-wrap gap-3 text-caption text-muted-foreground"
+                              data-testid={`split-step-profile-meta-${step.kind}`}
+                            >
+                              <span data-testid={`split-step-profile-model-${step.kind}`}>
+                                {t(($) => $.step_profile_model, {
+                                  model: selectedProfile.model || "—",
+                                })}
+                              </span>
+                              <span data-testid={`split-step-profile-template-${step.kind}`}>
+                                {t(($) => $.step_profile_template, {
+                                  version: selectedProfile.template_version || "—",
+                                })}
+                              </span>
+                              <span data-testid={`split-step-profile-agent-${step.kind}`}>
+                                {t(($) => $.step_profile_bound_agent, {
+                                  agent: boundAgentLabel(selectedProfile.agent_id),
+                                })}
+                              </span>
+                            </div>
+                          ) : null}
+                          {!forcedManual && !selectedProfile && !unavailable ? (
+                            <p
+                              className="text-caption text-muted-foreground"
+                              data-testid={`split-step-profile-manual-${step.kind}`}
+                            >
+                              {t(($) => $.step_profile_manual)}
+                            </p>
+                          ) : null}
+                          {unavailable && !forcedManual ? (
+                            <p
+                              className="text-caption text-muted-foreground"
+                              data-testid={`split-step-profile-unavailable-${step.kind}`}
+                            >
+                              {blockerLabel(t, option?.blocker?.code ?? "NO_ELIGIBLE_PROFILE")}
+                            </p>
+                          ) : null}
+                          {currentProfileId && !profileStillListed ? (
+                            <p
+                              className="text-caption text-muted-foreground"
+                              data-testid={`split-step-profile-stale-${step.kind}`}
+                            >
+                              {t(($) => $.step_profile_unavailable)}
+                            </p>
+                          ) : null}
+                        </li>
+                      );
+                    }
                     const value = currentAgent ?? "__manual__";
                     const agentIds = agents.map((agent) => agent.id);
                     const selectItems = [
-                      ...(manualAllowedFor(step.kind)
+                      ...(manualAllowed
                         ? [{ value: "__manual__", label: t(($) => $.step_manual) }]
                         : []),
                       ...agents.map((agent) => ({
@@ -1121,7 +1527,7 @@ export function SplitSidebarPanel({
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              {manualAllowedFor(step.kind) ? (
+                              {manualAllowed ? (
                                 <SelectItem value="__manual__">{t(($) => $.step_manual)}</SelectItem>
                               ) : null}
                               {agents.map((agent) => (
@@ -1185,7 +1591,12 @@ export function SplitSidebarPanel({
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
-                    disabled={createMutation.isPending || !optionsManualAllowed || manualSteps.length === 0}
+                    disabled={
+                      createMutation.isPending ||
+                      !optionsManualAllowed ||
+                      manualSteps.length === 0 ||
+                      !externalOptionsReady
+                    }
                     onClick={() => void handleStart(false)}
                     data-testid="split-start-manual"
                   >
@@ -1194,7 +1605,7 @@ export function SplitSidebarPanel({
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={createMutation.isPending || !canStartAgent}
+                    disabled={createMutation.isPending || !canStartAgent || !externalOptionsReady}
                     onClick={() => void handleStart(true)}
                     data-testid="split-start-agent"
                   >
@@ -1204,6 +1615,11 @@ export function SplitSidebarPanel({
                 {!canStartAgent ? (
                   <p className="text-caption text-muted-foreground">
                     {t(($) => $.start_agent_unavailable)}
+                  </p>
+                ) : null}
+                {externalMode && !externalOptionsReady ? (
+                  <p className="text-caption text-muted-foreground" data-testid="split-start-external-unavailable">
+                    {t(($) => $.start_external_unavailable)}
                   </p>
                 ) : null}
               </SplitSection>
@@ -1251,6 +1667,211 @@ export function SplitSidebarPanel({
             />
           ) : null}
 
+          {externalMode ? (
+            <SplitSection title={t(($) => $.steps_title)}>
+              <p className="text-caption text-muted-foreground" data-testid="split-egress-hint">
+                {t(($) => $.step_egress_hint)}
+              </p>
+              <ul className="flex flex-col gap-2" data-testid="split-batch-steps">
+                {totalSteps.map((step) => {
+                  const option = stepOptionsForKind(step.kind);
+                  const profiles = option?.profiles ?? [];
+                  const staged = rebindProfiles[step.kind];
+                  const currentProfile =
+                    profileInOptions(step.kind, step.profile_id, step.agent_id) ??
+                    (step.profile_id
+                      ? profiles.find((profile) => profile.id === step.profile_id) ?? null
+                      : null);
+                  const stagedProfile = staged
+                    ? profiles.find(
+                        (profile) =>
+                          profile.id === staged.profile_id && profile.agent_id === staged.agent_id,
+                      ) ?? null
+                    : null;
+                  const displayProfile = stagedProfile ?? currentProfile;
+                  const selectedProfileId = staged?.profile_id ?? step.profile_id ?? null;
+                  const manualCurrent = !selectedProfileId;
+                  const activeAttempt = !!batch?.attempts.some(
+                    (attempt) =>
+                      attempt.step === step.kind &&
+                      (attempt.status === "pending" || attempt.status === "running"),
+                  );
+                  const unavailable = !!option && (option.agent_available === false || profiles.length === 0);
+                  const canEditStep =
+                    !!batch &&
+                    (batch.status === "failed" || batch.status === "draft") &&
+                    !activeAttempt &&
+                    !generateMutation.isPending &&
+                    !saveMutation.isPending &&
+                    !switchingManual &&
+                    !confirmMutation.isPending &&
+                    !snapshotConflictPending &&
+                    !rereviewing &&
+                    !conflictPending;
+                  const selectable =
+                    canEditStep &&
+                    profiles.length > 0 &&
+                    !unavailable &&
+                    (manualCurrent ? manualAllowedFor(step.kind) : true);
+                  const selectItems = [
+                    ...profiles.map((profile) => ({
+                      value: profile.id,
+                      label: t(($) => $.step_profile_option, {
+                        label: profile.label || profile.id,
+                        model: profile.model || "—",
+                        version: profile.template_version || "—",
+                      }),
+                    })),
+                    ...(staged && selectedProfileId
+                      ? [{ value: "__manual__", label: t(($) => $.step_manual) }]
+                      : []),
+                    ...(manualCurrent && manualAllowedFor(step.kind)
+                      ? [{ value: "__manual__", label: t(($) => $.step_manual) }]
+                      : []),
+                    ...(selectedProfileId && !profiles.some((profile) => profile.id === selectedProfileId)
+                      ? [{ value: selectedProfileId, label: currentProfile?.label || selectedProfileId }]
+                      : []),
+                  ];
+                  const model = displayProfile?.model || step.model || "—";
+                  const templateVersion = displayProfile?.template_version || "—";
+                  const agentId = displayProfile?.agent_id ?? step.agent_id;
+                  return (
+                    <li
+                      key={step.kind}
+                      className="flex flex-col gap-1"
+                      data-testid={`split-batch-step-${step.kind}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-caption">{kindLabel(t, step.kind)}</span>
+                        {selectable ? (
+                          <Select
+                            items={selectItems}
+                            value={selectedProfileId ?? "__manual__"}
+                            onValueChange={(next) => {
+                              if (next === "__manual__") {
+                                setRebindProfiles((current) => {
+                                  if (!(step.kind in current)) return current;
+                                  const copy = { ...current };
+                                  delete copy[step.kind];
+                                  return copy;
+                                });
+                                return;
+                              }
+                              const profile = profiles.find((item) => item.id === next);
+                              const profileAgentId = profile?.agent_id ?? null;
+                              if (!profile || !profileAgentId) return;
+                              setRebindProfiles((current) => ({
+                                ...current,
+                                [step.kind]: { profile_id: profile.id, agent_id: profileAgentId },
+                              }));
+                            }}
+                          >
+                            <SelectTrigger
+                              id={`split-batch-profile-${step.kind}`}
+                              className="w-72"
+                              data-testid={`split-batch-profile-${step.kind}`}
+                              aria-label={t(($) => $.step_choose_profile, {
+                                kind: kindLabel(t, step.kind),
+                              })}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {selectItems.map((item) => (
+                                <SelectItem key={item.value} value={item.value}>
+                                  {item.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <span
+                            className="text-caption text-muted-foreground"
+                            data-testid={`split-batch-profile-current-${step.kind}`}
+                          >
+                            {displayProfile
+                              ? t(($) => $.step_profile_option, {
+                                  label: displayProfile.label || displayProfile.id,
+                                  model: displayProfile.model || "—",
+                                  version: displayProfile.template_version || "—",
+                                })
+                              : selectedProfileId || t(($) => $.step_manual)}
+                          </span>
+                        )}
+                      </div>
+                      {selectedProfileId || displayProfile ? (
+                        <div
+                          className="flex flex-wrap gap-3 text-caption text-muted-foreground"
+                          data-testid={`split-batch-profile-meta-${step.kind}`}
+                        >
+                          <span data-testid={`split-batch-profile-model-${step.kind}`}>
+                            {t(($) => $.step_profile_model, { model })}
+                          </span>
+                          {displayProfile ? (
+                            <span data-testid={`split-batch-profile-template-${step.kind}`}>
+                              {t(($) => $.step_profile_template, { version: templateVersion })}
+                            </span>
+                          ) : null}
+                          <span data-testid={`split-batch-profile-agent-${step.kind}`}>
+                            {t(($) => $.step_profile_bound_agent, {
+                              agent: boundAgentLabel(agentId),
+                            })}
+                          </span>
+                        </div>
+                      ) : (
+                        <p
+                          className="text-caption text-muted-foreground"
+                          data-testid={`split-batch-profile-manual-${step.kind}`}
+                        >
+                          {t(($) => $.step_profile_manual)}
+                        </p>
+                      )}
+                      {stagedProfile ? (
+                        <p
+                          className="text-caption text-muted-foreground"
+                          data-testid={`split-batch-profile-staged-${step.kind}`}
+                        >
+                          {t(($) => $.generate.reselect_staged)}
+                        </p>
+                      ) : null}
+                      {unavailable ? (
+                        <p
+                          className="text-caption text-muted-foreground"
+                          data-testid={`split-batch-profile-unavailable-${step.kind}`}
+                        >
+                          {blockerLabel(t, option?.blocker?.code ?? "NO_ELIGIBLE_PROFILE")}
+                        </p>
+                      ) : null}
+                      {!!options && step.profile_id && !currentProfile ? (
+                        <p
+                          className="text-caption text-muted-foreground"
+                          data-testid={`split-batch-profile-stale-${step.kind}`}
+                        >
+                          {t(($) => $.step_profile_unavailable)}
+                        </p>
+                      ) : null}
+                      {!!options &&
+                      step.profile_id &&
+                      typeof step.generation === "number" &&
+                      typeof options.generation === "number" &&
+                      step.generation !== options.generation ? (
+                        <p
+                          className="text-caption text-muted-foreground"
+                          data-testid={`split-batch-profile-generation-${step.kind}`}
+                        >
+                          {t(($) => $.step_profile_generation_changed, {
+                            current: step.generation,
+                            latest: options.generation,
+                          })}
+                        </p>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </SplitSection>
+          ) : null}
+
           {batch.status === "generating" ? (
             <SplitSection title={t(($) => $.generate.title)}>
               <p className="text-caption" data-testid="split-polling">
@@ -1295,6 +1916,21 @@ export function SplitSidebarPanel({
                       {t(($) => $.generate.run_link)}
                     </CollabLink>
                   ) : null}
+                  {failedAttempt?.call_id ? (
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setSelectedCallKey(`${failedAttempt.step}:${failedAttempt.attempt}`)
+                        }
+                        data-testid="split-failed-call-link"
+                      >
+                        {t(($) => $.generate.call_link)}
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ) : (
                 <p className="text-caption text-muted-foreground">{t(($) => $.generate.timeout_hint)}</p>
@@ -1309,11 +1945,11 @@ export function SplitSidebarPanel({
                         generateMutation.isPending ||
                         saveMutation.isPending ||
                         switchingManual ||
-                        confirmMutation.isPending
+                        confirmMutation.isPending ||
+                        !externalStepReady(failedAgentStep)
                       }
                       onClick={() => void handleGenerate(
-                        agentBatchSteps.find((step) => step.kind === failedAttempt.step) ??
-                          agentBatchSteps[0]!,
+                        failedAgentStep ?? agentBatchSteps[0]!,
                         failedAttempt.attempt,
                       )}
                       data-testid={`split-generate-${failedAttempt.step}`}
@@ -1344,7 +1980,11 @@ export function SplitSidebarPanel({
                       key={step.kind}
                       type="button"
                       size="sm"
-                      disabled={generateMutation.isPending || saveMutation.isPending}
+                      disabled={
+                        generateMutation.isPending ||
+                        saveMutation.isPending ||
+                        !externalStepReady(step)
+                      }
                       onClick={() => void handleGenerate(step)}
                       data-testid={`split-generate-${step.kind}`}
                     >
@@ -1364,14 +2004,15 @@ export function SplitSidebarPanel({
             </p>
           ) : null}
 
-          {(batch.attempts.length > 0) && batch.status !== "committed" ? (
+          {batch.attempts.length > 0 && batch.status !== "committed" ? (
             <SplitSection title={t(($) => $.steps_title)}>
               <ul className="flex flex-col gap-1" data-testid="split-attempts">
                 {batch.attempts.map((attempt) => {
                   const runHref = runHrefFor(attempt);
+                  const callKey = `${attempt.step}:${attempt.attempt}`;
                   return (
                     <li
-                      key={`${attempt.step}:${attempt.attempt}:${attempt.run_id ?? ""}`}
+                      key={`${attempt.step}:${attempt.attempt}:${attempt.run_id ?? ""}:${attempt.call_id ?? ""}`}
                       className="flex flex-wrap items-center gap-2 text-caption"
                     >
                       <span>
@@ -1381,15 +2022,20 @@ export function SplitSidebarPanel({
                         })}
                       </span>
                       <span className="text-muted-foreground">
-                        {attempt.status === "running"
-                          ? t(($) => $.generate.attempt_running)
-                          : attempt.status === "succeeded"
-                            ? t(($) => $.generate.attempt_succeeded)
-                            : t(($) => $.generate.attempt_failed, {
-                                code: attempt.error_code || "-",
-                              })}
+                        {attemptStatusText(attempt)}
                       </span>
-                      {attempt.run_id ? (
+                      {attempt.call_id ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-caption"
+                          onClick={() => setSelectedCallKey(callKey)}
+                          data-testid={`split-call-link-${attempt.step}-${attempt.attempt}`}
+                        >
+                          {t(($) => $.generate.call_link)}
+                        </Button>
+                      ) : attempt.run_id ? (
                         runHref ? (
                           <CollabLink
                             href={runHref}
@@ -1408,6 +2054,54 @@ export function SplitSidebarPanel({
                   );
                 })}
               </ul>
+            </SplitSection>
+          ) : null}
+
+          {externalMode && activeCallAttempt ? (
+            <SplitSection title={t(($) => $.generate.call_title)} data-testid="split-call-detail">
+              <dl className="grid gap-1 text-caption sm:grid-cols-[auto_1fr]">
+                <dt className="text-muted-foreground">{t(($) => $.generate.attempt_label)}</dt>
+                <dd data-testid="split-call-attempt">
+                  {t(($) => $.generate.attempt, {
+                    step: activeCallAttempt.step,
+                    attempt: activeCallAttempt.attempt,
+                  })}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_id)}</dt>
+                <dd className="font-mono" data-testid="split-call-id">
+                  {activeCallAttempt.call_id}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_status)}</dt>
+                <dd data-testid="split-call-status">{attemptStatusText(activeCallAttempt)}</dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_error)}</dt>
+                <dd data-testid="split-call-error">
+                  {activeCallAttempt.error_code
+                    ? splitGenerationErrorMessage(t, activeCallAttempt.error_code)
+                    : "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_profile)}</dt>
+                <dd data-testid="split-call-profile">
+                  {activeCallProfile
+                    ? activeCallProfile.label || activeCallProfile.id
+                    : activeCallStep?.profile_id || "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_model)}</dt>
+                <dd data-testid="split-call-model">
+                  {activeCallStep?.model || activeCallProfile?.model || "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_template)}</dt>
+                <dd data-testid="split-call-template-version">
+                  {activeCallProfile?.template_version || "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_agent)}</dt>
+                <dd data-testid="split-call-agent">
+                  {boundAgentLabel(activeCallStep?.agent_id)}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_generation)}</dt>
+                <dd data-testid="split-call-generation">
+                  {activeCallStep?.generation ?? batch.generation ?? "—"}
+                </dd>
+              </dl>
             </SplitSection>
           ) : null}
 

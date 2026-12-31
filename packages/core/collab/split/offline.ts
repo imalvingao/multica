@@ -104,7 +104,11 @@ function serializeDraft(draft: SplitOfflineDraft): string {
       ...node,
       review_pending: node.review_pending === true ? true : undefined,
     })),
-    steps: draft.steps.map((step) => ({ kind: step.kind, agent_id: step.agent_id ?? null })),
+    steps: draft.steps.map((step) =>
+      step.profile_id !== undefined
+        ? { kind: step.kind, agent_id: step.agent_id ?? null, profile_id: step.profile_id ?? null }
+        : { kind: step.kind, agent_id: step.agent_id ?? null },
+    ),
     includeChildren: draft.includeChildren,
     savedAt: draft.savedAt,
     idempotencyKey: draft.idempotencyKey,
@@ -152,7 +156,11 @@ export function saveSplitOfflineDraft(
 ): SplitOfflineDraft {
   const stored: SplitOfflineDraft = {
     ...draft,
-    steps: draft.steps.map((step) => ({ kind: step.kind, agent_id: step.agent_id ?? null })),
+    steps: draft.steps.map((step) =>
+      step.profile_id !== undefined
+        ? { kind: step.kind, agent_id: step.agent_id ?? null, profile_id: step.profile_id ?? null }
+        : { kind: step.kind, agent_id: step.agent_id ?? null },
+    ),
     savedAt: draft.savedAt ?? Date.now(),
   };
   try {
@@ -264,4 +272,104 @@ export function diffOfflineDraftNodes(
     }
   }
   return changed;
+}
+
+/**
+ * External executor per-step profile choices (D7 K1): persisted before the
+ * batch is created so a page refresh restores the selections. Keyed by context,
+ * source and snapshot hash; the server generation is validated on load.
+ */
+export const SPLIT_CHOICES_PREFIX = "multica_split_choices:";
+
+export interface SplitStepChoicesDraft {
+  generation: number;
+  steps: SplitStep[];
+  endpointKind?: SplitKind | null;
+}
+
+export function splitStepChoicesStorageKey(
+  ctx: SplitQueryContext,
+  sourceKind: string,
+  sourceId: string,
+  snapshotHash: string,
+): string {
+  return `${SPLIT_CHOICES_PREFIX}${splitContextKey(ctx)}:${sourceKind}:${sourceId}:${snapshotHash}`;
+}
+
+function serializeChoiceSteps(steps: readonly SplitStep[]): SplitStep[] {
+  return steps.map((step) =>
+    step.profile_id !== undefined
+      ? { kind: step.kind, agent_id: step.agent_id ?? null, profile_id: step.profile_id ?? null }
+      : { kind: step.kind, agent_id: step.agent_id ?? null },
+  );
+}
+
+const SplitStepChoicesDraftSchema = z.object({
+  generation: z.number().int().nonnegative().default(0),
+  steps: z.array(SplitStepSchema).default([]),
+  endpointKind: z.string().nullable().optional(),
+});
+
+export function saveSplitStepChoices(
+  ctx: SplitQueryContext,
+  sourceKind: string,
+  sourceId: string,
+  snapshotHash: string,
+  draft: SplitStepChoicesDraft,
+  storage: StorageAdapter = getSplitDraftStorage(),
+): void {
+  try {
+    storage.setItem(
+      splitStepChoicesStorageKey(ctx, sourceKind, sourceId, snapshotHash),
+      JSON.stringify({
+        generation: draft.generation,
+        steps: serializeChoiceSteps(draft.steps),
+        ...(draft.endpointKind !== undefined ? { endpointKind: draft.endpointKind } : {}),
+      }),
+    );
+  } catch {
+    // Storage unavailable: selections still live in component state.
+  }
+}
+
+export function loadSplitStepChoices(
+  ctx: SplitQueryContext,
+  sourceKind: string,
+  sourceId: string,
+  snapshotHash: string,
+  storage: StorageAdapter = getSplitDraftStorage(),
+): SplitStepChoicesDraft | null {
+  try {
+    const raw = storage.getItem(
+      splitStepChoicesStorageKey(ctx, sourceKind, sourceId, snapshotHash),
+    );
+    if (!raw) return null;
+    const parsed = SplitStepChoicesDraftSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return null;
+    const endpointKind =
+      parsed.data.endpointKind && (["epic", "story", "issue", "sub_issue"] as string[]).includes(parsed.data.endpointKind)
+        ? (parsed.data.endpointKind as SplitKind)
+        : null;
+    return {
+      generation: parsed.data.generation,
+      steps: parsed.data.steps,
+      endpointKind: parsed.data.endpointKind === undefined ? undefined : endpointKind,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearSplitStepChoices(
+  ctx: SplitQueryContext,
+  sourceKind: string,
+  sourceId: string,
+  snapshotHash: string,
+  storage: StorageAdapter = getSplitDraftStorage(),
+): void {
+  try {
+    storage.removeItem(splitStepChoicesStorageKey(ctx, sourceKind, sourceId, snapshotHash));
+  } catch {
+    // ignore storage failures
+  }
 }

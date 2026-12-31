@@ -20,17 +20,20 @@ import {
   splitPolicyEpicStates,
   splitPolicyQueryOptions,
   splitPolicyStoryStates,
+  splitWorkspaceProfileMapping,
   validateSplitPolicyConfig,
   type SplitPolicyConfig,
   type SplitPolicyIssue,
   type SplitPolicyRecord,
 } from "@multica/core/collab/split";
+import { useCurrentWorkspace } from "@multica/core/paths";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
 import { CollabSection, NativeSelect, InlineSpinner } from "../t10/shared";
 import { useSplitCacheContext, useSplitClient } from "./context";
 import { splitErrorInfo } from "./messages";
 import { splitStateLabel, type SplitTranslate } from "./labels";
+import { kindLabel } from "./shared";
 
 export interface SplitPolicyEditorProps {
   templateId: string;
@@ -39,6 +42,8 @@ export interface SplitPolicyEditorProps {
   canUpdate: boolean;
   projectId?: string | null;
   className?: string;
+  /** Override workspace settings (tests); defaults to the active workspace. */
+  workspaceSettings?: Record<string, unknown> | null;
 }
 
 function newIdempotencyKey(): string {
@@ -95,11 +100,16 @@ function SplitPolicyEditorInner({
   canUpdate,
   projectId = null,
   className,
+  workspaceSettings,
 }: SplitPolicyEditorProps) {
   const { t } = useT("collab_split");
   const client = useSplitClient();
   const queryClient = useQueryClient();
   const cacheCtx = useSplitCacheContext(projectId);
+  const workspace = useCurrentWorkspace();
+  const profileMapping = splitWorkspaceProfileMapping(
+    workspaceSettings === undefined ? workspace?.settings : workspaceSettings,
+  );
 
   const policyQuery = useQuery({
     ...splitPolicyQueryOptions(client, cacheCtx, templateId, { enabled: !!templateId }),
@@ -255,6 +265,75 @@ function SplitPolicyEditorInner({
     );
   }
 
+  function renderReadOnlyMappings() {
+    const mapping = profileMapping;
+    const layers: Array<"epic" | "story" | "issue"> = ["epic", "story", "issue"];
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1" data-testid="split-policy-legacy-agents">
+          <h3 className="text-body font-medium">{t(($) => $.policy.legacyAgents)}</h3>
+          <p className="text-caption text-muted-foreground">
+            {t(($) => $.policy.legacyAgentsHint)}
+          </p>
+          <ul className="flex flex-col gap-1 text-caption">
+            {layers.map((kind) => (
+              <li key={kind} data-testid={`split-policy-legacy-agent-${kind}`}>
+                {kindLabel(t, kind)}: {draft!.agents?.[kind] || t(($) => $.policy.notSet)}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="flex flex-col gap-1" data-testid="split-policy-profile-mapping">
+          <h3 className="text-body font-medium">{t(($) => $.policy.profileMapping)}</h3>
+          <p className="text-caption text-muted-foreground">
+            {t(($) => $.policy.profileMappingHint)}
+          </p>
+          {!mapping ? (
+            <p className="text-caption text-muted-foreground">
+              {t(($) => $.policy.profileMappingEmpty)}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-1 text-caption">
+              <p data-testid="split-policy-profile-mapping-state">
+                {mapping.enabled
+                  ? t(($) => $.policy.profileMappingEnabled)
+                  : t(($) => $.policy.profileMappingDisabled)}
+              </p>
+              <ul className="flex flex-col gap-1">
+                {layers.map((kind) => (
+                  <li key={kind} data-testid={`split-policy-default-profile-${kind}`}>
+                    {kindLabel(t, kind)}: {mapping.defaultProfiles[kind] || t(($) => $.policy.notSet)}
+                    {mapping.defaultAgents[kind] ? ` → ${mapping.defaultAgents[kind]}` : ""}
+                  </li>
+                ))}
+              </ul>
+              {mapping.bindings.length > 0 ? (
+                <ul className="flex flex-col gap-1" data-testid="split-policy-profile-bindings">
+                  {mapping.bindings.map((binding) => (
+                    <li
+                      key={`${binding.step}:${binding.profileId}:${binding.agentId}`}
+                      data-testid={`split-policy-profile-binding-${binding.step}-${binding.profileId}`}
+                    >
+                      {binding.step} · {binding.profileId} → {binding.agentId}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {mapping.bannedAgents.length > 0 || mapping.bannedGroups.length > 0 ? (
+                <p data-testid="split-policy-profile-bans">
+                  {t(($) => $.policy.profileMappingBans, {
+                    agents: mapping.bannedAgents.length,
+                    groups: mapping.bannedGroups.length,
+                  })}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <CollabSection
       title={t(($) => $.policy.title)}
@@ -311,6 +390,8 @@ function SplitPolicyEditorInner({
             {t(($) => $.policy.enabledHint)}
           </p>
         </div>
+
+        {renderReadOnlyMappings()}
 
         {renderMapping(
           "story_to_epic",
