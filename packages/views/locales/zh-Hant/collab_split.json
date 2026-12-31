@@ -31,7 +31,8 @@
     "notRdAllowedState": "此來源尚未完成評審，暫不能進入研發。",
     "notRdAllowedTemplate": "此範本未開放研發，請先在範本中開啟研發。",
     "roleUnmapped": "必要角色尚未指派人員，請先分配角色後再拆分。",
-    "solutionRequired": "請先選擇方案，再進行拆分。"
+    "solutionRequired": "請先選擇方案，再進行拆分。",
+    "NO_ELIGIBLE_PROFILE": "此層沒有可用的模型檔案。"
   },
   "title": "拆分與建立",
   "title_epic": "建立/拆分史詩",
@@ -221,13 +222,88 @@
     "run_link": "檢視執行",
     "switching_manual": "正在切換為手動...",
     "paused_notice": "生成已在{{step}}層暫停，請手動補全後續層。",
+    "paused_generation_notice": "設定變更後，生成已在{{step}}層暫停。請逐層重新確認後繼續。",
+    "reconfirm_title": "重新確認剩餘層",
+    "reconfirm_hint": "請為每個暫停層選擇模型檔案後繼續生成，已審層保持鎖定。",
+    "reconfirm": "重新確認並繼續生成",
     "error": {
       "AGENT_INVALID_OUTPUT": "智慧代理輸出不合法。請重試本層或改用手動繼續。",
       "AGENT_TIMEOUT": "智慧代理執行逾時。請重試本層或改用手動繼續。",
       "AGENT_FAILED": "智慧代理執行失敗。請重試本層或改用手動繼續。",
       "CANCELLED": "生成已取消。",
-      "GENERIC": "生成失敗（{{code}}）。請重試本層或改用手動繼續。"
-    }
+      "GENERIC": "生成失敗（{{code}}）。請重試本層或改用手動繼續。",
+      "PROVIDER_NETWORK": "外部模型服務網路請求失敗。請重試該層或改為手動繼續。",
+      "PROVIDER_SERVER_ERROR": "外部模型服務回傳伺服器錯誤。請重試該層或改為手動繼續。",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "外部模型服務容量不足或觸發限流。請稍後重試或改為手動繼續。"
+    },
+    "attempt_pending": "等待中",
+    "attempt_label": "嘗試",
+    "call_title": "呼叫詳情",
+    "call_link": "查看呼叫詳情",
+    "call_id": "呼叫 ID",
+    "call_status": "狀態",
+    "call_error": "失敗原因",
+    "call_profile": "模型檔案",
+    "call_model": "模型",
+    "call_template": "範本版本",
+    "call_agent": "綁定歸屬",
+    "call_generation": "設定代次",
+    "reselect_staged": "重新選擇的檔案將於該層下次重試或產生時使用。",
+    "attempt_cancelled": "已取消",
+    "attempt_superseded": "已被取代",
+    "call_refreshing": "重新整理中...",
+    "call_rejection": "拒絕原因",
+    "call_discard": "捨棄原因",
+    "call_template_digest": "範本摘要",
+    "call_policy_rev": "策略版本",
+    "call_deadline": "截止時間",
+    "call_usage": "Token 用量",
+    "call_usage_value": "輸入 {{input}} / 輸出 {{output}} tokens",
+    "call_duration": "耗時",
+    "call_duration_value": "{{ms}} 毫秒",
+    "call_events": "呼叫事件",
+    "call_events_empty": "尚無呼叫事件紀錄。",
+    "call_load_error": "無法載入呼叫詳情。",
+    "reselect_hint": "請在上方圖層清單中選擇其他模型檔案，然後重試本層。",
+    "manual_entry_title": "手動備援",
+    "manual_entry_hint": "將本層切換為手動預填，不會向模型服務傳送任何內容。",
+    "event_nodes": "{{count}} 個節點",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "此嘗試已結束，遲到的結果已被拒絕。",
+      "ATTEMPT_TIMED_OUT": "此嘗試已逾時，遲到的結果已被拒絕。",
+      "ATTEMPT_CANCELLED": "此嘗試已取消。",
+      "ATTEMPT_SUPERSEDED": "此嘗試已被新的嘗試取代。",
+      "IDENTITY_MISMATCH": "結果與嘗試身分不符，已被拒絕。",
+      "ATTEMPT_MISMATCH": "作業與嘗試不符，已被拒絕。",
+      "SCOPE_MISMATCH": "作業作用域與批次不符，已被拒絕。",
+      "BATCH_MISSING": "批次已不存在。",
+      "ATTEMPT_NOT_FOUND": "找不到此嘗試。",
+      "EXTERNAL_JOB": "本機 worker 拒絕了外部作業，未傳送任何內容。",
+      "EXTERNAL_ATTEMPT": "本機 worker 拒絕了外部嘗試，未傳送任何內容。",
+      "SPLIT_LLM_UNAVAILABLE": "外部模型生成不可用。請檢查工作區設定後重試。"
+    },
+    "discard": {
+      "dropped_duplicate": "已捨棄重複結果",
+      "dropped_late": "已捨棄遲到結果",
+      "dropped_cancelled": "已捨棄取消後的結果",
+      "dropped_superseded": "已捨棄被取代嘗試的結果",
+      "dropped_mismatch": "已捨棄作用域或身分不符的結果",
+      "dropped_stale": "已捨棄過期結果"
+    },
+    "event": {
+      "layer_dispatched": "已派發",
+      "layer_saved": "已儲存",
+      "layer_retried": "已重試",
+      "layer_failed": "失敗",
+      "layer_timeout": "逾時",
+      "layer_result_dropped": "結果已捨棄"
+    },
+    "result": {
+      "success": "成功",
+      "failed": "失敗",
+      "denied": "已拒絕"
+    },
+    "call_refresh": "重新整理呼叫詳情"
   },
   "offline": {
     "title": "目前處於離線狀態",
@@ -260,7 +336,8 @@
     "RATE_LIMITED": "請求過於頻繁，請稍後重試。",
     "PORT_UNAVAILABLE": "服務暫時不可用，可安全重試同一請求。",
     "NETWORK": "網路不可用，變更已保留以便復原。",
-    "GENERIC": "操作失敗，請重試。"
+    "GENERIC": "操作失敗，請重試。",
+    "SPLIT_LLM_UNAVAILABLE": "外部模型產生目前不可用。請檢查工作區設定後重試。"
   },
   "epics_section_title": "已關聯史詩",
   "epics_empty": "該需求尚未關聯史詩。",
@@ -357,7 +434,16 @@
     "saved": "拆分策略已儲存。",
     "saveError": "無法儲存拆分策略",
     "conflict": "拆分策略已在其他地方被修改。請重新載入最新版本後再儲存。",
-    "reload": "重新載入"
+    "reload": "重新載入",
+    "legacyAgents": "原代理設定",
+    "legacyAgentsHint": "儲存在範本策略中的 epic、story、issue 代理設定。儲存時保持不變，不會被清空。",
+    "profileMapping": "外部模型檔案映射（唯讀）",
+    "profileMappingHint": "由工作區設定維護。範本編輯器僅顯示此映射；儲存範本策略不會修改或清空檔案映射。",
+    "profileMappingEmpty": "工作區尚未設定模型檔案映射。",
+    "profileMappingEnabled": "工作區外部執行已啟用。",
+    "profileMappingDisabled": "工作區外部執行未啟用或未設定。",
+    "profileMappingBans": "停用代理：{{agents}}；停用群組：{{groups}}。",
+    "notSet": "未設定"
   },
   "summary": {
     "title": "研發狀態",
@@ -393,5 +479,19 @@
   },
   "list": {
     "failureEntry": "同步失敗 · 開啟處理"
-  }
+  },
+  "step_switch_external": "為每一層選擇模型檔案，或切換為手動預填以在該層暫停產生。",
+  "step_egress_hint": "代理層會使用工作區設定的外部模型服務。此處不顯示連線資訊或範本內容。",
+  "step_choose_profile": "為 {{kind}} 層選擇模型檔案",
+  "step_profile_option": "{{label}} · {{model}} · 範本 v{{version}}",
+  "step_profile_model": "模型：{{model}}",
+  "step_profile_template": "範本版本：{{version}}",
+  "step_profile_bound_agent": "綁定歸屬：{{agent}}",
+  "step_profile_manual": "手動預填（不傳送檔案）",
+  "step_profile_unavailable": "此步驟的檔案已不可用。請重新整理選項並重新選擇檔案，或改為手動繼續。",
+  "start_external_unavailable": "外部產生目前不可用，請等待選項載入最新設定，或改為手動繼續。",
+  "step_profile_generation_changed": "設定已變更（代次 {{current}} 至 {{latest}}）。請重新選擇檔案並重試，以使用目前代次。",
+  "step_profile_locked": "僅未執行或最新一次嘗試失敗的圖層可以更換模型檔案。",
+  "server_update_notice": "你編輯期間批次已在其他位置更新。你的修改已保留，請先比對再儲存。",
+  "server_update_compare": "比對並重新整理"
 }

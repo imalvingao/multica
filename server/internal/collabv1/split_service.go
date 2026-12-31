@@ -37,7 +37,10 @@ type SplitDeps struct {
 	// PORT_UNAVAILABLE on write).
 	IssueSupported func() bool
 	Audit          AuditSink
-	Now            func() time.Time
+	// CallAudits reads layer audit events for the in-batch call detail view.
+	// When nil, an Audit sink implementing SplitCallAuditSource is used.
+	CallAudits SplitCallAuditSource
+	Now        func() time.Time
 	// Batches persists split drafts, receipts, origins and confirmation
 	// events. B5 mounts the draft and confirmation transaction framework over
 	// this store; later slices reuse it.
@@ -92,6 +95,7 @@ type SplitService struct {
 	WorkspaceDefaultAgents map[string]string
 	IssueSupported         func() bool
 	Audit                  AuditSink
+	CallAudits             SplitCallAuditSource
 	Now                    func() time.Time
 	Batches                SplitBatchStore
 	Writers                map[string]SplitTargetWriter
@@ -131,6 +135,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		WorkspaceDefaultAgents: cloneStringMap(deps.WorkspaceDefaultAgents),
 		IssueSupported:         deps.IssueSupported,
 		Audit:                  deps.Audit,
+		CallAudits:             deps.CallAudits,
 		Now:                    deps.Now,
 		Batches:                deps.Batches,
 		Writers:                cloneSplitWriters(deps.Writers),
@@ -146,6 +151,11 @@ func NewSplitService(deps SplitDeps) *SplitService {
 	}
 	if svc.Audit == nil {
 		svc.Audit = NopAuditSink{}
+	}
+	if svc.CallAudits == nil {
+		if src, ok := svc.Audit.(SplitCallAuditSource); ok {
+			svc.CallAudits = src
+		}
 	}
 	if svc.Now == nil {
 		svc.Now = time.Now

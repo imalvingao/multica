@@ -54,10 +54,12 @@ func esPolicyJSON(t *testing.T, env string, permit bool, controls splitllm.Provi
 
 func esTemplate(profileID, templateID string, version int64, body string) map[string]any {
 	return map[string]any{
-		"profile_id":       profileID,
-		"template_id":      templateID,
-		"template_version": version,
-		"body":             body,
+		"profile_id":                       profileID,
+		"template_id":                      templateID,
+		"template_version":                 version,
+		"body":                             body,
+		"input_micros_per_million_tokens":  1000,
+		"output_micros_per_million_tokens": 1000,
 	}
 }
 
@@ -733,7 +735,7 @@ func (f *esFakeInvoker) Invoke(ctx context.Context, inv splitllm.Invocation) (sp
 	if fn != nil {
 		return fn(ctx, inv)
 	}
-	return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+	return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 0}, nil
 }
 
 func (f *esFakeInvoker) count() int {
@@ -955,7 +957,7 @@ func TestModelAPISplitTenantGateOwnershipFenceAndWorkerRace(t *testing.T) {
 				return splitllm.Result{}, ctx.Err()
 			}
 		}
-		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 0}, nil
 	}}
 	writer := &esFakeWriter{}
 	source := &esQueueSource{}
@@ -1243,7 +1245,7 @@ func TestModelAPISplitTenantGateProviderAuthFailurePersistsAcrossInstances(t *te
 		}
 		lateOnce.Do(func() { close(lateStarted) })
 		<-lateRelease
-		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 0}, nil
 	}}
 	lateWriter := &esFakeWriter{}
 	lateWorker := splitllm.NewWorker(splitllm.WorkerOptions{
@@ -1265,7 +1267,7 @@ func TestModelAPISplitTenantGateProviderAuthFailurePersistsAcrossInstances(t *te
 		if inv.OnRequestWritten != nil {
 			inv.OnRequestWritten()
 		}
-		return splitllm.Result{ProviderStatus: 401}, nil
+		return splitllm.Result{ProviderStatus: 401, ErrorCode: splitllm.ErrorCodeFailed}, nil
 	}}
 	failWriter := &esFakeWriter{}
 	failWorker := splitllm.NewWorker(splitllm.WorkerOptions{
@@ -1390,7 +1392,7 @@ func TestModelAPISplitTenantGateCredentialRevocationRaceBlocksWriteBackAndOldGen
 		once.Do(func() { close(started) })
 		select {
 		case <-release:
-			return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+			return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 0}, nil
 		case <-ctx.Done():
 			return splitllm.Result{}, ctx.Err()
 		}

@@ -26,7 +26,7 @@ func (f *fakeInvoker) Invoke(ctx context.Context, inv Invocation) (Result, error
 	if fn != nil {
 		return fn(ctx, inv)
 	}
-	return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+	return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 1}, nil
 }
 
 func (f *fakeInvoker) count() int {
@@ -353,7 +353,7 @@ func TestWorkerRefusalMatrixZeroEgress(t *testing.T) {
 func TestWorkerCostLimitRejectsResult(t *testing.T) {
 	h := newWorkerHarness(t)
 	h.invoker.invoke = func(context.Context, Invocation) (Result, error) {
-		return Result{ProviderStatus: 200, Output: []byte(`{}`), CostMicros: 5001}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{}`), UsageKnown: true, CostMicros: 5001}, nil
 	}
 	if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrCostLimit) {
 		t.Fatalf("Process = %v, want ErrCostLimit", err)
@@ -363,7 +363,7 @@ func TestWorkerCostLimitRejectsResult(t *testing.T) {
 	}
 	neg := newWorkerHarness(t)
 	neg.invoker.invoke = func(context.Context, Invocation) (Result, error) {
-		return Result{ProviderStatus: 200, Output: []byte(`{}`), CostMicros: -1}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{}`), UsageKnown: true, CostMicros: -1}, nil
 	}
 	if err := neg.worker.Process(context.Background(), neg.job()); !errors.Is(err, ErrCostLimit) {
 		t.Fatalf("negative cost Process = %v, want ErrCostLimit", err)
@@ -469,7 +469,7 @@ func TestWorkerGenerationSwitchInFlightResultNotAdopted(t *testing.T) {
 	h.invoker.invoke = func(context.Context, Invocation) (Result, error) {
 		close(started)
 		<-release
-		return Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`), UsageKnown: true, CostMicros: 1}, nil
 	}
 	done := make(chan error, 1)
 	go func() { done <- h.worker.Process(context.Background(), h.job()) }()
@@ -509,7 +509,7 @@ func TestWorkerGenerationSwitchWithBroadcastDropsInFlight(t *testing.T) {
 	h.invoker.invoke = func(context.Context, Invocation) (Result, error) {
 		close(started)
 		<-release
-		return Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`), UsageKnown: true, CostMicros: 1}, nil
 	}
 	done := make(chan error, 1)
 	go func() { done <- h.worker.Process(context.Background(), h.job()) }()
@@ -528,6 +528,8 @@ func TestWorkerConcurrencyAndRateLimits(t *testing.T) {
 	h := newWorkerHarness(t, func(c *Config) {
 		c.Limits.MaxConcurrency = 1
 		c.Limits.MaxRequestsPerMinute = 2
+		c.Limits.MaxConcurrencyPerTenant = 1
+		c.Limits.MaxRequestsPerMinutePerTenant = 2
 	})
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -545,7 +547,7 @@ func TestWorkerConcurrencyAndRateLimits(t *testing.T) {
 			}
 			<-release
 		}
-		return Result{ProviderStatus: 200, Output: []byte(`{}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{}`), UsageKnown: true, CostMicros: 1}, nil
 	}
 	done := make(chan error, 1)
 	go func() { done <- h.worker.Process(context.Background(), h.job()) }()

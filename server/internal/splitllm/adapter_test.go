@@ -91,6 +91,7 @@ func completionJSON(content string, mutate func(msg, choice, root map[string]any
 		"created": 1,
 		"model":   testModel,
 		"choices": []any{choice},
+		"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
 	}
 	if mutate != nil {
 		mutate(msg, choice, root)
@@ -160,16 +161,18 @@ func validAdapterInvocation(t *testing.T) Invocation {
 			ActorID:        "actor-1",
 			Input:          input,
 		},
-		BaseURL:              probeBaseURL,
-		Secret:               testAPIKey,
-		Model:                testModel,
-		TemplateID:           testTemplateID,
-		TemplateVersion:      testTemplateVer,
-		TemplateBody:         testTemplateBody,
-		TemplateDigest:       TemplateBodyDigest(testTemplateBody),
-		MaxInputBytes:        1 << 20,
-		MaxOutputTokens:      512,
-		MaxCostPerCallMicros: 5000,
+		BaseURL:                      probeBaseURL,
+		Secret:                       testAPIKey,
+		Model:                        testModel,
+		TemplateID:                   testTemplateID,
+		TemplateVersion:              testTemplateVer,
+		TemplateBody:                 testTemplateBody,
+		TemplateDigest:               TemplateBodyDigest(testTemplateBody),
+		MaxInputBytes:                1 << 20,
+		MaxOutputTokens:              512,
+		MaxCostPerCallMicros:         5000,
+		InputMicrosPerMillionTokens:  1_000_000,
+		OutputMicrosPerMillionTokens: 2_000_000,
 	}
 }
 
@@ -184,7 +187,7 @@ func TestAdapterInvokeSendsOneFixedRequestAndValidatesOutput(t *testing.T) {
 	if result.ErrorCode != "" || result.Retryable {
 		t.Fatalf("unexpected result = %+v", result)
 	}
-	if result.ProviderStatus != 200 || result.Retryable || result.CostMicros != 0 {
+	if result.ProviderStatus != 200 || result.Retryable || result.CostMicros != 200 || !result.UsageKnown {
 		t.Fatalf("result = %+v", result)
 	}
 	if string(result.Output) != validEpicOutput {

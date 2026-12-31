@@ -29,10 +29,12 @@ func validPolicyJSON(t *testing.T) []byte {
 		"workspace_whitelist": []string{"22222222-2222-4222-8222-222222222222"},
 		"templates": []map[string]any{
 			{
-				"profile_id":       "p1",
-				"template_id":      "tpl-epic",
-				"template_version": 1,
-				"body":             "server rendered template body",
+				"profile_id":                       "p1",
+				"template_id":                      "tpl-epic",
+				"template_version":                 1,
+				"body":                             "server rendered template body",
+				"input_micros_per_million_tokens":  1000,
+				"output_micros_per_million_tokens": 2000,
 			},
 		},
 	}
@@ -56,6 +58,13 @@ func TestDecodeDeploymentPolicyNormalizesAndValidates(t *testing.T) {
 	}
 	if policy.AllowsTenant("33333333-3333-4333-8333-333333333333") || !policy.AllowsWorkspace("22222222-2222-4222-8222-222222222222") {
 		t.Fatalf("whitelist lookup mismatch")
+	}
+	if policy.Limits.MaxConcurrencyPerTenant != 4 || policy.Limits.MaxRequestsPerMinutePerTenant != 60 ||
+		policy.Limits.MaxCostPerTenantMicros != 5000*60 || policy.Limits.CostWindowMinutes != 1 {
+		t.Fatalf("per-tenant limit defaults = %+v", policy.Limits)
+	}
+	if input, output, ok := policy.TemplatePricingFor("p1"); !ok || input != 1000 || output != 2000 {
+		t.Fatalf("template pricing = %d/%d ok=%v", input, output, ok)
 	}
 	tpl, ok := policy.TemplateFor("p1")
 	if !ok || tpl.ID != "tpl-epic" || tpl.Version != 1 || tpl.Digest != splitllm.TemplateBodyDigest("server rendered template body") {
@@ -91,27 +100,45 @@ func TestDecodeDeploymentPolicyRejectsMalformedAndUnsafeInput(t *testing.T) {
 		{"empty workspace whitelist", func(m map[string]any) { m["workspace_whitelist"] = []string{} }},
 		{"duplicate template profile", func(m map[string]any) {
 			m["templates"] = []map[string]any{
-				{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "body a"},
-				{"profile_id": "p1", "template_id": "b", "template_version": 1, "body": "body b"},
+				{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "body a", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000},
+				{"profile_id": "p1", "template_id": "b", "template_version": 1, "body": "body b", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000},
 			}
 		}},
 		{"conflicting template body", func(m map[string]any) {
 			m["templates"] = []map[string]any{
-				{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "body a"},
-				{"profile_id": "p2", "template_id": "a", "template_version": 1, "body": "body b"},
+				{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "body a", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000},
+				{"profile_id": "p2", "template_id": "a", "template_version": 1, "body": "body b", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000},
 			}
 		}},
 		{"invalid profile id", func(m map[string]any) {
-			m["templates"] = []map[string]any{{"profile_id": "BAD ID", "template_id": "a", "template_version": 1, "body": "body"}}
+			m["templates"] = []map[string]any{{"profile_id": "BAD ID", "template_id": "a", "template_version": 1, "body": "body", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000}}
 		}},
 		{"missing template version", func(m map[string]any) {
-			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "body": "body"}}
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "body": "body", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000}}
 		}},
 		{"empty template body", func(m map[string]any) {
-			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": ""}}
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000}}
 		}},
 		{"oversized template body", func(m map[string]any) {
-			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": strings.Repeat("x", splitllm.MaxTemplateBytes+1)}}
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": strings.Repeat("x", splitllm.MaxTemplateBytes+1), "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000}}
+		}},
+		{"missing template input pricing", func(m map[string]any) {
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "body", "output_micros_per_million_tokens": 1000}}
+		}},
+		{"missing template output pricing", func(m map[string]any) {
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "body", "input_micros_per_million_tokens": 1000}}
+		}},
+		{"non positive template pricing", func(m map[string]any) {
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "a", "template_version": 1, "body": "body", "input_micros_per_million_tokens": -1, "output_micros_per_million_tokens": 1000}}
+		}},
+		{"negative per tenant limit", func(m map[string]any) {
+			m["limits"] = map[string]any{"max_concurrency": 4, "max_requests_per_minute": 60, "max_cost_per_call_micros": 5000, "max_concurrency_per_tenant": -1}
+		}},
+		{"per tenant concurrency above global", func(m map[string]any) {
+			m["limits"] = map[string]any{"max_concurrency": 4, "max_requests_per_minute": 60, "max_cost_per_call_micros": 5000, "max_concurrency_per_tenant": 5}
+		}},
+		{"per tenant rate above global", func(m map[string]any) {
+			m["limits"] = map[string]any{"max_concurrency": 4, "max_requests_per_minute": 60, "max_cost_per_call_micros": 5000, "max_requests_per_minute_per_tenant": 61}
 		}},
 	}
 	for _, tc := range cases {
@@ -213,13 +240,16 @@ func TestDeploymentPolicyDigestCoversPolicyAndTemplates(t *testing.T) {
 			m["workspace_whitelist"] = []string{"22222222-2222-4222-8222-222222222222", "44444444-4444-4444-8444-444444444444"}
 		}},
 		{"template body", func(m map[string]any) {
-			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "tpl-epic", "template_version": 1, "body": "changed body"}}
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "tpl-epic", "template_version": 1, "body": "changed body", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000}}
 		}},
 		{"template version", func(m map[string]any) {
-			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "tpl-epic", "template_version": 2, "body": "server rendered template body"}}
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "tpl-epic", "template_version": 2, "body": "server rendered template body", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000}}
 		}},
 		{"template binding id", func(m map[string]any) {
-			m["templates"] = []map[string]any{{"profile_id": "p2", "template_id": "tpl-epic", "template_version": 1, "body": "server rendered template body"}}
+			m["templates"] = []map[string]any{{"profile_id": "p2", "template_id": "tpl-epic", "template_version": 1, "body": "server rendered template body", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 2000}}
+		}},
+		{"template pricing", func(m map[string]any) {
+			m["templates"] = []map[string]any{{"profile_id": "p1", "template_id": "tpl-epic", "template_version": 1, "body": "server rendered template body", "input_micros_per_million_tokens": 1000, "output_micros_per_million_tokens": 3000}}
 		}},
 	}
 	for _, tc := range mutations {

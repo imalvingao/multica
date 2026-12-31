@@ -218,6 +218,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		WorkspaceConfig: splitWorkspaceConfig,
 		Issues:          storyUpstream,
 		Audit:           auditSink,
+		CallAudits:      collabv1.NewPGSplitCallAuditReader(h.DB),
 		Batches:         splitBatches,
 		Writers:         splitWriters,
 		Generator:       splitScheduler,

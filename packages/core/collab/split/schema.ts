@@ -29,6 +29,9 @@ export type SplitBatchStatus = (typeof SPLIT_BATCH_STATUSES)[number];
 export const SPLIT_STORY_TYPES = ["user_story", "enabler_story"] as const;
 export type SplitStoryType = (typeof SPLIT_STORY_TYPES)[number];
 
+export const SPLIT_EXECUTORS = ["local", "external"] as const;
+export type SplitExecutor = (typeof SPLIT_EXECUTORS)[number];
+
 export const SPLIT_ACTOR_KINDS = ["user", "agent"] as const;
 export type SplitActorKind = (typeof SPLIT_ACTOR_KINDS)[number];
 
@@ -83,6 +86,7 @@ export const SplitKindSchema = z.enum(SPLIT_KINDS).catch("epic");
 export const SplitSourceKindSchema = z.enum(SPLIT_SOURCE_KINDS).catch("requirement");
 export const SplitBatchStatusSchema = z.enum(SPLIT_BATCH_STATUSES).catch("draft");
 export const SplitActorKindSchema = z.enum(SPLIT_ACTOR_KINDS).catch("user");
+export const SplitExecutorSchema = z.enum(SPLIT_EXECUTORS).catch("local");
 
 export const SplitSourceSchema = z
   .object({
@@ -97,9 +101,33 @@ export const SplitActorSchema = z.object({
   id: stringWithDefault(),
 });
 
+const templateVersionString = z.preprocess(
+  (value) =>
+    typeof value === "string"
+      ? value
+      : typeof value === "number" && Number.isFinite(value)
+        ? String(value)
+        : undefined,
+  z.string().default(""),
+);
+
+export const SplitProfileSchema = z.object({
+  id: stringWithDefault(),
+  label: stringWithDefault(),
+  model: stringWithDefault(),
+  template_version: templateVersionString,
+  agent_id: nullableString,
+});
+
 export const SplitStepSchema = z.object({
   kind: SplitKindSchema,
   agent_id: nullableString,
+  // External executor fields (D7). Absent on local-mode payloads.
+  profile_id: nullableString.optional(),
+  generation: numberWithDefault(0).optional(),
+  model: stringWithDefault("").optional(),
+  template_digest: stringWithDefault("").optional(),
+  policy_rev: numberWithDefault(0).optional(),
 });
 
 export const SplitNodeFieldsSchema = z.object({
@@ -138,6 +166,7 @@ export const SplitAttemptSchema = z.object({
   step: SplitKindSchema,
   attempt: numberWithDefault(0),
   run_id: nullableString,
+  call_id: nullableString.optional(),
   status: stringWithDefault(""),
   error_code: stringWithDefault(""),
 });
@@ -162,6 +191,9 @@ export const SplitBatchSchema = z.object({
   status: SplitBatchStatusSchema,
   source: SplitSourceSchema,
   snapshot_hash: stringWithDefault(),
+  // Absent on legacy/local payloads: local is the default.
+  executor: SplitExecutorSchema.optional(),
+  generation: numberWithDefault(0).optional(),
   steps: z.array(SplitStepSchema).default([]),
   include_children: boolWithDefault(false),
   nodes: z.array(SplitNodeSchema).default([]),
@@ -180,6 +212,12 @@ export const SplitOptionsStepSchema = z.object({
   kind: SplitKindSchema,
   default_agent_id: nullableString,
   manual_allowed: boolWithDefault(true),
+  // External executor fields (D7). Absent on local payloads.
+  default_profile_id: nullableString.optional(),
+  agent_available: boolWithDefault(true).optional(),
+  agent_unavailable_reason: nullableString.optional(),
+  profiles: z.array(SplitProfileSchema).optional(),
+  blocker: SplitBlockerSchema.nullable().optional(),
 });
 
 export const SplitExistingItemSchema = z.object({
@@ -197,6 +235,8 @@ export const SplitOptionsSchema = z.object({
   source_rev: numberWithDefault(0),
   baseline_id: nullableString,
   snapshot_hash: stringWithDefault(),
+  executor: SplitExecutorSchema.optional(),
+  generation: numberWithDefault(0).optional(),
   steps: z.array(SplitOptionsStepSchema).default([]),
   prefill: SplitNodeFieldsSchema.default({
     title: "",
@@ -281,7 +321,107 @@ export const SplitRetryEventSchema = z.object({
   status: stringWithDefault("queued"),
 });
 
+/** Whitelisted scheduler layer events shown inside an in-batch call detail. */
+export const SPLIT_CALL_EVENTS = [
+  "layer_dispatched",
+  "layer_saved",
+  "layer_retried",
+  "layer_failed",
+  "layer_timeout",
+  "layer_result_dropped",
+] as const;
+
+/** Layer dispositions reported by the external call detail endpoint. */
+export const SPLIT_CALL_DISPOSITIONS = [
+  "saved",
+  "retried",
+  "failed",
+  "dropped_duplicate",
+  "dropped_late",
+  "dropped_cancelled",
+  "dropped_superseded",
+  "dropped_mismatch",
+  "dropped_stale",
+] as const;
+
+const timestampOrNull = z.preprocess(
+  (value) => (typeof value === "string" && value.length > 0 ? value : null),
+  z.string().nullable(),
+);
+
+export const SplitCallEventSchema = z.object({
+  event: stringWithDefault(""),
+  result: stringWithDefault(""),
+  disposition: stringWithDefault(""),
+  reason_code: stringWithDefault(""),
+  discard_reason: stringWithDefault(""),
+  next_step: stringWithDefault(""),
+  node_count: numberWithDefault(0),
+  status_class: stringWithDefault(""),
+  provider_status: numberWithDefault(0),
+  duration_ms: numberWithDefault(0),
+  input_tokens: numberWithDefault(0),
+  output_tokens: numberWithDefault(0),
+  cost_micros: numberWithDefault(0),
+  usage_known: boolWithDefault(false),
+  input_digest: stringWithDefault(""),
+  result_digest: stringWithDefault(""),
+  retry_after_ms: numberWithDefault(0),
+  occurred_at: timestampOrNull,
+});
+
+/**
+ * In-batch call detail (GET /split/batches/{b}/calls and /calls/{callRef}).
+ * Only identifiers, binding metadata, status/reason codes, usage and timing
+ * are exposed; the server never sends provider addresses, credentials,
+ * template bodies or generated content.
+ */
+export const SplitCallDetailSchema = z.object({
+  batch_id: stringWithDefault(""),
+  step: SplitKindSchema,
+  attempt: numberWithDefault(0),
+  attempt_id: stringWithDefault(""),
+  call_id: stringWithDefault(""),
+  executor: SplitExecutorSchema,
+  status: stringWithDefault(""),
+  error_code: stringWithDefault(""),
+  agent_id: stringWithDefault(""),
+  run_id: stringWithDefault(""),
+  task_id: stringWithDefault(""),
+  profile_id: stringWithDefault(""),
+  model: stringWithDefault(""),
+  template_digest: stringWithDefault(""),
+  policy_rev: numberWithDefault(0),
+  generation: numberWithDefault(0),
+  deadline: timestampOrNull,
+  last_event: stringWithDefault(""),
+  last_event_at: timestampOrNull,
+  disposition: stringWithDefault(""),
+  reason_code: stringWithDefault(""),
+  rejection_reason: stringWithDefault(""),
+  discard_reason: stringWithDefault(""),
+  status_class: stringWithDefault(""),
+  provider_status: numberWithDefault(0),
+  duration_ms: numberWithDefault(0),
+  input_tokens: numberWithDefault(0),
+  output_tokens: numberWithDefault(0),
+  cost_micros: numberWithDefault(0),
+  usage_known: boolWithDefault(false),
+  input_digest: stringWithDefault(""),
+  result_digest: stringWithDefault(""),
+  next_step: stringWithDefault(""),
+  node_count: numberWithDefault(0),
+  retry_after_ms: numberWithDefault(0),
+  events: z.array(SplitCallEventSchema).default([]),
+});
+
+export const SplitCallListSchema = z.object({
+  batch_id: stringWithDefault(""),
+  calls: z.array(SplitCallDetailSchema).default([]),
+});
+
 export type SplitSource = z.infer<typeof SplitSourceSchema>;
+export type SplitProfile = z.infer<typeof SplitProfileSchema>;
 export type SplitActor = z.infer<typeof SplitActorSchema>;
 export type SplitStep = z.infer<typeof SplitStepSchema>;
 export type SplitNodeFields = z.infer<typeof SplitNodeFieldsSchema>;
@@ -301,6 +441,9 @@ export type SplitTrace = z.infer<typeof SplitTraceSchema>;
 export type SplitPolicyConfig = z.infer<typeof SplitPolicyConfigSchema>;
 export type SplitPolicyRecord = z.infer<typeof SplitPolicyRecordSchema>;
 export type SplitRetryEventResult = z.infer<typeof SplitRetryEventSchema>;
+export type SplitCallEvent = z.infer<typeof SplitCallEventSchema>;
+export type SplitCallDetail = z.infer<typeof SplitCallDetailSchema>;
+export type SplitCallList = z.infer<typeof SplitCallListSchema>;
 export type SplitProgress = SplitTraceProgress;
 
 /** Request scope carried on split reads (§3.3). */
@@ -340,12 +483,47 @@ export interface SplitBatchCreateInput {
   steps: SplitStep[];
   include_children: boolean;
   existing_primary_id?: string;
+  executor?: SplitExecutor;
+  generation?: number;
+}
+
+/** External generation binding sent to `POST /split/batches/{id}/generate`. */
+export interface SplitBindingInput {
+  profile_id: string;
+  agent_id: string;
+  generation: number;
 }
 
 export interface SplitTreeInput {
   nodes: SplitNode[];
   steps: SplitStep[];
   include_children: boolean;
+  executor?: SplitExecutor;
+}
+
+/**
+ * Steps wire shape for split writes. Local keeps the original `{kind, agent_id}`
+ * shape; external sends the D7.1 binding `{kind, profile_id, agent_id}` or the
+ * manual double-empty `{kind}`. Server-owned snapshot fields are never sent.
+ */
+export function wireSplitStepsForExecutor(
+  steps: readonly SplitStep[],
+  executor?: SplitExecutor,
+): Array<Record<string, unknown>> {
+  const external =
+    executor === "external" ||
+    (executor === undefined && steps.some((step) => step.profile_id !== undefined));
+  if (!external) {
+    return steps.map((step) => ({ kind: step.kind, agent_id: step.agent_id ?? null }));
+  }
+  return steps.map((step) => {
+    if (!step.agent_id && !step.profile_id) return { kind: step.kind };
+    return {
+      kind: step.kind,
+      profile_id: step.profile_id ?? null,
+      agent_id: step.agent_id ?? null,
+    };
+  });
 }
 
 export function emptySplitNodeFields(): SplitNodeFields {
@@ -401,6 +579,51 @@ export function emptySplitTrace(): SplitTrace {
     progress: null,
     next_cursor: "",
   };
+}
+
+export function emptySplitCallDetail(): SplitCallDetail {
+  return {
+    batch_id: "",
+    step: "epic",
+    attempt: 0,
+    attempt_id: "",
+    call_id: "",
+    executor: "local",
+    status: "",
+    error_code: "",
+    agent_id: "",
+    run_id: "",
+    task_id: "",
+    profile_id: "",
+    model: "",
+    template_digest: "",
+    policy_rev: 0,
+    generation: 0,
+    deadline: null,
+    last_event: "",
+    last_event_at: null,
+    disposition: "",
+    reason_code: "",
+    rejection_reason: "",
+    discard_reason: "",
+    status_class: "",
+    provider_status: 0,
+    duration_ms: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cost_micros: 0,
+    usage_known: false,
+    input_digest: "",
+    result_digest: "",
+    next_step: "",
+    node_count: 0,
+    retry_after_ms: 0,
+    events: [],
+  };
+}
+
+export function emptySplitCallList(): SplitCallList {
+  return { batch_id: "", calls: [] };
 }
 
 export function defaultSplitPolicyConfig(): SplitPolicyConfig {
@@ -477,6 +700,24 @@ export function parseSplitOptions(
 
 export function parseSplitTrace(data: unknown, endpoint = "GET /split/trace"): SplitTrace {
   return parseWithFallback(unwrapSplitEnvelope(data), SplitTraceSchema, emptySplitTrace(), { endpoint });
+}
+
+export function parseSplitCallList(
+  data: unknown,
+  endpoint = "GET /split/batches/{b}/calls",
+): SplitCallList {
+  return parseWithFallback(unwrapSplitEnvelope(data), SplitCallListSchema, emptySplitCallList(), {
+    endpoint,
+  });
+}
+
+export function parseSplitCallDetail(
+  data: unknown,
+  endpoint = "GET /split/batches/{b}/calls/{callRef}",
+): SplitCallDetail {
+  return parseWithFallback(unwrapSplitEnvelope(data), SplitCallDetailSchema, emptySplitCallDetail(), {
+    endpoint,
+  });
 }
 
 export function isSplitKind(value: string): value is SplitKind {

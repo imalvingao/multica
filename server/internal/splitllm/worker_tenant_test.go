@@ -371,7 +371,7 @@ func TestWorkerTenantModeReleaseSendFenceAtRequestWritten(t *testing.T) {
 		inv.OnRequestWritten()
 		close(written)
 		<-allowReturn
-		return Result{ProviderStatus: 200, Output: []byte(`{"ok":true}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"ok":true}`), UsageKnown: true, CostMicros: 0}, nil
 	}}
 	writer := &fakeWriter{}
 	worker, _ := newTenantWorkerHarness(t, gate, secrets, invoker, writer)
@@ -474,7 +474,7 @@ func TestWorkerTenantModeTwoInstancesGenerationSwitchUsesOnlyNewGeneration(t *te
 		case <-ctx.Done():
 			return Result{}, ctx.Err()
 		case <-oldRelease:
-			return Result{ProviderStatus: 200, Output: []byte(`{"old":true}`)}, nil
+			return Result{ProviderStatus: 200, Output: []byte(`{"old":true}`), UsageKnown: true, CostMicros: 0}, nil
 		}
 	}
 	oldInvokerA := &fakeInvoker{invoke: oldInvoke}
@@ -598,9 +598,9 @@ func TestWorkerTenantModeProviderAuthFailurePersistsAcrossInstancesAndRestart(t 
 	}}
 	failInvoker := &fakeInvoker{invoke: func(_ context.Context, inv Invocation) (Result, error) {
 		if inv.Secret == "secret-a3" {
-			return Result{ProviderStatus: 401}, nil
+			return Result{ProviderStatus: 401, ErrorCode: ErrorCodeFailed}, nil
 		}
-		return Result{ProviderStatus: 200, Output: []byte(`{"ok":true}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"ok":true}`), UsageKnown: true, CostMicros: 0}, nil
 	}}
 	failWriter := &fakeWriter{}
 	workerFail, _ := newTenantWorkerHarness(t, gateFail, secrets, failInvoker, failWriter)
@@ -618,7 +618,7 @@ func TestWorkerTenantModeProviderAuthFailurePersistsAcrossInstancesAndRestart(t 
 		}
 		lateOnce.Do(func() { close(lateStarted) })
 		<-lateRelease
-		return Result{ProviderStatus: 200, Output: []byte(`{"late":true}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"late":true}`), UsageKnown: true, CostMicros: 0}, nil
 	}}
 	lateWriter := &fakeWriter{}
 	workerLate, _ := newTenantWorkerHarness(t, gateLate, secrets, lateInvoker, lateWriter)
@@ -703,7 +703,7 @@ func TestWorkerTenantModeConcurrentTenantsNoLimitOrSecretMix(t *testing.T) {
 	tenantA, tenantB := uuid.NewString(), uuid.NewString()
 	wsA, wsB := uuid.NewString(), uuid.NewString()
 	cfgA := tenantConfigFor(t, tenantA, wsA, 3, "https://a.example.com/v1", "model-a", "file:/secrets/a3")
-	cfgA.Limits = Limits{MaxConcurrency: 1, MaxRequestsPerMinute: 5, MaxCostPerCallMicros: 5000}
+	cfgA.Limits = Limits{MaxConcurrency: 1, MaxRequestsPerMinute: 5, MaxCostPerCallMicros: 5000, MaxConcurrencyPerTenant: 1, MaxRequestsPerMinutePerTenant: 5, MaxCostPerTenantMicros: 100_000, CostWindowMinutes: 1}
 	bodyA := "template body only for tenant A"
 	cfgA.Profiles[0].Model = "model-a"
 	cfgA.Profiles[0].TemplateID = "tpl-a"
@@ -719,7 +719,7 @@ func TestWorkerTenantModeConcurrentTenantsNoLimitOrSecretMix(t *testing.T) {
 	}
 
 	cfgB := tenantConfigFor(t, tenantB, wsB, 3, "https://b.example.com/v1", "model-b", "file:/secrets/b3")
-	cfgB.Limits = Limits{MaxConcurrency: 2, MaxRequestsPerMinute: 7, MaxCostPerCallMicros: 9000}
+	cfgB.Limits = Limits{MaxConcurrency: 2, MaxRequestsPerMinute: 7, MaxCostPerCallMicros: 9000, MaxConcurrencyPerTenant: 2, MaxRequestsPerMinutePerTenant: 7, MaxCostPerTenantMicros: 100_000, CostWindowMinutes: 1}
 	bodyB := "template body only for tenant B"
 	cfgB.Profiles[0].Model = "model-b"
 	cfgB.Profiles[0].TemplateID = "tpl-b"
@@ -755,7 +755,7 @@ func TestWorkerTenantModeConcurrentTenantsNoLimitOrSecretMix(t *testing.T) {
 		}
 		startedC <- struct{}{}
 		<-release
-		return Result{ProviderStatus: 200, Output: []byte(`{"tenant":"` + inv.Job.TenantID + `"}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"tenant":"` + inv.Job.TenantID + `"}`), UsageKnown: true, CostMicros: 0}, nil
 	}}
 	writer := &fakeWriter{}
 	worker, _ := newTenantWorkerHarness(t, gate, secrets, invoker, writer)
@@ -845,7 +845,7 @@ func TestWorkerTenantModeNoSecretOrTemplateLeakInJobResultOrErrors(t *testing.T)
 		worker.mu.Lock()
 		trackingDump = fmt.Sprintf("%+v", worker.active)
 		worker.mu.Unlock()
-		return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 0}, nil
 	}}
 	writer := &fakeWriter{}
 	worker, _ = newTenantWorkerHarness(t, gate, secrets, invoker, writer)

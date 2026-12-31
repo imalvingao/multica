@@ -9,14 +9,19 @@ import {
   emptySplitBatch,
   emptySplitNodeFields,
   type SplitActor,
+  type SplitAttempt,
   type SplitBatch,
   type SplitBatchStatus,
   type SplitBlocker,
+  type SplitCallDetail,
+  type SplitCallEvent,
   type SplitExistingItem,
+  type SplitExecutor,
   type SplitKind,
   type SplitNode,
   type SplitNodeFields,
   type SplitOptions,
+  type SplitProfile,
   type SplitSource,
   type SplitSourceKind,
   type SplitStep,
@@ -83,6 +88,87 @@ export const SPLIT_FIXTURE_MANUAL_STEPS: SplitStep[] = [
   { kind: "epic", agent_id: null },
   { kind: "story", agent_id: null },
   { kind: "issue", agent_id: null },
+];
+
+/** D7 external model profiles matching the frozen contract fixture. */
+export const SPLIT_FIXTURE_PROFILES: SplitProfile[] = [
+  {
+    id: "p1",
+    label: "Epic drafting",
+    model: "model-epic",
+    template_version: "2",
+    agent_id: SPLIT_FIXTURE_IDS.agentEpic,
+  },
+  {
+    id: "p2",
+    label: "Story drafting",
+    model: "model-story",
+    template_version: "3",
+    agent_id: SPLIT_FIXTURE_IDS.agentStory,
+  },
+  {
+    id: "p3",
+    label: "Issue drafting",
+    model: "model-issue",
+    template_version: "2",
+    agent_id: SPLIT_FIXTURE_IDS.agentIssue,
+  },
+];
+
+const FIXTURE_PROFILE_BY_KIND: Record<"epic" | "story" | "issue", SplitProfile> = {
+  epic: SPLIT_FIXTURE_PROFILES[0]!,
+  story: SPLIT_FIXTURE_PROFILES[1]!,
+  issue: SPLIT_FIXTURE_PROFILES[2]!,
+};
+
+function externalOptionStep(kind: "epic" | "story" | "issue", profiles: SplitProfile[]): SplitOptionsStep {
+  const own = FIXTURE_PROFILE_BY_KIND[kind];
+  const available = profiles.some((profile) => profile.id === own.id && profile.agent_id === own.agent_id);
+  return {
+    kind,
+    default_agent_id: available ? own.agent_id : null,
+    default_profile_id: available ? own.id : null,
+    manual_allowed: true,
+    agent_available: available,
+    ...(available
+      ? {}
+      : {
+          agent_unavailable_reason: "NO_ELIGIBLE_PROFILE",
+          blocker: { code: "NO_ELIGIBLE_PROFILE", field: `steps[${["epic", "story", "issue"].indexOf(kind)}].profiles` },
+        }),
+    profiles: profiles.map((profile) => ({ ...profile })),
+  };
+}
+
+export const SPLIT_FIXTURE_EXTERNAL_OPTIONS_STEPS: SplitOptions["steps"] =
+  (["epic", "story", "issue"] as const).map((kind) =>
+    externalOptionStep(kind, SPLIT_FIXTURE_PROFILES),
+  );
+
+export const SPLIT_FIXTURE_EXTERNAL_UNAVAILABLE_OPTIONS_STEPS: SplitOptions["steps"] = [
+  externalOptionStep("epic", [FIXTURE_PROFILE_BY_KIND.epic]),
+  externalOptionStep("story", [FIXTURE_PROFILE_BY_KIND.story]),
+  externalOptionStep("issue", []),
+];
+
+export function splitFixtureExternalBindingStep(kind: "epic" | "story" | "issue"): SplitStep {
+  const profile = FIXTURE_PROFILE_BY_KIND[kind];
+  return {
+    kind,
+    agent_id: profile.agent_id,
+    profile_id: profile.id,
+    generation: 3,
+    model: profile.model,
+    template_digest: `digest-${kind}-${profile.template_version}`,
+    policy_rev: 4,
+  };
+}
+
+/** Snapshot steps matching `batch_response_external.json`. */
+export const SPLIT_FIXTURE_EXTERNAL_SNAPSHOT_STEPS: SplitStep[] = [
+  splitFixtureExternalBindingStep("epic"),
+  splitFixtureExternalBindingStep("story"),
+  splitFixtureExternalBindingStep("issue"),
 ];
 
 export function splitFixtureNodes(): SplitNode[] {
@@ -225,6 +311,8 @@ const CREATE_KEYS = new Set([
   "steps",
   "include_children",
   "existing_primary_id",
+  "executor",
+  "generation",
 ]);
 const TREE_KEYS = new Set(["nodes", "steps", "include_children"]);
 const CONFIRM_KEYS = new Set(["tree_hash", "snapshot_hash"]);
@@ -236,6 +324,13 @@ export interface SplitMockOptions {
   baselineId?: string | null;
   snapshotHash?: string;
   steps?: SplitOptions["steps"];
+  executor?: SplitExecutor;
+  generation?: number;
+  llmUnavailable?: boolean;
+  /** Simulates workspace policy denying every external profile binding (403). */
+  bindingDenied?: boolean;
+  /** Simulates the call detail read failing (500). */
+  callsUnavailable?: boolean;
   prefill?: SplitNodeFields;
   existing?: SplitExistingItem[];
   policyRev?: number;
@@ -285,14 +380,28 @@ export interface SeedSplitBatchInput extends Partial<Omit<SplitBatch, "id">> {
   existing_primary_id?: string | null;
 }
 
+export interface MockSplitExternalCall {
+  batchId: string;
+  step: SplitKind;
+  profileId: string;
+  agentId: string;
+  generation: number;
+}
+
 export interface MockSplitServer {
   client: { request(path: string, init?: RequestInit): Promise<unknown> };
   requests: MockSplitRequest[];
   audit: MockSplitAuditEntry[];
+  externalCalls(): MockSplitExternalCall[];
+  externalCallCount(): number;
+  setLlmUnavailable(value: boolean): void;
   getOptions(): SplitOptions;
   setOptions(patch: Partial<SplitOptions>): void;
   getBatch(id: string): SplitBatch | null;
   seedBatch(input?: SeedSplitBatchInput): SplitBatch;
+  /** Seeds explicit call detail rows for one batch (simulates C-S3 responses). */
+  seedCallDetails(batchId: string, calls: SplitCallDetail[]): void;
+  setCallsUnavailable(value: boolean): void;
   createdObjects(): MockSplitCreatedObject[];
   completeGeneration(id: string, nodes?: SplitNode[]): SplitBatch;
   /**
@@ -363,19 +472,25 @@ function fail(
 }
 
 function buildDefaultOptions(config: SplitMockOptions): SplitOptions {
+  const external = config.executor === "external";
   return {
     allowed: config.allowed ?? true,
     blockers: config.blockers ?? [],
     source_rev: config.sourceRev ?? 5,
     baseline_id: config.baselineId === undefined ? SPLIT_FIXTURE_IDS.baseline : config.baselineId,
     snapshot_hash: config.snapshotHash ?? SPLIT_FIXTURE_SNAPSHOT_HASH,
+    ...(external
+      ? { executor: "external" as const, generation: config.generation ?? 3 }
+      : {}),
     steps:
       config.steps ??
-      SPLIT_FIXTURE_STEPS.map((step) => ({
-        kind: step.kind,
-        default_agent_id: step.agent_id,
-        manual_allowed: true,
-      })),
+      (external
+        ? SPLIT_FIXTURE_EXTERNAL_OPTIONS_STEPS.map((step) => ({ ...step }))
+        : SPLIT_FIXTURE_STEPS.map((step) => ({
+            kind: step.kind,
+            default_agent_id: step.agent_id,
+            manual_allowed: true,
+          }))),
     prefill: { ...emptySplitNodeFields(), ...(config.prefill ?? SPLIT_FIXTURE_PREFILL) },
     existing: config.existing ?? [
       {
@@ -387,7 +502,7 @@ function buildDefaultOptions(config: SplitMockOptions): SplitOptions {
         source: null,
       },
     ],
-    policy_rev: config.policyRev ?? 1,
+    policy_rev: config.policyRev ?? (external ? 4 : 1),
   };
 }
 
@@ -504,7 +619,14 @@ function parseWireNodes(raw: unknown, trace: string): SplitEditableNode[] {
   return raw.map((item, index) => parseWireNode(item, index, trace));
 }
 
-function parseWireSteps(raw: unknown, trace: string): SplitStep[] {
+const STEP_SNAPSHOT_KEYS = new Set([
+  "generation",
+  "model",
+  "template_digest",
+  "policy_rev",
+]);
+
+function parseWireSteps(raw: unknown, trace: string, external = false): SplitStep[] {
   if (!Array.isArray(raw)) fail(400, "INVALID_FIELD", "steps must be an array", trace, "steps");
   return raw.map((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
@@ -512,7 +634,16 @@ function parseWireSteps(raw: unknown, trace: string): SplitStep[] {
     }
     const obj = item as Record<string, unknown>;
     for (const key of Object.keys(obj)) {
-      if (key !== "kind" && key !== "agent_id") {
+      if (STEP_SNAPSHOT_KEYS.has(key)) {
+        fail(
+          400,
+          "INVALID_FIELD",
+          "binding snapshot fields are server-owned",
+          trace,
+          `steps[${index}].profile_id`,
+        );
+      }
+      if (key !== "kind" && key !== "agent_id" && !(external && key === "profile_id")) {
         fail(400, "INVALID_FIELD", `unknown step field ${key}`, trace, `steps[${index}].${key}`);
       }
     }
@@ -523,8 +654,23 @@ function parseWireSteps(raw: unknown, trace: string): SplitStep[] {
     if (agentId !== null && agentId !== undefined && (typeof agentId !== "string" || !agentId.trim())) {
       fail(400, "INVALID_FIELD", "step agent_id must be a string or null", trace, `steps[${index}].agent_id`);
     }
-    return { kind: obj.kind as SplitKind, agent_id: typeof agentId === "string" ? agentId : null };
+    if (!external) {
+      return { kind: obj.kind as SplitKind, agent_id: typeof agentId === "string" ? agentId : null };
+    }
+    const profileRaw = obj.profile_id;
+    if (profileRaw !== null && profileRaw !== undefined && (typeof profileRaw !== "string" || !profileRaw.trim())) {
+      fail(400, "INVALID_FIELD", "step profile_id must be a string or null", trace, `steps[${index}].profile_id`);
+    }
+    return {
+      kind: obj.kind as SplitKind,
+      agent_id: typeof agentId === "string" ? agentId : null,
+      ...(typeof profileRaw === "string" && profileRaw.trim() ? { profile_id: profileRaw } : {}),
+    };
   });
+}
+
+function stepIsManual(step: Pick<SplitStep, "agent_id" | "profile_id">): boolean {
+  return !step.agent_id && !step.profile_id;
 }
 
 function validateStepChain(
@@ -533,9 +679,13 @@ function validateStepChain(
   includeChildren: boolean,
   existingPrimaryId: string | undefined,
   trace: string,
+  external = false,
 ): void {
   if (steps.length === 0) {
     fail(400, "INVALID_FIELD", "steps must not be empty", trace, "steps");
+  }
+  if (external && steps.some((step) => step.kind === "sub_issue")) {
+    fail(400, "INVALID_FIELD", "sub_issue layers are not extended to external executor", trace, "steps");
   }
   if (sourceKind === "story" && steps.length === 1 && steps[0]?.kind === "sub_issue") {
     if (!existingPrimaryId) {
@@ -551,16 +701,19 @@ function validateStepChain(
     if (expected === null || step.kind !== expected) {
       fail(400, "INVALID_FIELD", "steps must follow contiguous layers from the source", trace, "steps");
     }
+    if (external && step.kind === "sub_issue") {
+      fail(400, "INVALID_FIELD", "sub_issue layers are not extended to external executor", trace, "steps");
+    }
     expected = childKindOf(step.kind);
   }
   if (steps.some((step) => step.kind === "sub_issue") && !includeChildren) {
     fail(400, "INVALID_FIELD", "include_children must be true for sub_issue steps", trace, "include_children");
   }
-  // A manual layer (agent_id=null) pauses generation: later layers must be
-  // manual too, otherwise an agent would run below the paused layer.
+  // A manual layer (agent_id and profile_id both empty) pauses generation:
+  // later layers must be manual too, otherwise an agent would run below it.
   let paused = false;
   for (const step of steps) {
-    if (step.agent_id === null) {
+    if (stepIsManual(step)) {
       paused = true;
     } else if (paused) {
       fail(400, "INVALID_FIELD", "steps after a manual layer must be manual", trace, "steps");
@@ -604,21 +757,36 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
   const confirmInFlight = new Map<string, Promise<unknown>>();
 
   let options = buildDefaultOptions(config);
+  let llmUnavailable = config.llmUnavailable ?? false;
+  let callsUnavailable = config.callsUnavailable ?? false;
+  const seededCallDetails = new Map<string, SplitCallDetail[]>();
+  const externalCallsLog: MockSplitExternalCall[] = [];
+  const external = () => options.executor === "external";
+
   function optionsFor(
     kind: string,
     existingPrimaryId: string | null,
   ): SplitOptions {
     if (kind === "requirement") return options;
     const append = kind === "story" && !!existingPrimaryId;
-    const fallbackSteps: SplitOptionsStep[] =
+    const externalSteps: SplitOptionsStep[] =
       kind === "epic"
         ? [
-            { kind: "story", default_agent_id: SPLIT_FIXTURE_IDS.agentStory, manual_allowed: true },
-            { kind: "issue", default_agent_id: SPLIT_FIXTURE_IDS.agentIssue, manual_allowed: true },
+            externalOptionStep("story", SPLIT_FIXTURE_PROFILES),
+            externalOptionStep("issue", SPLIT_FIXTURE_PROFILES),
           ]
-        : append
-          ? [{ kind: "sub_issue", default_agent_id: null, manual_allowed: true }]
-          : [{ kind: "issue", default_agent_id: SPLIT_FIXTURE_IDS.agentIssue, manual_allowed: true }];
+        : [{ ...externalOptionStep("issue", SPLIT_FIXTURE_PROFILES) }];
+    const fallbackSteps: SplitOptionsStep[] =
+      external() && !append
+        ? externalSteps
+        : kind === "epic"
+          ? [
+              { kind: "story", default_agent_id: SPLIT_FIXTURE_IDS.agentStory, manual_allowed: true },
+              { kind: "issue", default_agent_id: SPLIT_FIXTURE_IDS.agentIssue, manual_allowed: true },
+            ]
+          : append
+            ? [{ kind: "sub_issue", default_agent_id: null, manual_allowed: true }]
+            : [{ kind: "issue", default_agent_id: SPLIT_FIXTURE_IDS.agentIssue, manual_allowed: true }];
     return {
       ...options,
       steps: config.steps ?? fallbackSteps,
@@ -663,6 +831,143 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     generationCounter += 1;
     return `70000000-0000-4000-8000-${String(generationCounter).padStart(12, "0")}`;
   };
+  let callCounter = 0;
+  const nextCallId = () => {
+    callCounter += 1;
+    return `c0000000-0000-4000-8000-${String(callCounter).padStart(12, "0")}`;
+  };
+
+  function externalProfile(stepKind: SplitKind, profileId: string): SplitProfile | null {
+    const optionStep = options.steps.find((step) => step.kind === stepKind);
+    return optionStep?.profiles?.find((profile) => profile.id === profileId) ?? null;
+  }
+
+  function externalSnapshotFromProfile(
+    kind: SplitKind,
+    profileId: string,
+    agentId: string,
+    generation: number,
+    traceId: string,
+    field: string,
+  ): SplitStep {
+    if (config.bindingDenied) {
+      fail(403, "FORBIDDEN", "external binding is not allowed", traceId, field);
+    }
+    const profile = externalProfile(kind, profileId);
+    if (!profile || profile.agent_id !== agentId) {
+      fail(409, "REV_CONFLICT", "selected profile binding is not allowed for this layer", traceId, field);
+    }
+    return {
+      kind,
+      agent_id: profile.agent_id,
+      profile_id: profile.id,
+      generation,
+      model: profile.model,
+      template_digest: `digest-${kind}-${profile.template_version}`,
+      policy_rev: options.policy_rev ?? 0,
+    };
+  }
+
+  function resolveCreateExternalSteps(steps: SplitStep[], traceId: string): SplitStep[] {
+    return steps.map((step, index) => {
+      const field = `steps[${index}]`;
+      if (stepIsManual(step)) return { kind: step.kind, agent_id: null };
+      if (step.agent_id && !step.profile_id) {
+        fail(
+          409,
+          "REV_CONFLICT",
+          "refresh split options; external executor requires profile_id and agent_id bindings",
+          traceId,
+          `${field}.profile_id`,
+        );
+      }
+      if (!step.profile_id || !step.agent_id) {
+        fail(
+          409,
+          "REV_CONFLICT",
+          "refresh split options; external executor requires profile_id and agent_id bindings",
+          traceId,
+          `${field}.profile_id`,
+        );
+      }
+      return externalSnapshotFromProfile(
+        step.kind,
+        step.profile_id,
+        step.agent_id,
+        options.generation ?? 0,
+        traceId,
+        `${field}.profile_id`,
+      );
+    });
+  }
+
+  function mergeExternalTreeSteps(
+    batch: SplitBatch,
+    requested: SplitStep[],
+    traceId: string,
+  ): SplitStep[] {
+    return requested.map((step, index) => {
+      const field = `steps[${index}]`;
+      const existing = batch.steps.find((item) => item.kind === step.kind);
+      if (!existing || !existing.profile_id) {
+        if (step.profile_id || step.agent_id) {
+          fail(
+            409,
+            "REV_CONFLICT",
+            "external binding changes require the generate endpoint",
+            traceId,
+            `${field}.profile_id`,
+          );
+        }
+        return { kind: step.kind, agent_id: null };
+      }
+      if (step.profile_id && step.profile_id !== existing.profile_id) {
+        fail(
+          409,
+          "REV_CONFLICT",
+          "external binding changes require the generate endpoint",
+          traceId,
+          `${field}.profile_id`,
+        );
+      }
+      if (step.agent_id && existing.agent_id && step.agent_id !== existing.agent_id) {
+        fail(
+          409,
+          "REV_CONFLICT",
+          "external binding changes require the generate endpoint",
+          traceId,
+          `${field}.agent_id`,
+        );
+      }
+      if (stepIsManual(step) || !step.profile_id) {
+        if (stepIsManual(step)) return { kind: step.kind, agent_id: null };
+      }
+      if (stepIsManual(step)) return { kind: step.kind, agent_id: null };
+      return {
+        kind: existing.kind,
+        agent_id: existing.agent_id,
+        profile_id: existing.profile_id,
+        generation: existing.generation ?? 0,
+        model: existing.model ?? "",
+        template_digest: existing.template_digest ?? "",
+        policy_rev: existing.policy_rev ?? 0,
+      };
+    });
+  }
+
+  function recordExternalCall(batch: SplitBatch, step: SplitStep): void {
+    externalCallsLog.push({
+      batchId: batch.id,
+      step: step.kind,
+      profileId: step.profile_id ?? "",
+      agentId: step.agent_id ?? "",
+      generation: step.generation ?? 0,
+    });
+  }
+
+  function splitStepManual(step: Pick<SplitStep, "agent_id" | "profile_id">): boolean {
+    return stepIsManual(step);
+  }
 
   function requireWriteKey(headers: HeadersInit | undefined, traceId: string): string {
     const key = headerValue(headers, "Idempotency-Key");
@@ -730,6 +1035,8 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       status: input.status ?? "review",
       source,
       snapshot_hash: input.snapshot_hash ?? options.snapshot_hash,
+      ...(input.executor ? { executor: input.executor } : {}),
+      ...(input.generation !== undefined ? { generation: input.generation } : {}),
       steps,
       include_children: includeChildren,
       nodes,
@@ -757,6 +1064,156 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     const batch = batches.get(id);
     if (!batch) fail(404, "NOT_FOUND", "Batch not found", traceId);
     return batch;
+  }
+
+  function mockAttemptId(step: SplitKind, attempt: number): string {
+    const stepNo = step === "epic" ? 1 : step === "story" ? 2 : step === "issue" ? 3 : 4;
+    return `d0000000-0000-4000-8000-00000${stepNo}${String(attempt).padStart(6, "0")}`;
+  }
+
+  function mockCallEvent(
+    event: string,
+    result: string,
+    extra: Partial<SplitCallEvent> = {},
+  ): SplitCallEvent {
+    return {
+      event,
+      result,
+      disposition: "",
+      reason_code: "",
+      discard_reason: "",
+      next_step: "",
+      node_count: 0,
+      status_class: "",
+      provider_status: 0,
+      duration_ms: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cost_micros: 0,
+      usage_known: false,
+      input_digest: "",
+      result_digest: "",
+      retry_after_ms: 0,
+      occurred_at: "2026-12-31T08:00:00Z",
+      ...extra,
+    };
+  }
+
+  function defaultCallDetail(batch: SplitBatch, attempt: SplitAttempt): SplitCallDetail {
+    const step = batch.steps.find((item) => item.kind === attempt.step);
+    const errorCode = attempt.error_code ?? "";
+    let lastEvent = "";
+    let disposition = "";
+    let reasonCode = errorCode;
+    let rejectionReason = "";
+    let discardReason = "";
+    const events: SplitCallEvent[] = [];
+    if (attempt.status === "running") {
+      lastEvent = "layer_dispatched";
+      events.push(mockCallEvent("layer_dispatched", "success"));
+    } else if (attempt.status === "succeeded") {
+      lastEvent = "layer_saved";
+      disposition = "saved";
+      events.push(
+        mockCallEvent("layer_dispatched", "success"),
+        mockCallEvent("layer_saved", "success", { disposition: "saved" }),
+      );
+    } else if (attempt.status === "failed" && errorCode === "CANCELLED") {
+      lastEvent = "layer_result_dropped";
+      disposition = "dropped_cancelled";
+      reasonCode = "ATTEMPT_CANCELLED";
+      rejectionReason = "ATTEMPT_CANCELLED";
+      discardReason = "dropped_cancelled";
+      events.push(
+        mockCallEvent("layer_result_dropped", "denied", {
+          disposition,
+          reason_code: reasonCode,
+          discard_reason: discardReason,
+        }),
+      );
+    } else if (attempt.status === "failed") {
+      lastEvent = errorCode === "AGENT_TIMEOUT" ? "layer_timeout" : "layer_failed";
+      disposition = "failed";
+      rejectionReason = errorCode;
+      events.push(
+        mockCallEvent("layer_dispatched", "success"),
+        mockCallEvent(lastEvent, "failed", {
+          disposition,
+          reason_code: errorCode,
+        }),
+      );
+    } else if (attempt.status === "cancelled") {
+      lastEvent = "layer_result_dropped";
+      disposition = "dropped_cancelled";
+      reasonCode = "ATTEMPT_CANCELLED";
+      rejectionReason = "ATTEMPT_CANCELLED";
+      discardReason = "dropped_cancelled";
+      events.push(
+        mockCallEvent("layer_result_dropped", "denied", {
+          disposition,
+          reason_code: reasonCode,
+          discard_reason: discardReason,
+        }),
+      );
+    } else if (attempt.status === "superseded") {
+      lastEvent = "layer_result_dropped";
+      disposition = "dropped_superseded";
+      reasonCode = "ATTEMPT_SUPERSEDED";
+      rejectionReason = "ATTEMPT_SUPERSEDED";
+      discardReason = "dropped_superseded";
+      events.push(
+        mockCallEvent("layer_result_dropped", "denied", {
+          disposition,
+          reason_code: reasonCode,
+          discard_reason: discardReason,
+        }),
+      );
+    }
+    const executor: SplitExecutor = batch.executor ?? (step?.profile_id ? "external" : "local");
+    return {
+      batch_id: batch.id,
+      step: attempt.step,
+      attempt: attempt.attempt,
+      attempt_id: mockAttemptId(attempt.step, attempt.attempt),
+      call_id: attempt.call_id ?? "",
+      executor,
+      status: attempt.status,
+      error_code: errorCode,
+      agent_id: step?.agent_id ?? "",
+      run_id: attempt.run_id ?? "",
+      task_id: "",
+      profile_id: step?.profile_id ?? "",
+      model: step?.model ?? "",
+      template_digest: step?.template_digest ?? "",
+      policy_rev: step?.policy_rev ?? 0,
+      generation: step?.generation ?? batch.generation ?? 0,
+      deadline: null,
+      last_event: lastEvent,
+      last_event_at: null,
+      disposition,
+      reason_code: reasonCode,
+      rejection_reason: rejectionReason,
+      discard_reason: discardReason,
+      status_class: "",
+      provider_status: 0,
+      duration_ms: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cost_micros: 0,
+      usage_known: false,
+      input_digest: "",
+      result_digest: "",
+      next_step: "",
+      node_count: 0,
+      retry_after_ms: 0,
+      events,
+    };
+  }
+
+  function callDetailsForBatch(batch: SplitBatch): SplitCallDetail[] {
+    const seeded = seededCallDetails.get(batch.id);
+    if (seeded) return cloneJson(seeded);
+    return batch.attempts.map((attempt) => defaultCallDetail(batch, attempt));
   }
 
   function saveBatch(id: string, batch: SplitBatch): SplitBatch {
@@ -801,13 +1258,53 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     if (typeof obj.snapshot_hash !== "string" || !obj.snapshot_hash) {
       fail(400, "INVALID_FIELD", "snapshot_hash is required", traceId, "snapshot_hash");
     }
+    if (obj.executor !== undefined && obj.executor !== "local" && obj.executor !== "external") {
+      fail(400, "INVALID_FIELD", "executor must be local or external", traceId, "executor");
+    }
+    const requestExecutor: SplitExecutor = obj.executor === "external" ? "external" : "local";
+    const generationRaw = obj.generation;
+    if (requestExecutor === "local") {
+      if (generationRaw !== undefined && generationRaw !== 0) {
+        fail(400, "INVALID_FIELD", "generation must be omitted for local executor", traceId, "generation");
+      }
+    } else {
+      if (typeof generationRaw !== "number" || !Number.isInteger(generationRaw) || generationRaw < 1) {
+        fail(400, "INVALID_FIELD", "generation must be at least 1 for external executor", traceId, "generation");
+      }
+      if (llmUnavailable || !external()) {
+        fail(503, "SPLIT_LLM_UNAVAILABLE", "external execution is unavailable", traceId, "executor");
+      }
+      if (generationRaw !== options.generation) {
+        fail(
+          409,
+          "REV_CONFLICT",
+          "external configuration generation changed; refresh split options",
+          traceId,
+          "generation",
+        );
+      }
+    }
     if (options.snapshot_hash && obj.snapshot_hash !== options.snapshot_hash) {
       fail(409, "BASELINE_CHANGED", "Baseline snapshot changed", traceId, "snapshot_hash");
     }
     if (typeof obj.include_children !== "boolean") {
       fail(400, "INVALID_FIELD", "include_children must be a boolean", traceId, "include_children");
     }
-    const steps = parseWireSteps(obj.steps, traceId);
+    const parsedSteps = parseWireSteps(obj.steps, traceId, requestExecutor === "external");
+    if (requestExecutor === "local" && external()) {
+      // External execution enabled: legacy agent-only requests fail closed so
+      // the client refreshes options and sends profile bindings.
+      const legacyAgentIndex = parsedSteps.findIndex((step) => step.agent_id !== null);
+      if (legacyAgentIndex >= 0) {
+        fail(
+          409,
+          "REV_CONFLICT",
+          "refresh split options; external executor requires profile_id and agent_id bindings",
+          traceId,
+          `steps[${legacyAgentIndex}].profile_id`,
+        );
+      }
+    }
     const existingPrimaryId =
       typeof obj.existing_primary_id === "string" && obj.existing_primary_id.length > 0
         ? obj.existing_primary_id
@@ -815,20 +1312,40 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     if (obj.existing_primary_id !== undefined && typeof obj.existing_primary_id !== "string") {
       fail(400, "INVALID_FIELD", "existing_primary_id must be a string", traceId, "existing_primary_id");
     }
-    validateStepChain(steps, source.kind, obj.include_children, existingPrimaryId, traceId);
+    validateStepChain(
+      parsedSteps,
+      source.kind,
+      obj.include_children,
+      existingPrimaryId,
+      traceId,
+      requestExecutor === "external",
+    );
+    const steps =
+      requestExecutor === "external"
+        ? resolveCreateExternalSteps(parsedSteps, traceId)
+        : parsedSteps;
 
     const id = nextBatchId();
-    const firstAgentStep = steps.find((step) => step.agent_id !== null);
+    const firstAgentStep = steps.find((step) => !splitStepManual(step));
     const status: SplitBatchStatus = firstAgentStep ? "generating" : "review";
     const attempts = firstAgentStep
       ? [
-          {
-            step: firstAgentStep.kind,
-            attempt: 1,
-            run_id: nextRunId(),
-            status: "running",
-            error_code: "",
-          },
+          requestExecutor === "external"
+            ? {
+                step: firstAgentStep.kind,
+                attempt: 1,
+                run_id: null,
+                call_id: nextCallId(),
+                status: "pending",
+                error_code: "",
+              }
+            : {
+                step: firstAgentStep.kind,
+                attempt: 1,
+                run_id: nextRunId(),
+                status: "running",
+                error_code: "",
+              },
         ]
       : [];
     const batch: SplitBatch = {
@@ -837,6 +1354,9 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       status,
       source,
       snapshot_hash: obj.snapshot_hash,
+      ...(requestExecutor === "external"
+        ? { executor: "external" as const, generation: options.generation ?? 0 }
+        : {}),
       steps,
       include_children: obj.include_children,
       nodes: [],
@@ -845,6 +1365,9 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       tree_hash: computeTreeHash([], steps, obj.include_children),
       result: null,
     };
+    if (requestExecutor === "external" && firstAgentStep) {
+      recordExternalCall(batch, firstAgentStep);
+    }
     batches.set(id, cloneJson(batch));
     meta.set(id, { existingPrimaryId: existingPrimaryId ?? null });
     storeReceipt("create", key, requestHash, batch);
@@ -882,7 +1405,14 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     if (typeof obj.include_children !== "boolean") {
       fail(400, "INVALID_FIELD", "include_children must be a boolean", traceId, "include_children");
     }
-    const steps = parseWireSteps(obj.steps, traceId);
+    const externalBatch = batch.executor === "external";
+    const requestedSteps = parseWireSteps(obj.steps, traceId, externalBatch);
+    const steps = externalBatch
+      ? mergeExternalTreeSteps(batch, requestedSteps, traceId)
+      : requestedSteps;
+    if (externalBatch) {
+      validateStepChain(steps, batch.source.kind, obj.include_children, undefined, traceId, true);
+    }
     const nodes = parseWireNodes(obj.nodes, traceId);
     const violations = violationsOf(
       nodes,
@@ -923,7 +1453,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     }
     const obj = body as Record<string, unknown>;
     for (const field of Object.keys(obj)) {
-      if (field !== "step" && field !== "retry_of") {
+      if (field !== "step" && field !== "retry_of" && field !== "binding") {
         fail(400, "INVALID_FIELD", `unknown field ${field}`, traceId, field);
       }
     }
@@ -937,6 +1467,182 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       fail(409, "REV_CONFLICT", "Generation is already in progress", traceId, "status");
     }
     const step = obj.step as SplitKind;
+    const externalBatch = batch.executor === "external";
+
+    let requestBinding: { profile_id: string; agent_id: string; generation: number } | null = null;
+    if (obj.binding !== undefined && obj.binding !== null) {
+      if (typeof obj.binding !== "object" || Array.isArray(obj.binding)) {
+        fail(400, "INVALID_FIELD", "binding must be an object", traceId, "binding");
+      }
+      const bindingObj = obj.binding as Record<string, unknown>;
+      for (const field of Object.keys(bindingObj)) {
+        if (field !== "profile_id" && field !== "agent_id" && field !== "generation") {
+          fail(400, "INVALID_FIELD", `unknown binding field ${field}`, traceId, `binding.${field}`);
+        }
+      }
+      if (typeof bindingObj.profile_id !== "string" || !bindingObj.profile_id.trim()) {
+        fail(400, "INVALID_FIELD", "binding.profile_id is required", traceId, "binding.profile_id");
+      }
+      if (typeof bindingObj.agent_id !== "string" || !bindingObj.agent_id.trim()) {
+        fail(400, "INVALID_FIELD", "binding.agent_id is required", traceId, "binding.agent_id");
+      }
+      if (
+        typeof bindingObj.generation !== "number" ||
+        !Number.isInteger(bindingObj.generation) ||
+        bindingObj.generation < 1
+      ) {
+        fail(400, "INVALID_FIELD", "binding.generation must be at least 1", traceId, "binding.generation");
+      }
+      requestBinding = {
+        profile_id: bindingObj.profile_id,
+        agent_id: bindingObj.agent_id,
+        generation: bindingObj.generation,
+      };
+    }
+    if (!externalBatch && requestBinding) {
+      fail(409, "REV_CONFLICT", "local batch cannot use an external binding", traceId, "binding");
+    }
+
+    if (externalBatch) {
+      if (llmUnavailable || !external()) {
+        fail(503, "SPLIT_LLM_UNAVAILABLE", "external execution is unavailable", traceId, "binding");
+      }
+      const stepIdx = batch.steps.findIndex((item) => item.kind === step);
+      if (stepIdx < 0) {
+        fail(400, "INVALID_FIELD", "step is not an agent layer of this batch", traceId, "step");
+      }
+      const existingStep = batch.steps[stepIdx]!;
+      const sameStepAttempts = batch.attempts.filter((attempt) => attempt.step === step);
+      const activeAttempt = sameStepAttempts.find(
+        (attempt) => attempt.status === "pending" || attempt.status === "running",
+      );
+      if (activeAttempt) {
+        fail(409, "REV_CONFLICT", "step already has an active attempt", traceId, "step");
+      }
+      let latest: SplitAttempt | undefined;
+      for (const attempt of sameStepAttempts) {
+        if (!latest || attempt.attempt >= latest.attempt) latest = attempt;
+      }
+      if (obj.retry_of !== undefined) {
+        if (
+          typeof obj.retry_of !== "number" ||
+          !latest ||
+          latest.attempt !== obj.retry_of ||
+          latest.status !== "failed"
+        ) {
+          fail(
+            400,
+            "INVALID_FIELD",
+            "retry_of must reference the latest failed attempt of this step",
+            traceId,
+            "retry_of",
+          );
+        }
+      }
+      let resolvedStep: SplitStep;
+      if (requestBinding) {
+        if (requestBinding.generation !== options.generation) {
+          fail(
+            409,
+            "REV_CONFLICT",
+            "external configuration generation changed; refresh split options",
+            traceId,
+            "binding.generation",
+          );
+        }
+        resolvedStep = externalSnapshotFromProfile(
+          step,
+          requestBinding.profile_id,
+          requestBinding.agent_id,
+          requestBinding.generation,
+          traceId,
+          "binding.profile_id",
+        );
+        if (resolvedStep.generation! < (batch.generation ?? 0)) {
+          fail(
+            409,
+            "REV_CONFLICT",
+            "binding generation cannot move backwards",
+            traceId,
+            "binding.generation",
+          );
+        }
+      } else {
+        if (!existingStep.profile_id || !existingStep.agent_id) {
+          fail(400, "INVALID_FIELD", "step is not an agent layer of this batch", traceId, "step");
+        }
+        if ((existingStep.generation ?? 0) !== options.generation) {
+          fail(
+            409,
+            "REV_CONFLICT",
+            "external configuration generation changed; provide a binding for the current generation",
+            traceId,
+            "binding.generation",
+          );
+        }
+        resolvedStep = {
+          kind: existingStep.kind,
+          agent_id: existingStep.agent_id,
+          profile_id: existingStep.profile_id,
+          generation: existingStep.generation ?? 0,
+          model: existingStep.model ?? "",
+          template_digest: existingStep.template_digest ?? "",
+          policy_rev: existingStep.policy_rev ?? 0,
+        };
+      }
+      const bindingChanged =
+        resolvedStep.profile_id !== existingStep.profile_id ||
+        resolvedStep.agent_id !== existingStep.agent_id ||
+        (resolvedStep.generation ?? 0) !== (existingStep.generation ?? 0) ||
+        (resolvedStep.model ?? "") !== (existingStep.model ?? "") ||
+        (resolvedStep.template_digest ?? "") !== (existingStep.template_digest ?? "") ||
+        (resolvedStep.policy_rev ?? 0) !== (existingStep.policy_rev ?? 0);
+      if (bindingChanged && hasReviewedDownstreamNodes(batch, stepIdx)) {
+        fail(
+          409,
+          "REV_CONFLICT",
+          "reviewed downstream nodes must be discarded before changing the binding",
+          traceId,
+          "binding",
+        );
+      }
+      const nextAttemptNo = Math.max(0, ...sameStepAttempts.map((attempt) => attempt.attempt)) + 1;
+      const attempt = {
+        step,
+        attempt: nextAttemptNo,
+        run_id: null,
+        call_id: nextCallId(),
+        status: "pending",
+        error_code: "",
+      };
+      const nextSteps = batch.steps.map((item, index) => (index === stepIdx ? resolvedStep : item));
+      const updated: SplitBatch = {
+        ...batch,
+        rev: batch.rev + 1,
+        status: "generating",
+        generation: Math.max(batch.generation ?? 0, resolvedStep.generation ?? 0),
+        steps: nextSteps,
+        attempts: [...batch.attempts, attempt],
+      };
+      externalCallsLog.push({
+        batchId,
+        step,
+        profileId: resolvedStep.profile_id ?? "",
+        agentId: resolvedStep.agent_id ?? "",
+        generation: resolvedStep.generation ?? 0,
+      });
+      if (autoCompleteGenerate) {
+        updated.attempts = updated.attempts.map((item) => ({
+          ...item,
+          status: item.status === "pending" || item.status === "running" ? "succeeded" : item.status,
+        }));
+        updated.status = "review";
+      }
+      const saved = saveBatch(batchId, updated);
+      storeReceipt(`generate:${batchId}`, key, requestHash, saved);
+      return saved;
+    }
+
     const sameStepAttempts = batch.attempts.filter((attempt) => attempt.step === step);
     const nextAttemptNo =
       obj.retry_of !== undefined && typeof obj.retry_of === "number"
@@ -968,6 +1674,11 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     return saved;
   }
 
+  function hasReviewedDownstreamNodes(batch: SplitBatch, stepIdx: number): boolean {
+    const kinds = new Set(batch.steps.slice(stepIdx).map((item) => item.kind));
+    return batch.nodes.some((node) => kinds.has(node.kind));
+  }
+
   function handleCancel(
     batchId: string,
     body: unknown,
@@ -987,7 +1698,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       status: batch.status === "generating" ? "review" : batch.status,
       rev: batch.status === "generating" ? batch.rev + 1 : batch.rev,
       attempts: batch.attempts.map((attempt) =>
-        attempt.status === "running"
+        attempt.status === "running" || attempt.status === "pending"
           ? { ...attempt, status: "failed", error_code: "CANCELLED" }
           : attempt,
       ),
@@ -1162,6 +1873,9 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       }
       if (!id) fail(400, "INVALID_FIELD", "id is required", traceId, "id");
       const existingPrimaryId = url.searchParams.get("existing_primary_id");
+      if (llmUnavailable) {
+        fail(503, "SPLIT_LLM_UNAVAILABLE", "external execution is unavailable", traceId, "executor");
+      }
       return cloneJson(optionsFor(kind, existingPrimaryId));
     }
     if (method === "GET" && subPath === "/trace") {
@@ -1175,6 +1889,29 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     }
     if (method === "POST" && subPath === "/batches") {
       return handleCreate(body, headers, traceId);
+    }
+    const callsMatch = /^\/batches\/([^/]+)\/calls$/.exec(subPath);
+    if (method === "GET" && callsMatch) {
+      if (callsUnavailable) {
+        fail(500, "INTERNAL", "call details are unavailable", traceId);
+      }
+      const batchId = decodeURIComponent(callsMatch[1] ?? "");
+      const batch = getBatchInternal(batchId, traceId);
+      return cloneJson({ batch_id: batch.id, calls: callDetailsForBatch(batch) });
+    }
+    const callMatch = /^\/batches\/([^/]+)\/calls\/([^/]+)$/.exec(subPath);
+    if (method === "GET" && callMatch) {
+      if (callsUnavailable) {
+        fail(500, "INTERNAL", "call details are unavailable", traceId);
+      }
+      const batchId = decodeURIComponent(callMatch[1] ?? "");
+      const callRef = decodeURIComponent(callMatch[2] ?? "");
+      const batch = getBatchInternal(batchId, traceId);
+      const found = callDetailsForBatch(batch).find(
+        (call) => call.call_id === callRef || call.attempt_id === callRef,
+      );
+      if (!found) fail(404, "NOT_FOUND", "Call not found", traceId);
+      return cloneJson(found);
     }
     const batchMatch = /^\/batches\/([^/]+)(\/[a-z]+)?$/.exec(subPath);
     if (batchMatch) {
@@ -1279,7 +2016,10 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       nodes: nextNodes,
       attempts: batch.attempts.map((attempt) => ({
         ...attempt,
-        status: attempt.status === "running" ? "succeeded" : attempt.status,
+        status:
+          attempt.status === "running" || attempt.status === "pending"
+            ? "succeeded"
+            : attempt.status,
       })),
       violations: violationsOf(
         editable,
@@ -1297,28 +2037,52 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
   function completeGenerationLayer(batchId: string, nodes?: SplitNode[]): SplitBatch {
     const batch = batches.get(batchId);
     if (!batch) throw new Error(`Batch ${batchId} not found`);
-    const running = [...batch.attempts].reverse().find((attempt) => attempt.status === "running");
+    const running = [...batch.attempts]
+      .reverse()
+      .find((attempt) => attempt.status === "running" || attempt.status === "pending");
     const existingIds = new Set(batch.nodes.map((node) => node.local_id));
     const added = (nodes ?? []).filter((node) => !existingIds.has(node.local_id));
     const merged = [...batch.nodes, ...added];
     const editable = merged as SplitEditableNode[];
     const attempts = batch.attempts.map((attempt) =>
-      attempt.status === "running" ? { ...attempt, status: "succeeded" as const } : attempt,
+      attempt.status === "running" || attempt.status === "pending"
+        ? { ...attempt, status: "succeeded" as const }
+        : attempt,
     );
     const currentIndex = running
       ? batch.steps.findIndex((step) => step.kind === running.step)
       : batch.steps.length - 1;
     const nextAgentStep = batch.steps
       .slice(currentIndex + 1)
-      .find((step) => step.agent_id !== null && !attempts.some((a) => a.step === step.kind));
+      .find(
+        (step) => !splitStepManual(step) && !attempts.some((a) => a.step === step.kind),
+      );
     if (nextAgentStep) {
-      attempts.push({
-        step: nextAgentStep.kind,
-        attempt: 1,
-        run_id: nextRunId(),
-        status: "running",
-        error_code: "",
-      });
+      if (batch.executor === "external") {
+        attempts.push({
+          step: nextAgentStep.kind,
+          attempt: 1,
+          run_id: null,
+          call_id: nextCallId(),
+          status: "pending",
+          error_code: "",
+        });
+        externalCallsLog.push({
+          batchId,
+          step: nextAgentStep.kind,
+          profileId: nextAgentStep.profile_id ?? "",
+          agentId: nextAgentStep.agent_id ?? "",
+          generation: nextAgentStep.generation ?? 0,
+        });
+      } else {
+        attempts.push({
+          step: nextAgentStep.kind,
+          attempt: 1,
+          run_id: nextRunId(),
+          status: "running",
+          error_code: "",
+        });
+      }
     }
     const updated: SplitBatch = {
       ...batch,
@@ -1348,8 +2112,14 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       status: "failed",
       attempts: batch.attempts.map((attempt) => ({
         ...attempt,
-        status: attempt.status === "running" ? "failed" : attempt.status,
-        error_code: attempt.status === "running" ? errorCode : attempt.error_code,
+        status:
+          attempt.status === "running" || attempt.status === "pending"
+            ? "failed"
+            : attempt.status,
+        error_code:
+          attempt.status === "running" || attempt.status === "pending"
+            ? errorCode
+            : attempt.error_code,
       })),
     };
     return saveBatch(batchId, updated);
@@ -1359,6 +2129,11 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     client: { request },
     requests,
     audit,
+    externalCalls: () => externalCallsLog.map((call) => ({ ...call })),
+    externalCallCount: () => externalCallsLog.length,
+    setLlmUnavailable(value: boolean) {
+      llmUnavailable = value;
+    },
     getOptions: () => cloneJson(options),
     setOptions(patch: Partial<SplitOptions>) {
       options = { ...options, ...patch };
@@ -1368,6 +2143,12 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       return batch ? cloneJson(batch) : null;
     },
     seedBatch,
+    seedCallDetails(batchId: string, calls: SplitCallDetail[]) {
+      seededCallDetails.set(batchId, cloneJson(calls));
+    },
+    setCallsUnavailable(value: boolean) {
+      callsUnavailable = value;
+    },
     createdObjects: () => [...created.values()].map((item) => ({ ...item })),
     completeGeneration,
     completeGenerationLayer,

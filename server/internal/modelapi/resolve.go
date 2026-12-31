@@ -552,23 +552,29 @@ func buildTenantProfiles(snap tenantSnapshot, policy DeploymentPolicy) ([]splitl
 		if !ok {
 			return nil, nil, errors.New("profile has no deployment template binding")
 		}
+		inputPricing, outputPricing, ok := policy.TemplatePricingFor(p.ID)
+		if !ok || inputPricing <= 0 || outputPricing <= 0 {
+			return nil, nil, errors.New("profile has no deployment template pricing")
+		}
 		maxOutput, ok := intLimit(p.MaxOutputTokens)
 		if !ok {
 			return nil, nil, errors.New("profile max_output_tokens is out of range")
 		}
 		steps := append([]string{}, p.Steps...)
 		out = append(out, splitllm.Profile{
-			ID:                   p.ID,
-			Label:                p.Label,
-			Steps:                steps,
-			Model:                p.Model,
-			TemplateID:           tpl.ID,
-			TemplateVersion:      tpl.Version,
-			TemplateDigest:       tpl.Digest,
-			Enabled:              true,
-			MaxInputBytes:        p.MaxInputBytes,
-			MaxOutputTokens:      maxOutput,
-			MaxCostPerCallMicros: p.MaxCostPerCallMicros,
+			ID:                           p.ID,
+			Label:                        p.Label,
+			Steps:                        steps,
+			Model:                        p.Model,
+			TemplateID:                   tpl.ID,
+			TemplateVersion:              tpl.Version,
+			TemplateDigest:               tpl.Digest,
+			Enabled:                      true,
+			MaxInputBytes:                p.MaxInputBytes,
+			MaxOutputTokens:              maxOutput,
+			MaxCostPerCallMicros:         p.MaxCostPerCallMicros,
+			InputMicrosPerMillionTokens:  inputPricing,
+			OutputMicrosPerMillionTokens: outputPricing,
 		})
 		key := tpl.ID + "|" + tpl.Digest
 		if _, seen := templates[key]; !seen {
@@ -629,10 +635,22 @@ func (r *Resolver) buildConfig(snap tenantSnapshot, catalog *SecretCatalog) (spl
 	if !ok {
 		return cfg, errors.New("max_requests_per_minute is out of range")
 	}
+	perTenantConcurrency := policy.Limits.MaxConcurrencyPerTenant
+	if perTenantConcurrency > maxConcurrency {
+		perTenantConcurrency = maxConcurrency
+	}
+	perTenantRequests := policy.Limits.MaxRequestsPerMinutePerTenant
+	if perTenantRequests > maxRequests {
+		perTenantRequests = maxRequests
+	}
 	limits := splitllm.Limits{
-		MaxConcurrency:       maxConcurrency,
-		MaxRequestsPerMinute: maxRequests,
-		MaxCostPerCallMicros: minInt64(root.Limits.MaxCostPerCallMicros, policy.Limits.MaxCostPerCallMicros),
+		MaxConcurrency:                maxConcurrency,
+		MaxRequestsPerMinute:          maxRequests,
+		MaxCostPerCallMicros:          minInt64(root.Limits.MaxCostPerCallMicros, policy.Limits.MaxCostPerCallMicros),
+		MaxConcurrencyPerTenant:       perTenantConcurrency,
+		MaxRequestsPerMinutePerTenant: perTenantRequests,
+		MaxCostPerTenantMicros:        policy.Limits.MaxCostPerTenantMicros,
+		CostWindowMinutes:             policy.Limits.CostWindowMinutes,
 	}
 	whitelist := tenantWorkspaceWhitelist(snap.tenantWorkspaces, policy)
 	cfg.Enabled = true

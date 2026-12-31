@@ -47,6 +47,15 @@ var (
 	// transport error text is never echoed to callers, logs or persisted
 	// tracking.
 	ErrInvocationFailed = errors.New("splitllm: external invocation failed")
+	// ErrPricingUnavailable reports that the selected profile has no positive
+	// token pricing. No send occurs: unknown cost is never treated as zero.
+	ErrPricingUnavailable = errors.New("splitllm: external pricing is unavailable")
+	// ErrBudgetExceeded reports that the pre-call worst-case cost would exceed
+	// the per-call cap or the per-tenant budget window. No send occurs.
+	ErrBudgetExceeded = errors.New("splitllm: external budget exceeded")
+	// ErrCostUnknown reports that a provider response did not carry usable
+	// usage for a billable call. The result is not adopted.
+	ErrCostUnknown = errors.New("splitllm: external cost is unknown")
 )
 
 // Job is the outbox payload handed to the in-process worker. It carries only
@@ -76,6 +85,9 @@ type Job struct {
 	TemplateDigest string
 	ActorID        string
 	Deadline       time.Time
+	// QueuedAt is when the job was enqueued. The worker uses it to measure
+	// queue wait latency; it is not part of the binding snapshot.
+	QueuedAt time.Time
 	// AttemptRev is the optimistic revision of the attempt row the worker is
 	// allowed to send (checked under the scope lock before pending->running)
 	// and later to write back (checked by the conditional update). BeginCall
@@ -117,32 +129,51 @@ func (j Job) Validate() error {
 // provider invoker. Secret is resolved from SecretRef immediately before use
 // and must never be serialized, logged or stored in queue/daemon payloads.
 type Invocation struct {
-	Job                  Job
-	BaseURL              string
-	Secret               string
-	Model                string
-	TemplateID           string
-	TemplateVersion      int64
-	TemplateBody         string
-	TemplateDigest       string
-	MaxInputBytes        int64
-	MaxOutputTokens      int
-	MaxCostPerCallMicros int64
+	Job                          Job
+	BaseURL                      string
+	Secret                       string
+	Model                        string
+	TemplateID                   string
+	TemplateVersion              int64
+	TemplateBody                 string
+	TemplateDigest               string
+	MaxInputBytes                int64
+	MaxOutputTokens              int
+	MaxCostPerCallMicros         int64
+	InputMicrosPerMillionTokens  int64
+	OutputMicrosPerMillionTokens int64
 	// OnRequestWritten, when non-nil, is invoked once the HTTP request bytes
 	// have been written to the provider connection. Tenant-mode sends use it
 	// to release the shared tenant fence before waiting for the response.
 	OnRequestWritten func()
 }
 
-// Result is the invoker's provider outcome. Strict parsing and trusted merge
-// belong to the adapter/scheduler slices; the skeleton only adheres to the
-// binding snapshot and write-back checks.
+// Result is the invoker's provider outcome. It carries only metadata and the
+// validated output; raw provider bodies, messages, headers and exceptions are
+// never included.
 type Result struct {
 	ProviderStatus int
 	Output         []byte
 	ErrorCode      string
 	Retryable      bool
 	CostMicros     int64
+	// RetryAfter is the provider-requested minimum delay before a retry.
+	RetryAfter time.Duration
+	// StatusClass is the coarse provider status class (2xx, 429, 4xx, 5xx or
+	// none for pre-response failures). It carries no body or header content.
+	StatusClass string
+	// DurationMS is the provider call duration in milliseconds.
+	DurationMS int64
+	// InputTokens and OutputTokens are the provider-reported token usage.
+	InputTokens  int64
+	OutputTokens int64
+	// UsageKnown reports whether the provider returned usable usage. A
+	// billable success without known usage is never adopted.
+	UsageKnown bool
+	// InputDigest is a tenant-keyed digest of the desensitized prompt payload.
+	InputDigest string
+	// ResultDigest is a tenant-keyed digest of the canonical validated output.
+	ResultDigest string
 }
 
 // Invoker performs exactly one external inference call. Nil invoker keeps the
@@ -264,6 +295,10 @@ type activeCall struct {
 	generation  int64
 	policyRev   int64
 	release     func()
+	// tenant is the normalized per-tenant accounting key; reserved is the
+	// pre-call worst-case cost reservation held for that tenant.
+	tenant   string
+	reserved int64
 }
 
 func (c *activeCall) cancelNow() {
@@ -308,8 +343,17 @@ type Worker struct {
 	active    map[string]*activeCall
 	revokedCh chan struct{}
 	revoked   bool
+	sendTimes []time.Time
+	// Per-tenant isolation state. A tenant cannot consume more than its own
+	// concurrency, request-rate or spend budget even when the deployment has
+	// spare capacity.
+	activeByTenant    map[string]int
+	sendTimesByTenant map[string][]time.Time
+	tenantSpend       map[string][]costEntry
+	tenantReserved    map[string]int64
+	costWindow        time.Duration
+	metrics           workerMetrics
 
-	sendTimes          map[string][]time.Time
 	pinnedSecrets      map[string]pinnedSecret
 	revokedScopes      map[string]bool
 	revokedGenerations map[string]bool
@@ -343,7 +387,10 @@ func NewWorker(opts WorkerOptions) *Worker {
 		pollInterval:       interval,
 		active:             map[string]*activeCall{},
 		revokedCh:          make(chan struct{}),
-		sendTimes:          map[string][]time.Time{},
+		activeByTenant:     map[string]int{},
+		sendTimesByTenant:  map[string][]time.Time{},
+		tenantSpend:        map[string][]costEntry{},
+		tenantReserved:     map[string]int64{},
 		pinnedSecrets:      map[string]pinnedSecret{},
 		revokedScopes:      map[string]bool{},
 		revokedGenerations: map[string]bool{},
@@ -792,41 +839,108 @@ func onceRelease(release func()) func() {
 	}
 }
 
+// registerInvocation applies the pre-send concurrency, rate, budget, pricing
+// and revocation guards for both legacy and tenant modes, records the
+// in-flight call and returns the resolved invocation. The tenant fence
+// release callback (when non-nil) is invoked on every rejection path.
 func (w *Worker) registerInvocation(job Job, cfg Config, state SharedState, policyRev int64, secret string, profile Profile, tpl Template, release func()) (Invocation, *activeCall, <-chan struct{}, callScope, error) {
 	tenantMode := w.tenantGate != nil
+	reject := func(err error) (Invocation, *activeCall, <-chan struct{}, callScope, error) {
+		if release != nil {
+			release()
+		}
+		return Invocation{}, nil, nil, callScope{}, err
+	}
+	maxCostPerCall := cfg.Limits.MaxCostPerCallMicros
+	if profile.MaxCostPerCallMicros > 0 && profile.MaxCostPerCallMicros < maxCostPerCall {
+		maxCostPerCall = profile.MaxCostPerCallMicros
+	}
+	if profile.InputMicrosPerMillionTokens <= 0 || profile.OutputMicrosPerMillionTokens <= 0 {
+		return reject(ErrPricingUnavailable)
+	}
+	worstCaseCost, costErr := WorstCaseCallCostMicros(
+		worstCaseRequestBytes(tpl.Body, job.Input),
+		profile.MaxOutputTokens,
+		profile.InputMicrosPerMillionTokens,
+		profile.OutputMicrosPerMillionTokens,
+	)
+	if costErr != nil {
+		return reject(ErrPricingUnavailable)
+	}
+	tenant := tenantKey(job.TenantID)
+	window := time.Duration(cfg.Limits.CostWindowMinutes) * time.Minute
 	w.mu.Lock()
 	if w.isScopeRevokedLocked(job) {
 		w.mu.Unlock()
-		if release != nil {
-			release()
-		}
-		return Invocation{}, nil, nil, callScope{}, ErrRevoked
+		return reject(ErrRevoked)
 	}
-	if w.activeForScopeLocked(job.TenantID, tenantMode) >= cfg.Limits.MaxConcurrency {
-		w.mu.Unlock()
-		if release != nil {
-			release()
+	if tenantMode {
+		// Tenant mode resolves one tenant's own configuration; concurrency is
+		// bounded per tenant scope rather than across unrelated tenants.
+		if w.activeForScopeLocked(job.TenantID, true) >= cfg.Limits.MaxConcurrency {
+			w.mu.Unlock()
+			return reject(ErrCapacity)
 		}
-		return Invocation{}, nil, nil, callScope{}, ErrCapacity
+	} else if len(w.active) >= cfg.Limits.MaxConcurrency {
+		w.mu.Unlock()
+		return reject(ErrCapacity)
+	}
+	if w.activeByTenant[tenant] >= cfg.Limits.MaxConcurrencyPerTenant {
+		w.mu.Unlock()
+		return reject(ErrCapacity)
 	}
 	now := w.now()
-	cutoff := now.Add(-time.Minute)
-	rateKey := w.rateKey(job, tenantMode)
-	kept := w.sendTimes[rateKey][:0]
-	for _, t := range w.sendTimes[rateKey] {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
-	w.sendTimes[rateKey] = kept
-	if len(w.sendTimes[rateKey]) >= cfg.Limits.MaxRequestsPerMinute {
+	if maxCostPerCall > 0 && worstCaseCost > maxCostPerCall {
+		w.metrics.budgetRejections++
+		w.metricTenantLocked(tenant).BudgetDenied++
 		w.mu.Unlock()
-		if release != nil {
-			release()
-		}
-		return Invocation{}, nil, nil, callScope{}, ErrRateLimit
+		return reject(ErrBudgetExceeded)
 	}
-	w.sendTimes[rateKey] = append(w.sendTimes[rateKey], now)
+	spent := w.tenantSpendWithinWindowLocked(tenant, now, window)
+	reserved := w.tenantReserved[tenant]
+	budget := cfg.Limits.MaxCostPerTenantMicros
+	if spent > budget || reserved > budget-spent || worstCaseCost > budget-spent-reserved {
+		w.metrics.budgetRejections++
+		w.metricTenantLocked(tenant).BudgetDenied++
+		w.mu.Unlock()
+		return reject(ErrBudgetExceeded)
+	}
+	cutoff := now.Add(-time.Minute)
+	if !tenantMode {
+		kept := w.sendTimes[:0]
+		for _, t := range w.sendTimes {
+			if t.After(cutoff) {
+				kept = append(kept, t)
+			}
+		}
+		w.sendTimes = kept
+		if len(w.sendTimes) >= cfg.Limits.MaxRequestsPerMinute {
+			w.mu.Unlock()
+			return reject(ErrRateLimit)
+		}
+	}
+	limitPerMinute := cfg.Limits.MaxRequestsPerMinutePerTenant
+	if tenantMode && cfg.Limits.MaxRequestsPerMinute > 0 && cfg.Limits.MaxRequestsPerMinute < limitPerMinute {
+		limitPerMinute = cfg.Limits.MaxRequestsPerMinute
+	}
+	tenantSent := w.sendTimesByTenant[tenant]
+	tenantKept := tenantSent[:0]
+	for _, t := range tenantSent {
+		if t.After(cutoff) {
+			tenantKept = append(tenantKept, t)
+		}
+	}
+	if len(tenantKept) >= limitPerMinute {
+		w.sendTimesByTenant[tenant] = tenantKept
+		w.metricTenantLocked(tenant).RateLimited++
+		w.mu.Unlock()
+		return reject(ErrRateLimit)
+	}
+	if !tenantMode {
+		w.sendTimes = append(w.sendTimes, now)
+	}
+	w.sendTimesByTenant[tenant] = append(tenantKept, now)
+	w.costWindow = window
 	call := &activeCall{
 		cancel:      func() {},
 		done:        make(chan struct{}),
@@ -835,38 +949,34 @@ func (w *Worker) registerInvocation(job Job, cfg Config, state SharedState, poli
 		generation:  job.Generation,
 		policyRev:   job.PolicyRev,
 		release:     release,
+		tenant:      tenant,
+		reserved:    worstCaseCost,
 	}
 	revokedCh := w.revokedCh
-	key := job.CallID
-	if key == "" {
-		key = job.AttemptID
-	}
-	activeKey := key
-	if tenantMode {
-		activeKey = tenantScopeKey(job.TenantID, job.WorkspaceID, job.Generation, job.PolicyRev) + "|" + key
-	}
+	activeKey := activeCallKey(tenantMode, job)
 	w.active[activeKey] = call
+	w.activeByTenant[tenant]++
+	w.tenantReserved[tenant] = reserved + worstCaseCost
 	w.mu.Unlock()
 	var onRequestWritten func()
 	if release != nil {
 		onRequestWritten = onceRelease(release)
 	}
 	inv := Invocation{
-		Job:                  job,
-		BaseURL:              cfg.BaseURL,
-		Secret:               secret,
-		Model:                profile.Model,
-		TemplateID:           tpl.ID,
-		TemplateVersion:      tpl.Version,
-		TemplateBody:         tpl.Body,
-		TemplateDigest:       tpl.Digest,
-		MaxInputBytes:        profile.MaxInputBytes,
-		MaxOutputTokens:      profile.MaxOutputTokens,
-		MaxCostPerCallMicros: cfg.Limits.MaxCostPerCallMicros,
-		OnRequestWritten:     onRequestWritten,
-	}
-	if profile.MaxCostPerCallMicros > 0 && profile.MaxCostPerCallMicros < inv.MaxCostPerCallMicros {
-		inv.MaxCostPerCallMicros = profile.MaxCostPerCallMicros
+		Job:                          job,
+		BaseURL:                      cfg.BaseURL,
+		Secret:                       secret,
+		Model:                        profile.Model,
+		TemplateID:                   tpl.ID,
+		TemplateVersion:              tpl.Version,
+		TemplateBody:                 tpl.Body,
+		TemplateDigest:               tpl.Digest,
+		MaxInputBytes:                profile.MaxInputBytes,
+		MaxOutputTokens:              profile.MaxOutputTokens,
+		MaxCostPerCallMicros:         maxCostPerCall,
+		InputMicrosPerMillionTokens:  profile.InputMicrosPerMillionTokens,
+		OutputMicrosPerMillionTokens: profile.OutputMicrosPerMillionTokens,
+		OnRequestWritten:             onRequestWritten,
 	}
 	return inv, call, revokedCh, callScope{cfg: cfg, state: state, policyRev: policyRev, tenantMode: tenantMode}, nil
 }
@@ -901,6 +1011,15 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if w == nil || w.invoker == nil {
 		return ErrWorkerIncomplete
 	}
+	tenant := tenantKey(job.TenantID)
+	w.recordQueueWait(job, w.now())
+	w.recordDispatched(tenant)
+	settled := false
+	defer func() {
+		if !settled {
+			w.recordFailed(tenant)
+		}
+	}()
 	if w.isRevoked() {
 		return ErrRevoked
 	}
@@ -917,6 +1036,24 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	defer releaseFence()
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	window := time.Duration(scope.cfg.Limits.CostWindowMinutes) * time.Minute
+	sent := false
+	cleanup := func() {
+		w.mu.Lock()
+		if sent && reg.reserved > 0 {
+			// The call may have reached the provider but its cost is unknown
+			// (timeout, cancellation, transport error or missing usage). Keep
+			// the full pre-call reservation as conservative spend until the
+			// rolling window expires instead of releasing the budget.
+			w.chargeReservationLocked(reg, w.now(), window)
+		}
+		w.releaseReservationLocked(reg)
+		if w.active[key] == reg {
+			w.removeActiveLocked(key, reg)
+		}
+		w.mu.Unlock()
+	}
+	defer cleanup()
 	w.mu.Lock()
 	if w.active[key] != reg {
 		// Revoked and re-registered between resolve and attach.
@@ -925,14 +1062,6 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	}
 	reg.cancel = cancel
 	w.mu.Unlock()
-	cleanup := func() {
-		w.mu.Lock()
-		if w.active[key] == reg {
-			delete(w.active, key)
-		}
-		w.mu.Unlock()
-	}
-	defer cleanup()
 
 	// Claim the persisted attempt under its scope lock before any egress. The
 	// store moves pending->running, persists the call id and releases the lock
@@ -966,6 +1095,8 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		err    error
 	}
 	resultCh := make(chan outcome, 1)
+	callStarted := w.now()
+	sent = true
 	go func() {
 		res, ierr := w.invoker.Invoke(callCtx, inv)
 		resultCh <- outcome{result: res, err: ierr}
@@ -998,8 +1129,25 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if w.isRevoked() || w.isScopeRevoked(job) {
 		return ErrRevoked
 	}
+	durationMS := w.now().Sub(callStarted).Milliseconds()
+	if durationMS < 0 {
+		durationMS = 0
+	}
+	w.recordProviderResult(tenant, result, durationMS)
+	if result.UsageKnown && result.CostMicros >= 0 {
+		// Settle the reservation against actual observed usage. Unknown or
+		// invalid usage leaves the reservation in place so cleanup
+		// conservatively charges the pre-call upper bound.
+		w.settleTenantReservation(reg, result.CostMicros, w.now(), window)
+	}
 	if result.CostMicros < 0 || (inv.MaxCostPerCallMicros > 0 && result.CostMicros > inv.MaxCostPerCallMicros) {
+		w.recordCostLimitRejection()
 		return ErrCostLimit
+	}
+	if result.ErrorCode == "" && !result.UsageKnown {
+		// A billable success without provider usage cannot be costed; fail
+		// closed instead of treating unknown cost as zero.
+		return ErrCostUnknown
 	}
 	// Write-back rechecks the current generation/revocation, binding snapshot
 	// and the pre-write-back guard. A stale in-flight result is dropped.
@@ -1019,7 +1167,16 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 			}
 			return ErrRevoked
 		}
-		return w.writeBackTenant(ctx, job, result)
+		if err := w.writeBackTenant(ctx, job, result); err != nil {
+			return err
+		}
+		settled = true
+		if result.ErrorCode == "" {
+			w.recordSucceeded(tenant)
+		} else {
+			w.recordFailed(tenant)
+		}
+		return nil
 	}
 	if _, err := w.checkSharedState(ctx, scope.cfg, job); err != nil {
 		return err
@@ -1044,6 +1201,12 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	}
 	if err := w.writer.WriteBack(ctx, job, result); err != nil {
 		return fmt.Errorf("splitllm: external write-back failed: %w", err)
+	}
+	settled = true
+	if result.ErrorCode == "" {
+		w.recordSucceeded(tenant)
+	} else {
+		w.recordFailed(tenant)
 	}
 	return nil
 }
@@ -1089,11 +1252,71 @@ func (w *Worker) writeBackTenant(ctx context.Context, job Job, result Result) er
 	return nil
 }
 
+// releaseReservationLocked returns an in-flight pre-call budget reservation to
+// the tenant's available budget. The caller must hold w.mu.
+func (w *Worker) releaseReservationLocked(reg *activeCall) {
+	if reg == nil || reg.reserved <= 0 {
+		return
+	}
+	if reg.tenant != "" {
+		remaining := w.tenantReserved[reg.tenant] - reg.reserved
+		if remaining > 0 {
+			w.tenantReserved[reg.tenant] = remaining
+		} else {
+			delete(w.tenantReserved, reg.tenant)
+		}
+	}
+	reg.reserved = 0
+}
+
+// chargeReservationLocked converts an in-flight reservation into conservative
+// spend for a call that may have been sent without a known actual cost. The
+// upper bound stays in the rolling window until it expires. The caller must
+// hold w.mu.
+func (w *Worker) chargeReservationLocked(reg *activeCall, now time.Time, window time.Duration) {
+	if reg == nil || reg.reserved <= 0 {
+		return
+	}
+	amount := reg.reserved
+	tenant := reg.tenant
+	w.releaseReservationLocked(reg)
+	w.addTenantSpendLocked(tenant, amount, now, window)
+}
+
+// settleTenantReservation releases the pre-call reservation and records the
+// actual cost of a billable response. A known zero cost releases the full
+// reservation without adding spend.
+func (w *Worker) settleTenantReservation(reg *activeCall, actualMicros int64, now time.Time, window time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	tenant := reg.tenant
+	w.releaseReservationLocked(reg)
+	if actualMicros > 0 {
+		w.addTenantSpendLocked(tenant, actualMicros, now, window)
+	}
+}
+
+// removeActiveLocked frees an in-flight slot and its per-tenant concurrency
+// accounting. The caller must hold w.mu.
+func (w *Worker) removeActiveLocked(key string, reg *activeCall) {
+	if call, ok := w.active[key]; !ok || call != reg {
+		return
+	}
+	delete(w.active, key)
+	if reg.tenant != "" {
+		if remaining := w.activeByTenant[reg.tenant] - 1; remaining > 0 {
+			w.activeByTenant[reg.tenant] = remaining
+		} else {
+			delete(w.activeByTenant, reg.tenant)
+		}
+	}
+}
+
 func (w *Worker) cancelUnderlying(key string, reg *activeCall) {
 	w.mu.Lock()
 	if call, ok := w.active[key]; ok && call == reg {
 		call.cancelNow()
-		delete(w.active, key)
+		w.removeActiveLocked(key, reg)
 	}
 	w.mu.Unlock()
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -39,6 +40,17 @@ type TemplateBinding struct {
 	TemplateID      string `json:"template_id"`
 	TemplateVersion int64  `json:"template_version"`
 	Body            string `json:"body"`
+	// InputMicrosPerMillionTokens and OutputMicrosPerMillionTokens are the
+	// deployment-admin supplied per-model token prices used to bound and settle
+	// spend for profiles compiled from this binding. Missing or non-positive
+	// pricing rejects the policy: unknown cost is never treated as zero.
+	InputMicrosPerMillionTokens  int64 `json:"input_micros_per_million_tokens"`
+	OutputMicrosPerMillionTokens int64 `json:"output_micros_per_million_tokens"`
+}
+
+type bindingPricing struct {
+	inputMicros  int64
+	outputMicros int64
 }
 
 // DeploymentPolicy is the validated deployment policy for tenant model API
@@ -53,10 +65,11 @@ type DeploymentPolicy struct {
 	WorkspaceWhitelist     []string                  `json:"workspace_whitelist"`
 	Templates              []TemplateBinding         `json:"templates"`
 
-	tenantSet    map[string]bool
-	workspaceSet map[string]bool
-	bindings     map[string]splitllm.Template
-	ready        bool
+	tenantSet       map[string]bool
+	workspaceSet    map[string]bool
+	bindings        map[string]splitllm.Template
+	templatePricing map[string]bindingPricing
+	ready           bool
 }
 
 // Ready reports whether the policy was decoded and validated. A zero or
@@ -75,18 +88,23 @@ func (p DeploymentPolicy) Digest() string {
 		return ""
 	}
 	type templateDigest struct {
-		ProfileID       string `json:"profile_id"`
-		TemplateID      string `json:"template_id"`
-		TemplateVersion int64  `json:"template_version"`
-		BodyDigest      string `json:"body_digest"`
+		ProfileID                    string `json:"profile_id"`
+		TemplateID                   string `json:"template_id"`
+		TemplateVersion              int64  `json:"template_version"`
+		BodyDigest                   string `json:"body_digest"`
+		InputMicrosPerMillionTokens  int64  `json:"input_micros_per_million_tokens"`
+		OutputMicrosPerMillionTokens int64  `json:"output_micros_per_million_tokens"`
 	}
 	templates := make([]templateDigest, 0, len(p.bindings))
 	for profileID, tpl := range p.bindings {
+		pricing := p.templatePricing[profileID]
 		templates = append(templates, templateDigest{
-			ProfileID:       profileID,
-			TemplateID:      tpl.ID,
-			TemplateVersion: tpl.Version,
-			BodyDigest:      tpl.Digest,
+			ProfileID:                    profileID,
+			TemplateID:                   tpl.ID,
+			TemplateVersion:              tpl.Version,
+			BodyDigest:                   tpl.Digest,
+			InputMicrosPerMillionTokens:  pricing.inputMicros,
+			OutputMicrosPerMillionTokens: pricing.outputMicros,
 		})
 	}
 	sort.Slice(templates, func(i, j int) bool { return templates[i].ProfileID < templates[j].ProfileID })
@@ -136,6 +154,19 @@ func (p DeploymentPolicy) TemplateFor(profileID string) (splitllm.Template, bool
 	}
 	tpl, ok := p.bindings[profileID]
 	return tpl, ok
+}
+
+// TemplatePricingFor returns the deployment token pricing bound to one tenant
+// profile id.
+func (p DeploymentPolicy) TemplatePricingFor(profileID string) (inputMicros, outputMicros int64, ok bool) {
+	if !p.ready {
+		return 0, 0, false
+	}
+	pricing, exists := p.templatePricing[profileID]
+	if !exists {
+		return 0, 0, false
+	}
+	return pricing.inputMicros, pricing.outputMicros, true
 }
 
 // LoadDeploymentPolicyFromEnv loads the tenant model API deployment policy
@@ -210,6 +241,33 @@ func (p *DeploymentPolicy) Prepare() error {
 	if p.Limits.MaxConcurrency <= 0 || p.Limits.MaxRequestsPerMinute <= 0 || p.Limits.MaxCostPerCallMicros <= 0 {
 		return errors.New("modelapi: deployment policy limits must be positive")
 	}
+	if p.Limits.MaxConcurrencyPerTenant < 0 || p.Limits.MaxRequestsPerMinutePerTenant < 0 ||
+		p.Limits.MaxCostPerTenantMicros < 0 || p.Limits.CostWindowMinutes < 0 {
+		return errors.New("modelapi: deployment policy per-tenant limits must not be negative")
+	}
+	if p.Limits.MaxConcurrencyPerTenant == 0 {
+		p.Limits.MaxConcurrencyPerTenant = p.Limits.MaxConcurrency
+	}
+	if p.Limits.MaxRequestsPerMinutePerTenant == 0 {
+		p.Limits.MaxRequestsPerMinutePerTenant = p.Limits.MaxRequestsPerMinute
+	}
+	if p.Limits.MaxCostPerTenantMicros == 0 {
+		// Default the per-tenant spend ceiling to the cost bound implied by one
+		// full rate-limit window at the per-call ceiling. This keeps existing
+		// deployment policies valid without allowing one tenant to exceed the
+		// global request-rate protection.
+		if p.Limits.MaxCostPerCallMicros > math.MaxInt64/int64(p.Limits.MaxRequestsPerMinute) {
+			p.Limits.MaxCostPerTenantMicros = math.MaxInt64
+		} else {
+			p.Limits.MaxCostPerTenantMicros = p.Limits.MaxCostPerCallMicros * int64(p.Limits.MaxRequestsPerMinute)
+		}
+	}
+	if p.Limits.CostWindowMinutes == 0 {
+		p.Limits.CostWindowMinutes = 1
+	}
+	if p.Limits.MaxConcurrencyPerTenant > p.Limits.MaxConcurrency || p.Limits.MaxRequestsPerMinutePerTenant > p.Limits.MaxRequestsPerMinute {
+		return errors.New("modelapi: deployment policy per-tenant limits must not exceed global limits")
+	}
 	tenants, err := normalizePolicyUUIDList(p.TenantWhitelist)
 	if err != nil {
 		return errors.New("modelapi: deployment policy tenant_whitelist is invalid")
@@ -225,6 +283,7 @@ func (p *DeploymentPolicy) Prepare() error {
 		return errors.New("modelapi: deployment policy workspace_whitelist is required")
 	}
 	bindings := make(map[string]splitllm.Template, len(p.Templates))
+	templatePricing := make(map[string]bindingPricing, len(p.Templates))
 	templates := make(map[string]splitllm.Template, len(p.Templates))
 	for _, binding := range p.Templates {
 		if !profileIDPattern.MatchString(binding.ProfileID) {
@@ -243,6 +302,9 @@ func (p *DeploymentPolicy) Prepare() error {
 		if binding.Body == "" || len(binding.Body) > splitllm.MaxTemplateBytes {
 			return errors.New("modelapi: deployment policy template body is required and bounded")
 		}
+		if binding.InputMicrosPerMillionTokens <= 0 || binding.OutputMicrosPerMillionTokens <= 0 {
+			return errors.New("modelapi: deployment policy template pricing must be positive")
+		}
 		tpl := splitllm.Template{
 			ID:      binding.TemplateID,
 			Version: binding.TemplateVersion,
@@ -255,6 +317,10 @@ func (p *DeploymentPolicy) Prepare() error {
 		}
 		templates[tplKey] = tpl
 		bindings[binding.ProfileID] = tpl
+		templatePricing[binding.ProfileID] = bindingPricing{
+			inputMicros:  binding.InputMicrosPerMillionTokens,
+			outputMicros: binding.OutputMicrosPerMillionTokens,
+		}
 	}
 	p.Environment = env
 	p.TenantWhitelist = tenants
@@ -268,6 +334,7 @@ func (p *DeploymentPolicy) Prepare() error {
 		p.workspaceSet[id] = true
 	}
 	p.bindings = bindings
+	p.templatePricing = templatePricing
 	p.ready = true
 	return nil
 }

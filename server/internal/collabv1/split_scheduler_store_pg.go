@@ -34,6 +34,10 @@ func (t *pgSplitTx) EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *E
 		job.CreatedAt = time.Now().UTC()
 	}
 	at := job.CreatedAt.UTC()
+	nextAt := at
+	if job.NotBefore.After(nextAt) {
+		nextAt = job.NotBefore.UTC()
+	}
 	stream := SplitLayerStreamPrefix + job.BatchID
 	lockKey := job.TenantID + "|" + SplitLayerEventSource + "|" + stream
 	if _, err := t.tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
@@ -91,10 +95,10 @@ func (t *pgSplitTx) EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *E
 	) VALUES (
 		$1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
 		$6::uuid, $6::uuid, $7::timestamptz, $7::timestamptz,
-		$8::uuid, $9::text, 0, $7::timestamptz, NULL, 'pending'
+		$8::uuid, $9::text, 0, $10::timestamptz, NULL, 'pending'
 	)`,
 		job.TenantID, job.ScopeKind, nullableScopeUUID(job.WorkspaceID), nullableScopeUUID(job.ProjectID), job.ScopeKey,
-		job.Actor, at, job.ID, SplitLayerJobDestination(job.Executor))
+		job.Actor, at, job.ID, SplitLayerJobDestination(job.Executor), nextAt)
 	if err != nil {
 		return splitMapPGError(err)
 	}

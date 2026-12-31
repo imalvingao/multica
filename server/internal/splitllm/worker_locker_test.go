@@ -64,7 +64,7 @@ func TestWorkerBeginCallRunsBeforeInvokerAndAdvancesAttemptRev(t *testing.T) {
 		if inv.Job.AttemptRev != 2 {
 			t.Errorf("invocation AttemptRev = %d, want 2", inv.Job.AttemptRev)
 		}
-		return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+		return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 1}, nil
 	}
 	job := h.job()
 	job.AttemptRev = 1

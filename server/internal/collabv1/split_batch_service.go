@@ -1059,12 +1059,14 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		if !ok || (!txExternal && step.AgentID == nil) {
 			return ErrInvalidField("step", "step is not an agent layer of this batch")
 		}
+		bindingChanged := false
 		if txExternal {
 			if resolvedBinding == nil {
 				return ErrInternal()
 			}
 			newStep := splitApplyStepResolution(step, *resolvedBinding)
-			if !splitStepSnapshotMatches(step, newStep) && splitHasReviewedDownstreamNodes(batch, stepIdx) {
+			bindingChanged = !splitStepSnapshotMatches(step, newStep)
+			if bindingChanged && splitHasReviewedDownstreamNodes(batch, stepIdx) {
 				return newError(http.StatusConflict, "REV_CONFLICT", "reviewed downstream nodes must be discarded before changing the binding", "binding")
 			}
 			if resolvedBinding.Generation < batch.Generation {
@@ -1085,6 +1087,9 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 			if batch.Attempts[i].Status == SplitAttemptStatusPending || batch.Attempts[i].Status == SplitAttemptStatusRunning {
 				return newError(http.StatusConflict, "REV_CONFLICT", "step already has an active attempt", "step")
 			}
+		}
+		if bindingChanged && latest != nil && latest.Status != SplitAttemptStatusFailed {
+			return newError(http.StatusConflict, "REV_CONFLICT", "binding can only change for an unexecuted or failed layer", "binding")
 		}
 		if req.RetryOf != nil && (latest == nil || latest.Attempt != *req.RetryOf || latest.Status != SplitAttemptStatusFailed) {
 			return ErrInvalidField("retry_of", "retry_of must reference the latest failed attempt of this step")
@@ -1510,10 +1515,13 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 				"snapshot_hash": batch.SnapshotHash,
 				"source_kind":   batch.Source.Kind,
 				"source_id":     batch.Source.ID,
+				"source_rev":    batch.Source.Rev,
+				"generation":    batch.Generation,
 				"confirmed_by":  batch.ConfirmedBy,
 				"node_count":    len(batch.Result),
 				"result_count":  len(batch.Result),
 				"run_ids":       splitAttemptRunIDs(batch.Attempts),
+				"call_ids":      splitAttemptCallIDs(batch.Attempts),
 				"frozen":        true,
 			})
 			result = &contract
@@ -1767,16 +1775,20 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 			return err
 		}
 		s.auditSplitSuccess(txCtx, ident, perm, updated, map[string]any{
-			"operation":     "confirm",
-			"batch_id":      updated.ID,
-			"tree_hash":     updated.TreeHash,
-			"snapshot_hash": updated.SnapshotHash,
-			"source_kind":   freshSrc.Kind,
-			"source_id":     freshSrc.ID,
-			"confirmed_by":  ident.UserID,
-			"node_count":    len(results),
-			"result_count":  len(results),
-			"run_ids":       runIDs,
+			"operation":        "confirm",
+			"batch_id":         updated.ID,
+			"tree_hash":        updated.TreeHash,
+			"snapshot_hash":    updated.SnapshotHash,
+			"source_kind":      freshSrc.Kind,
+			"source_id":        freshSrc.ID,
+			"source_rev":       freshSrc.Rev,
+			"generation":       batch.Generation,
+			"confirmed_by":     ident.UserID,
+			"confirm_event_id": confirmEvent.ID,
+			"node_count":       len(results),
+			"result_count":     len(results),
+			"run_ids":          runIDs,
+			"call_ids":         splitAttemptCallIDs(batch.Attempts),
 		})
 		contract := updated.Contract()
 		result = &contract
@@ -1793,6 +1805,19 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 		return nil, false, txErr
 	}
 	return result, replayed, nil
+}
+
+func splitAttemptCallIDs(attempts []SplitAttemptRecord) []string {
+	callIDs := make([]string, 0)
+	seen := map[string]bool{}
+	for _, attempt := range attempts {
+		if attempt.CallID == "" || seen[attempt.CallID] {
+			continue
+		}
+		seen[attempt.CallID] = true
+		callIDs = append(callIDs, attempt.CallID)
+	}
+	return callIDs
 }
 
 func splitAttemptRunIDs(attempts []SplitAttemptRecord) []string {

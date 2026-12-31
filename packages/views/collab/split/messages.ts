@@ -41,6 +41,8 @@ export function splitBlockerMessage(
       return t(($) => $.blocker.solutionRequired);
     case "ALREADY_LINKED":
       return t(($) => $.blocker.alreadyLinked);
+    case "NO_ELIGIBLE_PROFILE":
+      return t(($) => $.blocker.NO_ELIGIBLE_PROFILE);
     default:
       return t(($) => $.blocker.generic);
   }
