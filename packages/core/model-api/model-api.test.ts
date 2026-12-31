@@ -6,10 +6,14 @@ import { setApiInstance } from "../api";
 import { ApiError } from "../api/errors";
 import {
   clearModelApiQuery,
+  createModelApiIdempotencyKey,
+  formatModelApiIfMatch,
   modelApiApi,
+  modelApiErrorInfo,
   modelApiKeys,
   tenantModelApiOptions,
   workspaceModelApiOptions,
+  type TenantModelApiSavePayload,
 } from "./index";
 
 interface CapturedRequest {
@@ -216,6 +220,159 @@ describe("modelApiApi", () => {
       ),
     );
     await expect(modelApiApi.getTenant("t1")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("modelApi writes", () => {
+  const SAVE_PAYLOAD: TenantModelApiSavePayload = {
+    base_url: "https://models.example.test",
+    environment: "production",
+    egress_permit: true,
+    limits: {
+      max_concurrency: 8,
+      max_requests_per_minute: 120,
+      max_cost_per_call_micros: 5000,
+    },
+    default_profiles: { issue: "fast" },
+    profiles: [
+      {
+        id: "fast",
+        label: "Fast",
+        model: "model-fast",
+        steps: ["issue"],
+        enabled: true,
+        max_input_bytes: 12000,
+        max_output_tokens: 2048,
+        max_cost_per_call_micros: 3000,
+      },
+    ],
+  };
+
+  it("formats If-Match as a quoted revision and Idempotency-Key as a UUID", () => {
+    expect(formatModelApiIfMatch(3)).toBe('"3"');
+    expect(formatModelApiIfMatch(0)).toBe('"0"');
+    const key = createModelApiIdempotencyKey();
+    expect(key).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
+    expect(createModelApiIdempotencyKey()).not.toBe(key);
+  });
+
+  it("saves the tenant configuration with PUT, If-Match and Idempotency-Key headers", async () => {
+    const controller = new AbortController();
+    const { requests } = installFetch(Response.json({ ...TENANT_VIEW, rev: 4 }));
+    const result = await modelApiApi.saveTenant("t 1", SAVE_PAYLOAD, {
+      ifMatch: formatModelApiIfMatch(3),
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      signal: controller.signal,
+    });
+    expect(result.rev).toBe(4);
+    expect(requests).toHaveLength(1);
+    expect(new URL(requests[0]!.url).pathname).toBe(
+      "/api/tenants/t%201/model-api",
+    );
+    expect(requests[0]!.init.method).toBe("PUT");
+    expect(requests[0]!.init.headers).toMatchObject({
+      "If-Match": '"3"',
+      "Idempotency-Key": "11111111-1111-4111-8111-111111111111",
+      "Content-Type": "application/json",
+    });
+    expect(requests[0]!.init.signal).toBe(controller.signal);
+    expect(JSON.parse(String(requests[0]!.init.body))).toEqual(SAVE_PAYLOAD);
+  });
+
+  it("toggles tenant state with PUT /state and the same precondition headers", async () => {
+    const { requests } = installFetch(
+      Response.json({ ...TENANT_VIEW, enabled: false, rev: 5 }),
+    );
+    const result = await modelApiApi.setTenantState(
+      "t1",
+      { enabled: false },
+      {
+        ifMatch: formatModelApiIfMatch(4),
+        idempotencyKey: "22222222-2222-4222-8222-222222222222",
+      },
+    );
+    expect(result.enabled).toBe(false);
+    expect(new URL(requests[0]!.url).pathname).toBe(
+      "/api/tenants/t1/model-api/state",
+    );
+    expect(requests[0]!.init.method).toBe("PUT");
+    expect(requests[0]!.init.headers).toMatchObject({
+      "If-Match": '"4"',
+      "Idempotency-Key": "22222222-2222-4222-8222-222222222222",
+    });
+    expect(JSON.parse(String(requests[0]!.init.body))).toEqual({
+      enabled: false,
+    });
+  });
+
+  it("decodes structured write failures with modelApiErrorInfo", async () => {
+    const envelope = {
+      code: "REV_CONFLICT",
+      reason: "STALE_REV",
+      request_id: "req-9",
+      field: null,
+    };
+    installFetch(
+      Response.json(envelope, { status: 412 }),
+      Response.json({ code: "FORBIDDEN", reason: "DENIED", request_id: "req-10" }, { status: 403 }),
+      Response.json({ code: "UNAVAILABLE", reason: null, request_id: "req-11" }, { status: 503 }),
+      Response.json({ code: "KEY_REUSED", reason: null, request_id: "req-12" }, { status: 409 }),
+    );
+    const conflict = await modelApiApi
+      .saveTenant("t1", SAVE_PAYLOAD, {
+        ifMatch: '"3"',
+        idempotencyKey: "key-1",
+      })
+      .catch((error: unknown) => error);
+    expect(conflict).toBeInstanceOf(ApiError);
+    expect(modelApiErrorInfo(conflict)).toMatchObject({
+      status: 412,
+      code: "REV_CONFLICT",
+      reason: "STALE_REV",
+      requestId: "req-9",
+      conflict: true,
+      denied: false,
+    });
+
+    const denied = await modelApiApi
+      .setTenantState("t1", { enabled: true }, { ifMatch: '"3"', idempotencyKey: "key-2" })
+      .catch((error: unknown) => error);
+    expect(modelApiErrorInfo(denied)).toMatchObject({
+      status: 403,
+      code: "FORBIDDEN",
+      denied: true,
+      conflict: false,
+    });
+
+    const unavailable = await modelApiApi
+      .saveTenant("t1", SAVE_PAYLOAD, { ifMatch: '"3"', idempotencyKey: "key-3" })
+      .catch((error: unknown) => error);
+    expect(modelApiErrorInfo(unavailable)).toMatchObject({
+      status: 503,
+      code: "UNAVAILABLE",
+      transient: true,
+      denied: false,
+    });
+
+    const keyReused = await modelApiApi
+      .saveTenant("t1", SAVE_PAYLOAD, { ifMatch: '"3"', idempotencyKey: "key-4" })
+      .catch((error: unknown) => error);
+    expect(modelApiErrorInfo(keyReused)).toMatchObject({
+      status: 409,
+      code: "KEY_REUSED",
+      retryableConflict: true,
+      conflict: false,
+    });
+
+    expect(modelApiErrorInfo(new Error("offline"))).toMatchObject({
+      status: 0,
+      code: null,
+      conflict: false,
+      denied: false,
+      transient: true,
+    });
   });
 });
 

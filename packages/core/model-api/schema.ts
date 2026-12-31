@@ -158,6 +158,44 @@ export const ModelApiErrorBodySchema = z
   .loose();
 export type ModelApiErrorBody = z.infer<typeof ModelApiErrorBodySchema>;
 
+/** `PUT /api/tenants/{tid}/model-api` limits object (all positive). */
+export interface ModelApiLimitsInput {
+  max_concurrency: number;
+  max_requests_per_minute: number;
+  max_cost_per_call_micros: number;
+}
+
+/** One profile in the full-save payload (`P` in §3.2). */
+export interface ModelApiProfileInput {
+  id: string;
+  label: string;
+  model: string;
+  steps: string[];
+  enabled: boolean;
+  max_input_bytes: number;
+  max_output_tokens: number;
+  max_cost_per_call_micros: number;
+}
+
+/**
+ * `PUT /api/tenants/{tid}/model-api` full-save payload (§3.2):
+ * `{base_url, environment, egress_permit, limits, default_profiles, profiles}`.
+ * Profiles omitted from the list are soft-deleted by the server.
+ */
+export interface TenantModelApiSavePayload {
+  base_url: string;
+  environment: string;
+  egress_permit: boolean;
+  limits: ModelApiLimitsInput;
+  default_profiles: Record<string, string>;
+  profiles: ModelApiProfileInput[];
+}
+
+/** `PUT /api/tenants/{tid}/model-api/state` payload (§3.2). */
+export interface TenantModelApiStatePayload {
+  enabled: boolean;
+}
+
 export function emptyTenantModelApiView(): TenantModelApiView {
   return {
     configured: false,
