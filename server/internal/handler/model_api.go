@@ -343,11 +343,50 @@ type modelConfigRoot struct {
 	Rev              int64
 	Generation       int64
 	PolicyDigest     string
+	RotationPending  bool
+}
+
+// modelConfigRootMinimal holds only scalar root fields (plus raw JSONB) so a
+// disable can proceed without parsing or validating an older corrupted
+// projection.
+type modelConfigRootMinimal struct {
+	BaseURL         string
+	Environment     string
+	EgressPermit    bool
+	Enabled         bool
+	LimitsRaw       []byte
+	DefaultsRaw     []byte
+	SecretVersion   string
+	Rev             int64
+	Generation      int64
+	PolicyDigest    string
+	RotationPending bool
 }
 
 type modelConfigState struct {
 	root     *modelConfigRoot
 	profiles []modelapi.Profile
+}
+
+func loadModelConfigRootMinimal(ctx context.Context, q dbExecutor, tenantID string) (*modelConfigRootMinimal, error) {
+	var root modelConfigRootMinimal
+	err := q.QueryRow(ctx, `
+		SELECT base_url, environment, egress_permit, enabled, limits, default_profiles,
+		       COALESCE(secret_version::text,''), rev, generation, policy_digest, rotation_pending
+		FROM tenant_model_config
+		WHERE tenant_id=$1::uuid
+	`, tenantID).Scan(
+		&root.BaseURL, &root.Environment, &root.EgressPermit, &root.Enabled,
+		&root.LimitsRaw, &root.DefaultsRaw, &root.SecretVersion, &root.Rev,
+		&root.Generation, &root.PolicyDigest, &root.RotationPending,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &root, nil
 }
 
 func loadModelConfigState(ctx context.Context, q dbExecutor, tenantID string) (*modelConfigState, error) {
@@ -357,12 +396,13 @@ func loadModelConfigState(ctx context.Context, q dbExecutor, tenantID string) (*
 	var secretVersion string
 	err := q.QueryRow(ctx, `
 		SELECT base_url, environment, egress_permit, enabled, limits, default_profiles,
-		       COALESCE(secret_version::text,''), rev, generation, policy_digest
+		       COALESCE(secret_version::text,''), rev, generation, policy_digest, rotation_pending
 		FROM tenant_model_config
 		WHERE tenant_id=$1::uuid
 	`, tenantID).Scan(
 		&root.BaseURL, &root.Environment, &root.EgressPermit, &root.Enabled,
 		&limitsRaw, &defaultsRaw, &secretVersion, &root.Rev, &root.Generation, &root.PolicyDigest,
+		&root.RotationPending,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		state.profiles = []modelapi.Profile{}
@@ -453,6 +493,9 @@ func (s *modelConfigState) availability() (bool, *modelapi.Reason) {
 	}
 	if !s.root.Enabled {
 		return false, modelapi.ReasonPtr(modelapi.ReasonDisabled)
+	}
+	if s.root.RotationPending {
+		return false, modelapi.ReasonPtr(modelapi.ReasonPolicyDenied)
 	}
 	if !s.root.EgressPermit {
 		return false, modelapi.ReasonPtr(modelapi.ReasonPolicyDenied)
@@ -584,6 +627,24 @@ func loadWorkspaceModelChoices(ctx context.Context, q dbExecutor, tenantID, work
 	return choiceRev, choices, nil
 }
 
+// runModelAPIRead runs a model API read on one read-only REPEATABLE READ
+// snapshot so every row in one GET response describes the same committed
+// revision and generation.
+func (h *Handler) runModelAPIRead(ctx context.Context, fn func(q dbExecutor) error) error {
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // GetTenantModelAPI serves GET /api/tenants/{tid}/model-api.
 func (h *Handler) GetTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 	requestID := requestID(r)
@@ -593,19 +654,22 @@ func (h *Handler) GetTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 		writeModelAPIError(w, requestID, ce)
 		return
 	}
-	state, err := loadModelConfigState(r.Context(), h.DB, res.TenantID)
+	ctx := r.Context()
+	var resp modelapi.TenantConfigResponse
+	readRev := int64(0)
+	err := h.runModelAPIRead(ctx, func(q dbExecutor) error {
+		state, err := loadModelConfigState(ctx, q, res.TenantID)
+		if err != nil {
+			return err
+		}
+		resp = state.tenantResponse()
+		readRev = resp.Rev
+		return modelapi.ValidateTenantConfigResponse(resp)
+	})
 	if err != nil {
 		slog.Error("model api: load tenant config failed", "error", err)
 		ce := modelAPIDependencyUnavailable()
-		h.recordTenantModelAPIFailure(r, requestID, res, modelAPIActionTenantReadFail, 0, ce)
-		writeModelAPIError(w, requestID, ce)
-		return
-	}
-	resp := state.tenantResponse()
-	if err := modelapi.ValidateTenantConfigResponse(resp); err != nil {
-		slog.Error("model api: invalid tenant config projection", "error", err)
-		ce := modelAPIDependencyUnavailable()
-		h.recordTenantModelAPIFailure(r, requestID, res, modelAPIActionTenantReadFail, resp.Rev, ce)
+		h.recordTenantModelAPIFailure(r, requestID, res, modelAPIActionTenantReadFail, readRev, ce)
 		writeModelAPIError(w, requestID, ce)
 		return
 	}
@@ -622,31 +686,29 @@ func (h *Handler) GetWorkspaceModelAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	state, err := loadModelConfigState(ctx, h.DB, res.TenantID)
+	var resp modelapi.WorkspaceConfigResponse
+	readRev := int64(0)
+	err := h.runModelAPIRead(ctx, func(q dbExecutor) error {
+		state, err := loadModelConfigState(ctx, q, res.TenantID)
+		if err != nil {
+			return err
+		}
+		var choiceRev int64
+		choices := map[string]string{}
+		if state.root != nil {
+			choiceRev, choices, err = loadWorkspaceModelChoices(ctx, q, res.TenantID, res.WorkspaceID)
+			if err != nil {
+				return err
+			}
+		}
+		resp = state.workspaceResponse(choiceRev, choices)
+		readRev = resp.Rev
+		return modelapi.ValidateWorkspaceConfigResponse(resp)
+	})
 	if err != nil {
 		slog.Error("model api: load workspace config failed", "error", err)
 		ce := modelAPIDependencyUnavailable()
-		h.recordWorkspaceModelAPIFailure(r, requestID, res, 0, ce)
-		writeModelAPIError(w, requestID, ce)
-		return
-	}
-	var choiceRev int64
-	choices := map[string]string{}
-	if state.root != nil {
-		choiceRev, choices, err = loadWorkspaceModelChoices(ctx, h.DB, res.TenantID, res.WorkspaceID)
-		if err != nil {
-			slog.Error("model api: load workspace choices failed", "error", err)
-			ce := modelAPIDependencyUnavailable()
-			h.recordWorkspaceModelAPIFailure(r, requestID, res, 0, ce)
-			writeModelAPIError(w, requestID, ce)
-			return
-		}
-	}
-	resp := state.workspaceResponse(choiceRev, choices)
-	if err := modelapi.ValidateWorkspaceConfigResponse(resp); err != nil {
-		slog.Error("model api: invalid workspace config projection", "error", err)
-		ce := modelAPIDependencyUnavailable()
-		h.recordWorkspaceModelAPIFailure(r, requestID, res, resp.Rev, ce)
+		h.recordWorkspaceModelAPIFailure(r, requestID, res, readRev, ce)
 		writeModelAPIError(w, requestID, ce)
 		return
 	}
@@ -839,6 +901,37 @@ func modelConfigDigest(baseURL, environment string, egressPermit, enabled bool, 
 		Limits:          limits,
 		DefaultProfiles: defaults,
 		Profiles:        profiles,
+		SecretVersion:   secretVersion,
+		PolicyDigest:    policyDigest,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func modelConfigRawDigest(baseURL, environment string, egressPermit, enabled bool, limitsRaw, defaultsRaw []byte, secretVersion, policyDigest string) string {
+	if len(limitsRaw) == 0 {
+		limitsRaw = []byte("null")
+	}
+	if len(defaultsRaw) == 0 {
+		defaultsRaw = []byte("null")
+	}
+	payload := struct {
+		BaseURL         string          `json:"base_url"`
+		Environment     string          `json:"environment"`
+		EgressPermit    bool            `json:"egress_permit"`
+		Enabled         bool            `json:"enabled"`
+		Limits          json.RawMessage `json:"limits"`
+		DefaultProfiles json.RawMessage `json:"default_profiles"`
+		SecretVersion   string          `json:"secret_version"`
+		PolicyDigest    string          `json:"policy_digest"`
+	}{
+		BaseURL:         baseURL,
+		Environment:     environment,
+		EgressPermit:    egressPermit,
+		Enabled:         enabled,
+		Limits:          json.RawMessage(limitsRaw),
+		DefaultProfiles: json.RawMessage(defaultsRaw),
 		SecretVersion:   secretVersion,
 		PolicyDigest:    policyDigest,
 	}
@@ -1256,8 +1349,7 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 				base_url=$2, environment=$3, egress_permit=$4, enabled=$5,
 				limits=$6::jsonb, default_profiles=$7::jsonb, secret_version=$8::uuid,
 				rev=$9, generation=nextval('tenant_model_generation_seq'),
-				digest=$10, updated_at=now(), updated_by=$11::uuid,
-				rotation_pending = CASE WHEN $8::uuid IS NULL THEN false ELSE rotation_pending END
+				digest=$10, updated_at=now(), updated_by=$11::uuid
 			WHERE tenant_id=$1::uuid
 		`, res.TenantID, req.BaseURL, req.Environment, req.EgressPermit, effectiveEnabled,
 			string(limitsJSON), string(defaultsJSON), secretParam, newRev, newDigest, res.Actor.UserID)
@@ -1333,9 +1425,11 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 // PutTenantModelAPIState serves PUT /api/tenants/{tid}/model-api/state. It
 // independently enables or disables an existing tenant model config with the
 // same idempotency, precondition, lock-order and audit rules as PUT T.
-// Disabling never depends on the old configuration being semantically valid
-// or on the credential being online; enabling requires an egress permit and a
-// complete default profile for every supported step.
+// Disabling never depends on the old configuration being semantically valid:
+// it reads only minimal root fields, commits the disable atomically, and then
+// returns the latest T projection or a safe 503 if that projection cannot be
+// rendered. Enabling requires an egress permit, no pending credential rotation
+// and a complete default profile for every supported step.
 func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request) {
 	requestID := requestID(r)
 	res, ce := h.authorizeModelAPITenantAdmin(r)
@@ -1413,15 +1507,15 @@ func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	state, err := loadModelConfigState(ctx, tx, res.TenantID)
+	root, err := loadModelConfigRootMinimal(ctx, tx, res.TenantID)
 	if err != nil {
-		slog.Error("model api: load existing config failed", "error", err)
+		slog.Error("model api: load minimal state root failed", "error", err)
 		fail(0, modelAPIDependencyUnavailable())
 		return
 	}
 	currentRev := int64(0)
-	if state.root != nil {
-		currentRev = state.root.Rev
+	if root != nil {
+		currentRev = root.Rev
 	}
 
 	switch outcome, resultVersion, cmdCE := resolveModelAPICommand(cmdRecord, requestDigest); outcome {
@@ -1432,15 +1526,23 @@ func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request)
 		fail(currentRev, cmdCE)
 		return
 	case modelAPICommandReplay:
-		resp := state.tenantResponse()
-		if verifyErr := modelapi.ValidateTenantConfigResponse(resp); verifyErr != nil {
-			slog.Error("model api: invalid replayed state projection", "error", verifyErr)
-			fail(currentRev, modelAPIDependencyUnavailable())
-			return
+		state, loadErr := loadModelConfigState(ctx, tx, res.TenantID)
+		if loadErr == nil {
+			resp := state.tenantResponse()
+			if verifyErr := modelapi.ValidateTenantConfigResponse(resp); verifyErr == nil {
+				_ = tx.Rollback(ctx)
+				done = true
+				writeModelAPITenantPutSuccess(w, http.StatusOK, resp, resultVersion)
+				return
+			} else {
+				slog.Error("model api: invalid replayed state projection", "error", verifyErr)
+			}
+		} else {
+			slog.Error("model api: unreadable replayed state projection", "error", loadErr)
 		}
 		_ = tx.Rollback(ctx)
 		done = true
-		writeModelAPITenantPutSuccess(w, http.StatusOK, resp, resultVersion)
+		writeModelAPIError(w, requestID, modelAPIDependencyUnavailable())
 		return
 	}
 
@@ -1453,12 +1555,16 @@ func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request)
 		reject(currentRev, modelAPIError(modelapi.CodeRevConflict, modelapi.ReasonPtr(modelapi.ReasonStale), "", "resource version does not match If-Match"))
 		return
 	}
-	if state.root == nil {
+	if root == nil {
 		reject(currentRev, modelAPIError(modelapi.CodeInvalidConfig, modelapi.ReasonPtr(modelapi.ReasonMissing), "enabled", "tenant model config is not configured"))
 		return
 	}
+	if req.Enabled && root.RotationPending {
+		reject(currentRev, modelAPIError(modelapi.CodeInvalidConfig, modelapi.ReasonPtr(modelapi.ReasonPolicyDenied), "enabled", "enabling is blocked while credential rotation is pending"))
+		return
+	}
 
-	if req.Enabled == state.root.Enabled {
+	if req.Enabled == root.Enabled {
 		if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantStateRouteScope, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &currentRev); err != nil {
 			slog.Error("model api: record state noop command failed", "error", err)
 			fail(currentRev, modelAPIDependencyUnavailable())
@@ -1471,7 +1577,13 @@ func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request)
 			fail(currentRev, modelAPIDependencyUnavailable())
 			return
 		}
-		resp := state.tenantResponse()
+		newState, err := loadModelConfigState(ctx, tx, res.TenantID)
+		if err != nil {
+			slog.Error("model api: reload state noop projection failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		resp := newState.tenantResponse()
 		if err := modelapi.ValidateTenantConfigResponse(resp); err != nil {
 			slog.Error("model api: invalid noop state projection", "error", err)
 			fail(currentRev, modelAPIDependencyUnavailable())
@@ -1487,7 +1599,19 @@ func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if root.Rev >= modelapi.MaxSafeInteger {
+		reject(currentRev, modelAPIError(modelapi.CodeUnavailable, nil, "", "config revision limit reached"))
+		return
+	}
+	newRev := root.Rev + 1
+
 	if req.Enabled {
+		state, err := loadModelConfigState(ctx, tx, res.TenantID)
+		if err != nil {
+			slog.Error("model api: load state for enable failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
 		if !state.root.EgressPermit {
 			reject(currentRev, modelAPIError(modelapi.CodeInvalidConfig, modelapi.ReasonPtr(modelapi.ReasonPolicyDenied), "enabled", "enabling requires an egress permit"))
 			return
@@ -1496,60 +1620,121 @@ func (h *Handler) PutTenantModelAPIState(w http.ResponseWriter, r *http.Request)
 			reject(currentRev, modelAPIError(modelapi.CodeInvalidConfig, modelapi.ReasonPtr(modelapi.ReasonInvalid), "default_profiles", "enabling requires a complete default profile for every supported step"))
 			return
 		}
-	}
-
-	if state.root.Rev >= modelapi.MaxSafeInteger {
-		reject(currentRev, modelAPIError(modelapi.CodeUnavailable, nil, "", "config revision limit reached"))
+		newDigest := modelConfigDigest(state.root.BaseURL, state.root.Environment, state.root.EgressPermit, true,
+			state.root.Limits, state.root.DefaultProfiles, state.profiles, state.root.SecretVersion, state.root.PolicyDigest)
+		_, err = tx.Exec(ctx, `
+			UPDATE tenant_model_config SET
+				enabled=true, rev=$2, generation=nextval('tenant_model_generation_seq'),
+				digest=$3, updated_at=now(), updated_by=$4::uuid
+			WHERE tenant_id=$1::uuid
+		`, res.TenantID, newRev, newDigest, res.Actor.UserID)
+		if err != nil {
+			slog.Error("model api: update tenant config state failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		if err := insertModelOutbox(ctx, tx, res.TenantID, newRev, modelAPIOutboxKindUpdated); err != nil {
+			slog.Error("model api: insert state outbox failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantStateRouteScope, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &newRev); err != nil {
+			slog.Error("model api: record state command failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		ev := modelConfigAuditEvent(res.TenantID, modelAPIActionStateUpdated, res.Actor, currentRev, newRev, []string{"enabled"})
+		ev.RequestID = requestID
+		if err := recordAudit(ctx, tx, r, ev); err != nil {
+			slog.Error("model api: audit state update failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		newState, err := loadModelConfigState(ctx, tx, res.TenantID)
+		if err != nil {
+			slog.Error("model api: reload state config failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		resp := newState.tenantResponse()
+		if err := modelapi.ValidateTenantConfigResponse(resp); err != nil {
+			slog.Error("model api: invalid saved state projection", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			slog.Error("model api: commit state config failed", "error", err)
+			fail(currentRev, modelAPIDependencyUnavailable())
+			return
+		}
+		done = true
+		writeModelAPITenantPutSuccess(w, http.StatusOK, resp, newRev)
 		return
 	}
-	newRev := state.root.Rev + 1
-	newDigest := modelConfigDigest(state.root.BaseURL, state.root.Environment, state.root.EgressPermit, req.Enabled,
-		state.root.Limits, state.root.DefaultProfiles, state.profiles, state.root.SecretVersion, state.root.PolicyDigest)
+
+	// Disable path: do not parse or validate the old projection before or
+	// after the atomic write. A best-effort full load is used only for the
+	// stored digest and response rendering when it happens to be readable.
+	newDigest := ""
+	if state, loadErr := loadModelConfigState(ctx, tx, res.TenantID); loadErr == nil && state.root != nil {
+		newDigest = modelConfigDigest(state.root.BaseURL, state.root.Environment, state.root.EgressPermit, false,
+			state.root.Limits, state.root.DefaultProfiles, state.profiles, state.root.SecretVersion, state.root.PolicyDigest)
+	} else {
+		if loadErr != nil {
+			slog.Warn("model api: disable with unreadable old projection", "error", loadErr)
+		}
+		newDigest = modelConfigRawDigest(root.BaseURL, root.Environment, root.EgressPermit, false,
+			root.LimitsRaw, root.DefaultsRaw, root.SecretVersion, root.PolicyDigest)
+	}
 	_, err = tx.Exec(ctx, `
 		UPDATE tenant_model_config SET
-			enabled=$2, rev=$3, generation=nextval('tenant_model_generation_seq'),
-			digest=$4, updated_at=now(), updated_by=$5::uuid
+			enabled=false, rev=$2, generation=nextval('tenant_model_generation_seq'),
+			digest=$3, updated_at=now(), updated_by=$4::uuid
 		WHERE tenant_id=$1::uuid
-	`, res.TenantID, req.Enabled, newRev, newDigest, res.Actor.UserID)
+	`, res.TenantID, newRev, newDigest, res.Actor.UserID)
 	if err != nil {
-		slog.Error("model api: update tenant config state failed", "error", err)
+		slog.Error("model api: update tenant config disable failed", "error", err)
 		fail(currentRev, modelAPIDependencyUnavailable())
 		return
 	}
 	if err := insertModelOutbox(ctx, tx, res.TenantID, newRev, modelAPIOutboxKindUpdated); err != nil {
-		slog.Error("model api: insert state outbox failed", "error", err)
+		slog.Error("model api: insert disable outbox failed", "error", err)
 		fail(currentRev, modelAPIDependencyUnavailable())
 		return
 	}
 	if err := upsertModelCommand(ctx, tx, res.TenantID, res.Actor.UserID, modelAPITenantStateRouteScope, idemKey, requestDigest, modelapi.CommandStatusSucceeded, &newRev); err != nil {
-		slog.Error("model api: record state command failed", "error", err)
+		slog.Error("model api: record disable command failed", "error", err)
 		fail(currentRev, modelAPIDependencyUnavailable())
 		return
 	}
 	ev := modelConfigAuditEvent(res.TenantID, modelAPIActionStateUpdated, res.Actor, currentRev, newRev, []string{"enabled"})
 	ev.RequestID = requestID
 	if err := recordAudit(ctx, tx, r, ev); err != nil {
-		slog.Error("model api: audit state update failed", "error", err)
+		slog.Error("model api: audit disable state update failed", "error", err)
 		fail(currentRev, modelAPIDependencyUnavailable())
 		return
 	}
-	newState, err := loadModelConfigState(ctx, tx, res.TenantID)
-	if err != nil {
-		slog.Error("model api: reload state config failed", "error", err)
-		fail(currentRev, modelAPIDependencyUnavailable())
-		return
-	}
-	resp := newState.tenantResponse()
-	if err := modelapi.ValidateTenantConfigResponse(resp); err != nil {
-		slog.Error("model api: invalid saved state projection", "error", err)
-		fail(currentRev, modelAPIDependencyUnavailable())
-		return
+	var resp modelapi.TenantConfigResponse
+	projectionOK := false
+	if newState, loadErr := loadModelConfigState(ctx, tx, res.TenantID); loadErr != nil {
+		slog.Error("model api: disabled config projection unreadable", "error", loadErr)
+	} else {
+		resp = newState.tenantResponse()
+		if verifyErr := modelapi.ValidateTenantConfigResponse(resp); verifyErr != nil {
+			slog.Error("model api: disabled config projection invalid", "error", verifyErr)
+		} else {
+			projectionOK = true
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		slog.Error("model api: commit state config failed", "error", err)
+		slog.Error("model api: commit disable config failed", "error", err)
 		fail(currentRev, modelAPIDependencyUnavailable())
 		return
 	}
 	done = true
-	writeModelAPITenantPutSuccess(w, http.StatusOK, resp, resp.Rev)
+	if !projectionOK {
+		writeModelAPIError(w, requestID, modelAPIDependencyUnavailable())
+		return
+	}
+	writeModelAPITenantPutSuccess(w, http.StatusOK, resp, newRev)
 }

@@ -10,9 +10,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/modelapi"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
@@ -103,9 +107,11 @@ func bsAuditRows(t *testing.T, tenantID, action, result string) []bsAuditRow {
 	t.Helper()
 	rows, err := testPool.Query(context.Background(), `
 		SELECT action, result, COALESCE(reason_code,''), metadata::text,
-		       actor_type, COALESCE(actor_id::text,''), target_type, COALESCE(target_id::text,''), COALESCE(request_id,'')
+		       actor_type, COALESCE(actor_id::text,''), target_type, COALESCE(target_id::text,''),
+		       COALESCE(request_id,''), occurred_at
 		FROM audit_event
 		WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result=$3
+		ORDER BY occurred_at, id
 	`, tenantID, action, result)
 	if err != nil {
 		t.Fatalf("query audit rows: %v", err)
@@ -115,13 +121,44 @@ func bsAuditRows(t *testing.T, tenantID, action, result string) []bsAuditRow {
 	for rows.Next() {
 		var row bsAuditRow
 		if err := rows.Scan(&row.Action, &row.Result, &row.ReasonCode, &row.Metadata,
-			&row.ActorType, &row.ActorID, &row.TargetType, &row.TargetID, &row.RequestID); err != nil {
+			&row.ActorType, &row.ActorID, &row.TargetType, &row.TargetID, &row.RequestID,
+			&row.OccurredAt); err != nil {
 			t.Fatalf("scan audit row: %v", err)
 		}
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate audit rows: %v", err)
+	}
+	return out
+}
+
+func bsAllAuditRows(t *testing.T, tenantID string) []bsAuditRow {
+	t.Helper()
+	rows, err := testPool.Query(context.Background(), `
+		SELECT action, result, COALESCE(reason_code,''), metadata::text,
+		       actor_type, COALESCE(actor_id::text,''), target_type, COALESCE(target_id::text,''),
+		       COALESCE(request_id,''), occurred_at
+		FROM audit_event
+		WHERE tenant_id=$1::uuid AND category='model_api'
+		ORDER BY occurred_at, id
+	`, tenantID)
+	if err != nil {
+		t.Fatalf("query all model api audit rows: %v", err)
+	}
+	defer rows.Close()
+	var out []bsAuditRow
+	for rows.Next() {
+		var row bsAuditRow
+		if err := rows.Scan(&row.Action, &row.Result, &row.ReasonCode, &row.Metadata,
+			&row.ActorType, &row.ActorID, &row.TargetType, &row.TargetID, &row.RequestID,
+			&row.OccurredAt); err != nil {
+			t.Fatalf("scan model api audit row: %v", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate model api audit rows: %v", err)
 	}
 	return out
 }
@@ -136,6 +173,122 @@ type bsAuditRow struct {
 	TargetType string
 	TargetID   string
 	RequestID  string
+	OccurredAt time.Time
+}
+
+func bsAuditPair(actorType, actorID string) string {
+	return actorType + "/" + actorID
+}
+
+type bsCountingRoundTripper struct {
+	next  http.RoundTripper
+	calls *atomic.Int64
+}
+
+func (rt bsCountingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.calls.Add(1)
+	return rt.next.RoundTrip(req)
+}
+
+// bsCountOutboundHTTP records every outbound HTTP request sent through the
+// default transport while the test runs.
+func bsCountOutboundHTTP(t *testing.T) *atomic.Int64 {
+	t.Helper()
+	var calls atomic.Int64
+	prev := http.DefaultTransport
+	http.DefaultTransport = bsCountingRoundTripper{next: prev, calls: &calls}
+	t.Cleanup(func() { http.DefaultTransport = prev })
+	return &calls
+}
+
+// bsAssertAuditSweep checks every model-api audit row of the tenant against the
+// shared envelope contract: actor, timestamp, scope, target, request id,
+// result, change summary and version summary.
+func bsAssertAuditSweep(t *testing.T, tenantID string, startedAt time.Time, wantCount int, allowedActors ...string) []bsAuditRow {
+	t.Helper()
+	rows := bsAllAuditRows(t, tenantID)
+	if len(rows) != wantCount {
+		t.Fatalf("model api audit rows = %d, want %d: %+v", len(rows), wantCount, rows)
+	}
+	allowed := make(map[string]bool, len(allowedActors))
+	for _, pair := range allowedActors {
+		allowed[pair] = true
+	}
+	nowUpper := time.Now().Add(5 * time.Second)
+	for i, row := range rows {
+		if row.Action == "" {
+			t.Fatalf("audit row %d has empty action: %+v", i, row)
+		}
+		switch row.Result {
+		case audit.ResultSuccess, audit.ResultDenied, audit.ResultFailure:
+		default:
+			t.Fatalf("audit row %d has invalid result %q: %+v", i, row.Result, row)
+		}
+		if row.ActorType == "" || !allowed[bsAuditPair(row.ActorType, row.ActorID)] {
+			t.Fatalf("audit row %d actor %s/%s is not allowed %v: %+v", i, row.ActorType, row.ActorID, allowedActors, row)
+		}
+		if row.OccurredAt.IsZero() || row.OccurredAt.Before(startedAt.Add(-time.Second)) || row.OccurredAt.After(nowUpper) {
+			t.Fatalf("audit row %d occurred_at %s outside [%s, %s]", i, row.OccurredAt, startedAt, nowUpper)
+		}
+		if strings.TrimSpace(row.RequestID) == "" {
+			t.Fatalf("audit row %d has empty request_id: %+v", i, row)
+		}
+		if row.TargetType != modelAPITargetTenantConfig || row.TargetID != tenantID {
+			t.Fatalf("audit row %d target = %s/%s, want %s/%s", i, row.TargetType, row.TargetID, modelAPITargetTenantConfig, tenantID)
+		}
+		meta := bsAuditMeta(t, row)
+		if meta["scope"] != "tenant" {
+			t.Fatalf("audit row %d scope = %v, want tenant", i, meta["scope"])
+		}
+		if meta["target"] != modelAPITargetTenantConfig {
+			t.Fatalf("audit row %d metadata target = %v, want %s", i, meta["target"], modelAPITargetTenantConfig)
+		}
+		fields := bsMetaStrings(t, meta, "changed_fields")
+		if got := bsMetaInt(t, meta, "changed_count"); got != int64(len(fields)) {
+			t.Fatalf("audit row %d changed_count = %d, changed_fields = %v", i, got, fields)
+		}
+		before := bsMetaInt(t, meta, "before_version")
+		switch row.Result {
+		case audit.ResultSuccess:
+			if row.ReasonCode != "" {
+				t.Fatalf("audit row %d success has reason_code %q", i, row.ReasonCode)
+			}
+			if _, ok := meta["error_code"]; ok {
+				t.Fatalf("audit row %d success has error_code: %s", i, row.Metadata)
+			}
+			afterRaw, ok := meta["after_version"].(float64)
+			if !ok {
+				t.Fatalf("audit row %d success after_version = %v, want number", i, meta["after_version"])
+			}
+			after := int64(afterRaw)
+			switch row.Action {
+			case modelAPIActionNoop:
+				if len(fields) != 0 || before != after {
+					t.Fatalf("audit row %d noop changed=%v before=%d after=%d", i, fields, before, after)
+				}
+			case modelAPIActionCreated, modelAPIActionUpdated, modelAPIActionStateUpdated:
+				if len(fields) == 0 || after <= before {
+					t.Fatalf("audit row %d %s changed=%v before=%d after=%d", i, row.Action, fields, before, after)
+				}
+			default:
+				t.Fatalf("audit row %d unexpected success action %q", i, row.Action)
+			}
+		case audit.ResultDenied, audit.ResultFailure:
+			if row.ReasonCode == "" {
+				t.Fatalf("audit row %d %s missing reason_code: %+v", i, row.Result, row)
+			}
+			if len(fields) != 0 {
+				t.Fatalf("audit row %d %s has changed_fields %v", i, row.Result, fields)
+			}
+			if got := meta["error_code"]; got != row.ReasonCode {
+				t.Fatalf("audit row %d error_code = %v, want reason_code %q", i, got, row.ReasonCode)
+			}
+			if _, ok := meta["after_version"]; !ok {
+				t.Fatalf("audit row %d missing after_version metadata: %s", i, row.Metadata)
+			}
+		}
+	}
+	return rows
 }
 
 func bsAuditMeta(t *testing.T, row bsAuditRow) map[string]any {
@@ -276,6 +429,7 @@ func bsDecodeRecorder(t *testing.T, body []byte) (modelapi.TenantConfigResponse,
 // write-side parts of MAP-10 C05SB for full-save profile diffing.
 func TestModelAPITenantSaveProfilesDiffAndReadBack(t *testing.T) {
 	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
 	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
 
 	created, _ := bsSaveTenant(t, tenantID, adminID, firstBody, `"0"`, uuid.NewString())
@@ -432,6 +586,7 @@ func TestModelAPITenantSaveProfilesDiffAndReadBack(t *testing.T) {
 	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='success'`, tenantID); got != 3 {
 		t.Fatalf("success audit rows = %d, want 3 (created, updated, noop)", got)
 	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 4, bsAuditPair(audit.ActorUser, adminID))
 }
 
 // TestModelAPIProfileCostLimitChangeOrdering verifies that profile and root
@@ -440,6 +595,7 @@ func TestModelAPITenantSaveProfilesDiffAndReadBack(t *testing.T) {
 // rejected before any write.
 func TestModelAPIProfileCostLimitChangeOrdering(t *testing.T) {
 	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
 	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
 
 	created, _ := bsSaveTenant(t, tenantID, adminID, firstBody, `"0"`, uuid.NewString())
@@ -509,12 +665,15 @@ func TestModelAPIProfileCostLimitChangeOrdering(t *testing.T) {
 	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionPutRejected); got != 3 {
 		t.Fatalf("rejected update audits = %d, want 3", got)
 	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 6, bsAuditPair(audit.ActorUser, adminID))
 }
 
 // TestModelAPIStateEnableDisableGuardsAndAudit covers MAP-12 C06S1 and the
 // state transition parts of MAP-10 C05SB.
 func TestModelAPIStateEnableDisableGuardsAndAudit(t *testing.T) {
 	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
+	outboundCalls := bsCountOutboundHTTP(t)
 	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
 	updateBody := modelAPISample(t, "positive/put_tenant_request.json")
 
@@ -532,6 +691,9 @@ func TestModelAPIStateEnableDisableGuardsAndAudit(t *testing.T) {
 	assertModelAPIHeaders(t, deniedEnable, "")
 	if ce := decodeModelAPIError(t, deniedEnable); ce.Code != modelapi.CodeInvalidConfig || ce.Reason == nil || *ce.Reason != modelapi.ReasonPolicyDenied || ce.Field != "enabled" {
 		t.Fatalf("enable without permit error = %+v", ce)
+	}
+	if got := outboundCalls.Load(); got != 0 {
+		t.Fatalf("outbound HTTP calls after rejected enable = %d, want 0", got)
 	}
 	afterDenied, _ := bsReadTenant(t, tenantID, adminID, `"1"`)
 	if afterDenied.Enabled || afterDenied.Rev != 1 || afterDenied.Generation != baseGen || afterDenied.EgressPermit {
@@ -763,6 +925,11 @@ func TestModelAPIStateEnableDisableGuardsAndAudit(t *testing.T) {
 	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, freshTenant, modelAPIActionStateRejected); got != 1 {
 		t.Fatalf("unconfigured state denial audits = %d, want 1", got)
 	}
+	if got := outboundCalls.Load(); got != 0 {
+		t.Fatalf("outbound HTTP calls during state test = %d, want 0", got)
+	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 15, bsAuditPair(audit.ActorUser, adminID))
+	bsAssertAuditSweep(t, freshTenant, startedAt, 1, bsAuditPair(audit.ActorUser, freshAdmin))
 }
 
 // TestModelAPITenantUpdateAndStatePermissionMatrix covers MAP-04 C03SB: only a
@@ -805,6 +972,7 @@ func TestModelAPITenantUpdateAndStatePermissionMatrix(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tenantID, adminID := newModelAPITenant(t)
+			startedAt := time.Now()
 			// Seed a valid configured tenant as its admin.
 			seed, _ := bsSaveTenant(t, tenantID, adminID, firstBody, `"0"`, uuid.NewString())
 			if seed.Rev != 1 || seed.Enabled {
@@ -834,6 +1002,16 @@ func TestModelAPITenantUpdateAndStatePermissionMatrix(t *testing.T) {
 			if tc.hintMismatch {
 				headers["X-Tenant-ID"] = uuid.NewString()
 			}
+			expectedActorType := audit.ActorUser
+			expectedActorID := targetID
+			if tc.agent {
+				expectedActorType = audit.ActorAgent
+			}
+			if tc.noAuth {
+				expectedActorID = ""
+			}
+			allowedActor := bsAuditPair(expectedActorType, expectedActorID)
+			seedActor := bsAuditPair(audit.ActorUser, adminID)
 
 			updateResp := testutil.Call(t, testHandler.PutTenantModelAPI, newTenantModelAPIReq(t, http.MethodPut, modelAPIRequestOptions{
 				userID: targetID, tenantID: tenantID, body: updateBody, ifMatch: `"1"`, idemKey: uuid.NewString(),
@@ -899,6 +1077,7 @@ func TestModelAPITenantUpdateAndStatePermissionMatrix(t *testing.T) {
 				if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND result='denied' AND action IN ($2,$3)`, tenantID, modelAPIActionPutRejected, modelAPIActionStateRejected); got != 0 {
 					t.Fatalf("allowed admin denied audit rows = %d, want 0", got)
 				}
+				bsAssertAuditSweep(t, tenantID, startedAt, 3, seedActor, allowedActor)
 				return
 			}
 
@@ -923,6 +1102,7 @@ func TestModelAPITenantUpdateAndStatePermissionMatrix(t *testing.T) {
 			if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionStateRejected); got != 1 {
 				t.Fatalf("denied state audit rows = %d, want 1", got)
 			}
+			bsAssertAuditSweep(t, tenantID, startedAt, 3, seedActor, allowedActor)
 		})
 	}
 }
@@ -932,6 +1112,7 @@ func TestModelAPITenantUpdateAndStatePermissionMatrix(t *testing.T) {
 // stuck idempotency records.
 func TestModelAPIConcurrentUpdateAndStateConflictSingleWinner(t *testing.T) {
 	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
 	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
 	updateBody := modelAPISample(t, "positive/put_tenant_request.json")
 
@@ -1126,6 +1307,7 @@ func TestModelAPIConcurrentUpdateAndStateConflictSingleWinner(t *testing.T) {
 	if afterAll.Rev != 5 || afterAll.Enabled || afterAll.Generation != rev5.Generation {
 		t.Fatalf("stuck/idempotent state errors changed config: %+v", afterAll)
 	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 10, bsAuditPair(audit.ActorUser, adminID))
 }
 
 func bsInstallAuditFailTrigger(t *testing.T, tenantID string) func() {
@@ -1156,6 +1338,7 @@ func bsInstallAuditFailTrigger(t *testing.T, tenantID string) func() {
 // rollback requirement of MAP-09 C05S.
 func TestModelAPIPutAndStateAuditFailureRollsBack(t *testing.T) {
 	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
 	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
 	updateBody := modelAPISample(t, "positive/put_tenant_request.json")
 
@@ -1284,6 +1467,7 @@ func TestModelAPIPutAndStateAuditFailureRollsBack(t *testing.T) {
 	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionNoop); got != 1 {
 		t.Fatalf("noop success audits = %d, want 1", got)
 	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 4, bsAuditPair(audit.ActorUser, adminID))
 }
 
 func bsStringPtrContains(ptr *modelapi.Reason, want modelapi.Reason) bool {
@@ -1293,6 +1477,7 @@ func bsStringPtrContains(ptr *modelapi.Reason, want modelapi.Reason) bool {
 // TestModelAPIPutErrorsAndAuditContainNoSecretOrReference covers MAP-07 C04SB.
 func TestModelAPIPutErrorsAndAuditContainNoSecretOrReference(t *testing.T) {
 	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
 	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
 	updateBody := modelAPISample(t, "positive/put_tenant_request.json")
 	fakeSecret := "sk-fake-bs-secret-value-" + uuid.NewString()[:8]
@@ -1551,4 +1736,571 @@ func TestModelAPIPutErrorsAndAuditContainNoSecretOrReference(t *testing.T) {
 	if scanned < 8 {
 		t.Fatalf("scanned only %d audit rows, expected success and rejection coverage", scanned)
 	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 11, bsAuditPair(audit.ActorUser, adminID))
+}
+
+type bsSnapshotHook struct {
+	once  sync.Once
+	after func() error
+	hits  atomic.Int64
+	err   error
+}
+
+func (h *bsSnapshotHook) run() error {
+	h.hits.Add(1)
+	h.err = h.after()
+	return h.err
+}
+
+type bsHookTxStarter struct {
+	inner txStarter
+	hook  *bsSnapshotHook
+}
+
+func (s *bsHookTxStarter) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.inner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &bsHookTx{Tx: tx, hook: s.hook}, nil
+}
+
+type bsHookTx struct {
+	pgx.Tx
+	hook *bsSnapshotHook
+}
+
+func (tx *bsHookTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	row := tx.Tx.QueryRow(ctx, sql, args...)
+	if strings.Contains(sql, "SELECT base_url, environment, egress_permit, enabled, limits, default_profiles,") &&
+		strings.Contains(sql, "FROM tenant_model_config") {
+		return &bsHookRow{inner: row, hook: tx.hook}
+	}
+	return row
+}
+
+type bsHookRow struct {
+	inner pgx.Row
+	hook  *bsSnapshotHook
+}
+
+func (r *bsHookRow) Scan(dest ...any) error {
+	if err := r.inner.Scan(dest...); err != nil {
+		return err
+	}
+	var hookErr error
+	r.hook.once.Do(func() { hookErr = r.hook.run() })
+	return hookErr
+}
+
+func bsSnapshotHandler(after func() error) (*Handler, *bsSnapshotHook) {
+	hook := &bsSnapshotHook{after: after}
+	h := *testHandler
+	h.TxStarter = &bsHookTxStarter{inner: testHandler.TxStarter, hook: hook}
+	return &h, hook
+}
+
+func bsSnapshotSideTx(after func(ctx context.Context, tx pgx.Tx) error) func() error {
+	return func() error {
+		ctx := context.Background()
+		tx, err := testPool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := after(ctx, tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+}
+
+// TestModelAPIGetSnapshotsUseSingleVersion blocks the read snapshot after the
+// root row is read, commits a later version from another transaction, and
+// verifies the response is still one committed version with no mixed fields.
+func TestModelAPIGetSnapshotsUseSingleVersion(t *testing.T) {
+	t.Run("tenant", func(t *testing.T) {
+		tenantID, adminID := newModelAPITenant(t)
+		startedAt := time.Now()
+		body := modelAPISample(t, "positive/put_tenant_request.json")
+		seed, _ := bsSaveTenant(t, tenantID, adminID, body, `"0"`, uuid.NewString())
+		if seed.Rev != 1 {
+			t.Fatalf("seed rev = %d, want 1", seed.Rev)
+		}
+		hook, hookState := bsSnapshotHandler(bsSnapshotSideTx(func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `
+				UPDATE tenant_model_config SET
+					rev=2, generation=nextval('tenant_model_generation_seq'),
+					base_url='https://models2.example.com/v1', environment='staging',
+					limits=$2::jsonb, default_profiles=$3::jsonb, updated_at=now()
+				WHERE tenant_id=$1::uuid
+			`, tenantID,
+				`{"max_concurrency":9,"max_requests_per_minute":130,"max_cost_per_call_micros":60000}`,
+				`{"epic":"p1","story":"p1","issue":"p1"}`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE tenant_model_profile SET label='Epic drafting rev2', steps=ARRAY['epic','story','issue']::text[]
+				WHERE tenant_id=$1::uuid AND id='p1'
+			`, tenantID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE tenant_model_profile SET label='Issue drafting rev2'
+				WHERE tenant_id=$1::uuid AND id='p2'
+			`, tenantID)
+			return err
+		}))
+		snapResp := testutil.Call(t, hook.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, snapResp, `"1"`)
+		var snap modelapi.TenantConfigResponse
+		snapResp.JSON(&snap)
+		if err := modelapi.ValidateTenantConfigResponse(snap); err != nil {
+			t.Fatalf("snapshot T projection invalid: %v", err)
+		}
+		if hookState.err != nil || hookState.hits.Load() != 1 {
+			t.Fatalf("snapshot hook err=%v hits=%d, want nil/1", hookState.err, hookState.hits.Load())
+		}
+		if !reflect.DeepEqual(snap, seed) {
+			t.Fatalf("snapshot T mixed versions: got %+v, want %+v", snap, seed)
+		}
+		newCfg, _ := bsReadTenant(t, tenantID, adminID, `"2"`)
+		if newCfg.Rev != 2 || newCfg.Generation <= seed.Generation ||
+			newCfg.BaseURL != "https://models2.example.com/v1" || newCfg.Environment != "staging" ||
+			newCfg.Limits == nil || newCfg.Limits.MaxConcurrency != 9 || newCfg.Limits.MaxRequestsPerMinute != 130 ||
+			!reflect.DeepEqual(newCfg.DefaultProfiles, map[string]string{"epic": "p1", "story": "p1", "issue": "p1"}) {
+			t.Fatalf("post-snapshot T projection = %+v", newCfg)
+		}
+		if len(newCfg.Profiles) != 2 || newCfg.Profiles[0].Label != "Epic drafting rev2" ||
+			!reflect.DeepEqual(newCfg.Profiles[0].Steps, []string{"epic", "story", "issue"}) ||
+			newCfg.Profiles[1].Label != "Issue drafting rev2" {
+			t.Fatalf("post-snapshot T profiles = %+v", newCfg.Profiles)
+		}
+		bsAssertAuditSweep(t, tenantID, startedAt, 1, bsAuditPair(audit.ActorUser, adminID))
+	})
+
+	t.Run("workspace", func(t *testing.T) {
+		tenantID, adminID := newModelAPITenant(t)
+		startedAt := time.Now()
+		body := modelAPISample(t, "positive/put_tenant_request.json")
+		if seed, _ := bsSaveTenant(t, tenantID, adminID, body, `"0"`, uuid.NewString()); seed.Rev != 1 {
+			t.Fatalf("seed rev = %d, want 1", seed.Rev)
+		}
+		wsID := newModelAPIWorkspace(t, tenantID, "ws-snapshot", map[string]string{adminID: "owner"})
+		if _, err := testPool.Exec(context.Background(), `
+			INSERT INTO workspace_model_choice (tenant_id, workspace_id, choice_rev, updated_by)
+			VALUES ($1::uuid, $2::uuid, 1, $3::uuid)
+		`, tenantID, wsID, adminID); err != nil {
+			t.Fatalf("insert workspace choice header: %v", err)
+		}
+		if _, err := testPool.Exec(context.Background(), `
+			INSERT INTO workspace_model_choice_item (tenant_id, workspace_id, step, profile_id)
+			VALUES ($1::uuid, $2::uuid, 'epic', 'p1'),
+			       ($1::uuid, $2::uuid, 'story', 'p1'),
+			       ($1::uuid, $2::uuid, 'issue', 'p2')
+		`, tenantID, wsID); err != nil {
+			t.Fatalf("insert workspace choice items: %v", err)
+		}
+		baselineResp := testutil.Call(t, testHandler.GetWorkspaceModelAPI, newWorkspaceModelAPIReq(t, modelAPIRequestOptions{
+			userID: adminID, workspace: wsID,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, baselineResp, `"1-1"`)
+		var baseline modelapi.WorkspaceConfigResponse
+		baselineResp.JSON(&baseline)
+		if err := modelapi.ValidateWorkspaceConfigResponse(baseline); err != nil {
+			t.Fatalf("baseline W projection invalid: %v", err)
+		}
+		if baseline.ChoiceRev != 1 || len(baseline.InvalidSteps) != 0 ||
+			!reflect.DeepEqual(baseline.Choices, map[string]string{"epic": "p1", "story": "p1", "issue": "p2"}) {
+			t.Fatalf("baseline W choices = %+v", baseline)
+		}
+
+		hook, hookState := bsSnapshotHandler(bsSnapshotSideTx(func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `
+				UPDATE tenant_model_config SET
+					rev=2, generation=nextval('tenant_model_generation_seq'),
+					base_url='https://models2.example.com/v1', environment='staging',
+					limits=$2::jsonb, default_profiles=$3::jsonb, updated_at=now()
+				WHERE tenant_id=$1::uuid
+			`, tenantID,
+				`{"max_concurrency":9,"max_requests_per_minute":130,"max_cost_per_call_micros":60000}`,
+				`{"epic":"p1","story":"p1","issue":"p1"}`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE tenant_model_profile SET label='Epic drafting rev2', steps=ARRAY['epic','story','issue']::text[]
+				WHERE tenant_id=$1::uuid AND id='p1'
+			`, tenantID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE tenant_model_profile SET label='Issue drafting rev2'
+				WHERE tenant_id=$1::uuid AND id='p2'
+			`, tenantID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE workspace_model_choice SET choice_rev=2, updated_at=now()
+				WHERE tenant_id=$1::uuid AND workspace_id=$2::uuid
+			`, tenantID, wsID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE workspace_model_choice_item SET profile_id='p2'
+				WHERE tenant_id=$1::uuid AND workspace_id=$2::uuid AND step='epic'
+			`, tenantID, wsID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE workspace_model_choice_item SET profile_id='p1'
+				WHERE tenant_id=$1::uuid AND workspace_id=$2::uuid AND step='issue'
+			`, tenantID, wsID)
+			return err
+		}))
+		snapResp := testutil.Call(t, hook.GetWorkspaceModelAPI, newWorkspaceModelAPIReq(t, modelAPIRequestOptions{
+			userID: adminID, workspace: wsID,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, snapResp, `"1-1"`)
+		var snap modelapi.WorkspaceConfigResponse
+		snapResp.JSON(&snap)
+		if err := modelapi.ValidateWorkspaceConfigResponse(snap); err != nil {
+			t.Fatalf("snapshot W projection invalid: %v", err)
+		}
+		if hookState.err != nil || hookState.hits.Load() != 1 {
+			t.Fatalf("snapshot hook err=%v hits=%d, want nil/1", hookState.err, hookState.hits.Load())
+		}
+		if !reflect.DeepEqual(snap, baseline) {
+			t.Fatalf("snapshot W mixed versions: got %+v, want %+v", snap, baseline)
+		}
+
+		newResp := testutil.Call(t, testHandler.GetWorkspaceModelAPI, newWorkspaceModelAPIReq(t, modelAPIRequestOptions{
+			userID: adminID, workspace: wsID,
+		})).Want(http.StatusOK)
+		assertModelAPIHeaders(t, newResp, `"2-2"`)
+		var newCfg modelapi.WorkspaceConfigResponse
+		newResp.JSON(&newCfg)
+		if err := modelapi.ValidateWorkspaceConfigResponse(newCfg); err != nil {
+			t.Fatalf("post-snapshot W projection invalid: %v", err)
+		}
+		if newCfg.Rev != 2 || newCfg.Generation <= baseline.Generation || newCfg.ChoiceRev != 2 ||
+			newCfg.BaseURL != "https://models2.example.com/v1" || newCfg.Environment != "staging" ||
+			newCfg.Limits == nil || newCfg.Limits.MaxConcurrency != 9 ||
+			!reflect.DeepEqual(newCfg.Choices, map[string]string{"epic": "p2", "story": "p1", "issue": "p1"}) ||
+			!reflect.DeepEqual(newCfg.InvalidSteps, []string{"epic"}) {
+			t.Fatalf("post-snapshot W projection = %+v", newCfg)
+		}
+		if len(newCfg.Profiles) != 2 || newCfg.Profiles[0].Label != "Epic drafting rev2" ||
+			!reflect.DeepEqual(newCfg.Profiles[0].Steps, []string{"epic", "story", "issue"}) ||
+			newCfg.Profiles[1].Label != "Issue drafting rev2" {
+			t.Fatalf("post-snapshot W profiles = %+v", newCfg.Profiles)
+		}
+		bsAssertAuditSweep(t, tenantID, startedAt, 1, bsAuditPair(audit.ActorUser, adminID))
+	})
+}
+
+// TestModelAPIDisableSurvivesCorruptedProjection verifies that disabling reads
+// only minimal root fields, commits atomically even when the old projection is
+// unreadable, returns a safe response, and replays without duplicate effects.
+func TestModelAPIDisableSurvivesCorruptedProjection(t *testing.T) {
+	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
+	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
+	updateBody := modelAPISample(t, "positive/put_tenant_request.json")
+
+	if created, _ := bsSaveTenant(t, tenantID, adminID, firstBody, `"0"`, uuid.NewString()); created.Rev != 1 {
+		t.Fatalf("created rev = %d, want 1", created.Rev)
+	}
+	rev2, _ := bsSaveTenant(t, tenantID, adminID, updateBody, `"1"`, uuid.NewString())
+	rev3, _ := bsPutState(t, tenantID, adminID, true, `"2"`, uuid.NewString())
+	if rev3.Rev != 3 || !rev3.Enabled || rev3.Generation <= rev2.Generation {
+		t.Fatalf("enabled seed config = %+v", rev3)
+	}
+
+	// Corrupt the stored defaults with a non-string value while keeping the
+	// JSONB object satisfied and the legacy projection semantically invalid.
+	if _, err := testPool.Exec(context.Background(), `
+		UPDATE tenant_model_config
+		SET default_profiles='{"epic":{"bad":1},"story":"p1","issue":"p2"}'::jsonb
+		WHERE tenant_id=$1::uuid
+	`, tenantID); err != nil {
+		t.Fatalf("corrupt default_profiles: %v", err)
+	}
+	corruptRead := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID,
+	})).Want(http.StatusServiceUnavailable)
+	assertModelAPIHeaders(t, corruptRead, "")
+	if strings.Contains(corruptRead.Text(), `"configured"`) {
+		t.Fatalf("corrupted GET fabricated a config: %s", corruptRead.Text())
+	}
+	if ce := decodeModelAPIError(t, corruptRead); ce.Code != modelapi.CodeDependencyUnavailable {
+		t.Fatalf("corrupted GET error = %+v", ce)
+	}
+
+	outboxBefore := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID)
+	commandBefore := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID)
+	genBefore := rev3.Generation
+	disableKey := uuid.NewString()
+	disableReq := func() *http.Request {
+		return newTenantModelAPIStateReq(t, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID, body: bsStateBody(false), ifMatch: `"3"`, idemKey: disableKey,
+		})
+	}
+	disableResp := testutil.Call(t, testHandler.PutTenantModelAPIState, disableReq()).Want(http.StatusServiceUnavailable)
+	assertModelAPIHeaders(t, disableResp, "")
+	if strings.Contains(disableResp.Text(), `"configured"`) {
+		t.Fatalf("corrupted disable fabricated a config: %s", disableResp.Text())
+	}
+	if ce := decodeModelAPIError(t, disableResp); ce.Code != modelapi.CodeDependencyUnavailable {
+		t.Fatalf("corrupted disable error = %+v", ce)
+	}
+
+	var enabled bool
+	var rev, generation int64
+	var rotationPending bool
+	if err := testPool.QueryRow(context.Background(), `
+		SELECT enabled, rev, generation, rotation_pending
+		FROM tenant_model_config WHERE tenant_id=$1::uuid
+	`, tenantID).Scan(&enabled, &rev, &generation, &rotationPending); err != nil {
+		t.Fatalf("query disabled config row: %v", err)
+	}
+	if enabled || rev != 4 || generation <= genBefore || rotationPending {
+		t.Fatalf("disabled row enabled=%v rev=%d gen=%d (was %d) pending=%v", enabled, rev, generation, genBefore, rotationPending)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID); got != outboxBefore+1 {
+		t.Fatalf("outbox rows after disable = %d, want %d", got, outboxBefore+1)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid AND workspace_scope='tenant' AND rev=4 AND kind=$2`, tenantID, modelAPIOutboxKindUpdated); got != 1 {
+		t.Fatalf("disable outbox rows at rev4 = %d, want 1", got)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID); got != commandBefore+1 {
+		t.Fatalf("command rows after disable = %d, want %d", got, commandBefore+1)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND route_scope=$3 AND key=$4::uuid AND status='succeeded' AND result_version=4`, tenantID, adminID, modelAPITenantStateRouteScope, disableKey); got != 1 {
+		t.Fatalf("disable command rows = %d, want 1", got)
+	}
+	stateSuccess := bsAuditRows(t, tenantID, modelAPIActionStateUpdated, "success")
+	if len(stateSuccess) != 2 {
+		t.Fatalf("state_updated success audits = %d, want 2 (enable + disable)", len(stateSuccess))
+	}
+	foundDisable := false
+	for _, row := range stateSuccess {
+		meta := bsAuditMeta(t, row)
+		if bsMetaInt(t, meta, "before_version") == 3 && bsMetaInt(t, meta, "after_version") == 4 {
+			foundDisable = true
+			bsAssertChanged(t, row, 3, 4, []string{"enabled"})
+		}
+	}
+	if !foundDisable {
+		t.Fatal("missing corrupted-disable state_updated audit row 3->4")
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='failure'`, tenantID, modelAPIActionStateFailed); got != 0 {
+		t.Fatalf("state_failed audits after committed disable = %d, want 0", got)
+	}
+
+	// Replaying the same key returns the same safe failure without any
+	// duplicate revision, generation, outbox, command or audit row.
+	replayResp := testutil.Call(t, testHandler.PutTenantModelAPIState, disableReq()).Want(http.StatusServiceUnavailable)
+	assertModelAPIHeaders(t, replayResp, "")
+	if ce := decodeModelAPIError(t, replayResp); ce.Code != modelapi.CodeDependencyUnavailable {
+		t.Fatalf("corrupted disable replay error = %+v", ce)
+	}
+	var replayEnabled bool
+	var replayRev, replayGen int64
+	if err := testPool.QueryRow(context.Background(), `
+		SELECT enabled, rev, generation FROM tenant_model_config WHERE tenant_id=$1::uuid
+	`, tenantID).Scan(&replayEnabled, &replayRev, &replayGen); err != nil {
+		t.Fatalf("query config after replay: %v", err)
+	}
+	if replayEnabled || replayRev != 4 || replayGen != generation {
+		t.Fatalf("replay changed disabled row: enabled=%v rev=%d gen=%d want gen %d", replayEnabled, replayRev, replayGen, generation)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID); got != outboxBefore+1 {
+		t.Fatalf("outbox rows after replay = %d, want %d", got, outboxBefore+1)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID); got != commandBefore+1 {
+		t.Fatalf("command rows after replay = %d, want %d", got, commandBefore+1)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionStateUpdated); got != 2 {
+		t.Fatalf("state_updated success audits after replay = %d, want 2", got)
+	}
+
+	// A new key with the old If-Match sees the committed rev4 and is rejected
+	// as stale without mutating anything.
+	staleResp := testutil.Call(t, testHandler.PutTenantModelAPIState, newTenantModelAPIStateReq(t, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID, body: bsStateBody(false), ifMatch: `"3"`, idemKey: uuid.NewString(),
+	})).Want(http.StatusPreconditionFailed)
+	if ce := decodeModelAPIError(t, staleResp); ce.Code != modelapi.CodeRevConflict || ce.Reason == nil || *ce.Reason != modelapi.ReasonStale {
+		t.Fatalf("stale disable error = %+v", ce)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='denied'`, tenantID, modelAPIActionStateRejected); got != 1 {
+		t.Fatalf("state_rejected denied audits = %d, want 1", got)
+	}
+
+	afterRead := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID,
+	})).Want(http.StatusServiceUnavailable)
+	assertModelAPIHeaders(t, afterRead, "")
+	if strings.Contains(afterRead.Text(), `"configured"`) {
+		t.Fatalf("post-disable GET fabricated a config: %s", afterRead.Text())
+	}
+	if ce := decodeModelAPIError(t, afterRead); ce.Code != modelapi.CodeDependencyUnavailable {
+		t.Fatalf("post-disable GET error = %+v", ce)
+	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 7, bsAuditPair(audit.ActorUser, adminID))
+}
+
+// TestModelAPIEnableBlockedWhileRotationPending verifies that pending key
+// rotation blocks enabling under the write lock, ordinary saves preserve the
+// pending marker, and projections report the config unavailable.
+func TestModelAPIEnableBlockedWhileRotationPending(t *testing.T) {
+	tenantID, adminID := newModelAPITenant(t)
+	startedAt := time.Now()
+	firstBody := modelAPISample(t, "positive/put_tenant_first_create_request.json")
+	updateBody := modelAPISample(t, "positive/put_tenant_request.json")
+
+	if created, _ := bsSaveTenant(t, tenantID, adminID, firstBody, `"0"`, uuid.NewString()); created.Rev != 1 {
+		t.Fatalf("created rev = %d, want 1", created.Rev)
+	}
+	rev2, _ := bsSaveTenant(t, tenantID, adminID, updateBody, `"1"`, uuid.NewString())
+	if rev2.Rev != 2 || rev2.Enabled || !rev2.EgressPermit {
+		t.Fatalf("disabled fixture config = %+v", rev2)
+	}
+	oldVersion := uuid.NewString()
+	if _, err := testPool.Exec(context.Background(), `
+		UPDATE tenant_model_config SET secret_version=$2::uuid, rotation_pending=true
+		WHERE tenant_id=$1::uuid
+	`, tenantID, oldVersion); err != nil {
+		t.Fatalf("set pending rotation fixture: %v", err)
+	}
+
+	disabledCfg, _ := bsReadTenant(t, tenantID, adminID, `"2"`)
+	if disabledCfg.Enabled || disabledCfg.Available || !disabledCfg.SecretConfigured ||
+		!bsStringPtrContains(disabledCfg.Reason, modelapi.ReasonDisabled) {
+		t.Fatalf("pending disabled projection = %+v", disabledCfg)
+	}
+	outboxBefore := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID)
+	commandBefore := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID)
+	assertPendingFixture := func(wantRev int64, wantGen int64) {
+		t.Helper()
+		var enabled, pending bool
+		var rev, generation int64
+		var secretVersion string
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT enabled, rev, generation, rotation_pending, COALESCE(secret_version::text,'')
+			FROM tenant_model_config WHERE tenant_id=$1::uuid
+		`, tenantID).Scan(&enabled, &rev, &generation, &pending, &secretVersion); err != nil {
+			t.Fatalf("query pending fixture: %v", err)
+		}
+		if enabled || rev != wantRev || generation != wantGen || !pending || secretVersion != oldVersion {
+			t.Fatalf("pending fixture enabled=%v rev=%d gen=%d wantGen=%d pending=%v secret=%q want=%q",
+				enabled, rev, generation, wantGen, pending, secretVersion, oldVersion)
+		}
+	}
+	assertPendingFixture(2, rev2.Generation)
+
+	enableReq := func(ifMatch, key string) *http.Request {
+		return newTenantModelAPIStateReq(t, modelAPIRequestOptions{
+			userID: adminID, tenantID: tenantID, body: bsStateBody(true), ifMatch: ifMatch, idemKey: key,
+		})
+	}
+	blocked := testutil.Call(t, testHandler.PutTenantModelAPIState, enableReq(`"2"`, uuid.NewString())).Want(http.StatusUnprocessableEntity)
+	assertModelAPIHeaders(t, blocked, "")
+	if ce := decodeModelAPIError(t, blocked); ce.Code != modelapi.CodeInvalidConfig || ce.Reason == nil ||
+		*ce.Reason != modelapi.ReasonPolicyDenied || ce.Field != "enabled" {
+		t.Fatalf("pending enable error = %+v", ce)
+	}
+	assertPendingFixture(2, rev2.Generation)
+	if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID); got != outboxBefore {
+		t.Fatalf("outbox rows after blocked enable = %d, want %d", got, outboxBefore)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID); got != commandBefore {
+		t.Fatalf("command rows after blocked enable = %d, want %d", got, commandBefore)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionStateUpdated); got != 0 {
+		t.Fatalf("state_updated success audits after blocked enable = %d, want 0", got)
+	}
+	rejectedRows := bsAuditRows(t, tenantID, modelAPIActionStateRejected, "denied")
+	if len(rejectedRows) != 1 {
+		t.Fatalf("state_rejected denied audits = %d, want 1", len(rejectedRows))
+	}
+	bsAssertRejectionMeta(t, rejectedRows[0], string(modelapi.CodeInvalidConfig), "enabled", 2)
+
+	// An ordinary profile-label save must preserve rotation_pending and the old
+	// secret reference.
+	profileBody := bsTenantPayload(t, updateBody, func(obj map[string]any) {
+		profiles := obj["profiles"].([]any)
+		profiles[0].(map[string]any)["label"] = "Epic drafting pending rotation"
+		obj["profiles"] = profiles
+	})
+	rev3, _ := bsSaveTenant(t, tenantID, adminID, profileBody, `"2"`, uuid.NewString())
+	if rev3.Rev != 3 || rev3.Enabled || !rev3.SecretConfigured || rev3.Available ||
+		!bsStringPtrContains(rev3.Reason, modelapi.ReasonDisabled) {
+		t.Fatalf("ordinary save under pending rotation = %+v", rev3)
+	}
+	assertPendingFixture(3, rev3.Generation)
+
+	stillBlocked := testutil.Call(t, testHandler.PutTenantModelAPIState, enableReq(`"3"`, uuid.NewString())).Want(http.StatusUnprocessableEntity)
+	assertModelAPIHeaders(t, stillBlocked, "")
+	if ce := decodeModelAPIError(t, stillBlocked); ce.Code != modelapi.CodeInvalidConfig || ce.Reason == nil ||
+		*ce.Reason != modelapi.ReasonPolicyDenied || ce.Field != "enabled" {
+		t.Fatalf("pending enable after save error = %+v", ce)
+	}
+	assertPendingFixture(3, rev3.Generation)
+	if got := modelAPICount(t, `SELECT count(*) FROM model_change_outbox WHERE tenant_id=$1::uuid`, tenantID); got != outboxBefore+1 {
+		t.Fatalf("outbox rows after save/blocked enable = %d, want %d", got, outboxBefore+1)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM model_command WHERE tenant_id=$1::uuid`, tenantID); got != commandBefore+1 {
+		t.Fatalf("command rows after save/blocked enable = %d, want %d", got, commandBefore+1)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND category='model_api' AND action=$2 AND result='success'`, tenantID, modelAPIActionStateUpdated); got != 0 {
+		t.Fatalf("state_updated success audits after save/blocked enable = %d, want 0", got)
+	}
+	rejectedRows = bsAuditRows(t, tenantID, modelAPIActionStateRejected, "denied")
+	if len(rejectedRows) != 2 {
+		t.Fatalf("state_rejected denied audits = %d, want 2", len(rejectedRows))
+	}
+	bsAssertRejectionMeta(t, rejectedRows[1], string(modelapi.CodeInvalidConfig), "enabled", 3)
+
+	// Temporarily prove the projection itself is unavailable while enabled and
+	// pending (for both T and W), without fabricating a usable config.
+	if _, err := testPool.Exec(context.Background(), `
+		UPDATE tenant_model_config SET enabled=true WHERE tenant_id=$1::uuid
+	`, tenantID); err != nil {
+		t.Fatalf("probe enabled pending state: %v", err)
+	}
+	probeT := testutil.Call(t, testHandler.GetTenantModelAPI, newTenantModelAPIReq(t, http.MethodGet, modelAPIRequestOptions{
+		userID: adminID, tenantID: tenantID,
+	})).Want(http.StatusOK)
+	assertModelAPIHeaders(t, probeT, `"3"`)
+	var probeTCfg modelapi.TenantConfigResponse
+	probeT.JSON(&probeTCfg)
+	if err := modelapi.ValidateTenantConfigResponse(probeTCfg); err != nil {
+		t.Fatalf("pending enabled T projection invalid: %v", err)
+	}
+	if !probeTCfg.Enabled || probeTCfg.Available || !probeTCfg.SecretConfigured ||
+		!bsStringPtrContains(probeTCfg.Reason, modelapi.ReasonPolicyDenied) {
+		t.Fatalf("pending enabled T projection = %+v", probeTCfg)
+	}
+	wsID := newModelAPIWorkspace(t, tenantID, "ws-pending", map[string]string{adminID: "owner"})
+	probeW := testutil.Call(t, testHandler.GetWorkspaceModelAPI, newWorkspaceModelAPIReq(t, modelAPIRequestOptions{
+		userID: adminID, workspace: wsID,
+	})).Want(http.StatusOK)
+	assertModelAPIHeaders(t, probeW, `"3-0"`)
+	var probeWCfg modelapi.WorkspaceConfigResponse
+	probeW.JSON(&probeWCfg)
+	if err := modelapi.ValidateWorkspaceConfigResponse(probeWCfg); err != nil {
+		t.Fatalf("pending enabled W projection invalid: %v", err)
+	}
+	if !probeWCfg.Enabled || probeWCfg.Available ||
+		!bsStringPtrContains(probeWCfg.Reason, modelapi.ReasonPolicyDenied) {
+		t.Fatalf("pending enabled W projection = %+v", probeWCfg)
+	}
+	if _, err := testPool.Exec(context.Background(), `
+		UPDATE tenant_model_config SET enabled=false WHERE tenant_id=$1::uuid
+	`, tenantID); err != nil {
+		t.Fatalf("restore disabled pending fixture: %v", err)
+	}
+	bsAssertAuditSweep(t, tenantID, startedAt, 5, bsAuditPair(audit.ActorUser, adminID))
 }
