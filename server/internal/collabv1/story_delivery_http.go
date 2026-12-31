@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // ---- flexible story request fields ----
@@ -189,6 +190,7 @@ type StoryDeps struct {
 	Templates    TemplateStore
 	Planning     PlanningStore
 	Upstream     StoryIssuePort
+	Tx           PGTxBeginner
 }
 
 type StoryService struct {
@@ -200,6 +202,7 @@ type StoryService struct {
 	Templates    TemplateStore
 	Planning     PlanningStore
 	Upstream     StoryIssuePort
+	Tx           PGTxBeginner
 	Audit        AuditSink
 	Now          func() time.Time
 	authz        *Authorizer
@@ -1360,7 +1363,8 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, storyArchivedError())
 		return
 	}
-	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, PermStoryDispatch, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
+	baselineRec, requirementRec, baseErr := s.loadPinnedBaseline(r.Context(), ident, PermStoryDispatch, epicRec.BaselineID, epicRec.Scope)
+	if baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
 	}
@@ -1410,6 +1414,9 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidField("issue", "issue must be a canonical UUID"))
 		return
 	}
+	wantGenerateIssue := false
+	generateTitle := ""
+	generateDescription := ""
 	if req.GenerateIssue.Set && req.GenerateIssue.Value {
 		if primaryIssueID != "" {
 			WriteError(w, r, ErrInvalidField("issue", "provide either issue or generate_issue"))
@@ -1436,21 +1443,13 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		creator, ok := s.Upstream.(StoryIssueCreator)
-		if !ok || creator == nil {
+		if creator, ok := s.Upstream.(StoryIssueCreator); !ok || creator == nil {
 			WriteError(w, r, ErrInvalidField("issue", "issue creation port is unavailable; enable association-only mode and link an existing issue"))
 			return
 		}
-		created, createErr := creator.CreateUnassignedIssue(r.Context(), current.Scope.TenantID, current.Scope, title, description)
-		if createErr != nil {
-			WriteError(w, r, createErr)
-			return
-		}
-		if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
-			WriteError(w, r, ErrScopeMismatch("generated issue is outside the story scope"))
-			return
-		}
-		primaryIssueID = created.ID
+		wantGenerateIssue = true
+		generateTitle = title
+		generateDescription = description
 	}
 	if req.SubIssues.Set {
 		if req.SubIssues.Invalid || req.SubIssues.Null {
@@ -1499,10 +1498,88 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		}
 		mutation.Stage = stage
 	}
-	mutation.PrimaryIssueID = primaryIssueID
-	updated, err := s.Stories.ApplyDispatch(r.Context(), current.Scope.TenantID, current.ID, meta.Rev, mutation, ident.ActorID(), s.now())
-	if err != nil {
-		WriteError(w, r, err)
+	applyDispatch := func(ctx context.Context) (StoryRecord, *Error) {
+		mutation.PrimaryIssueID = primaryIssueID
+		return s.Stories.ApplyDispatch(ctx, current.Scope.TenantID, current.ID, meta.Rev, mutation, ident.ActorID(), s.now())
+	}
+	var updated StoryRecord
+	var dispatchErr *Error
+	if wantGenerateIssue {
+		creator, ok := s.Upstream.(StoryIssueCreator)
+		if !ok || creator == nil {
+			WriteError(w, r, ErrInvalidField("issue", "issue creation port is unavailable; enable association-only mode and link an existing issue"))
+			return
+		}
+		chain := splitIssueStoryChain{
+			Story: current, EpicID: epicRec.ID, EpicCode: epicRec.Code, EpicTitle: epicRec.Title,
+			EpicRev: epicRec.Rev, EpicBaseID: epicRec.BaselineID, ReqID: requirementRec.ID,
+			ReqTitle: requirementRec.Title, ReqRev: requirementRec.Rev, ReqBaseID: requirementRec.CurrentBaseline,
+			BaseNo: baselineRec.No, BaseTitle: baselineRec.Title, BaseRev: baselineRec.Rev, BaseState: baselineRec.State,
+		}
+		values := splitIssueNodeValues{Description: generateDescription, Criteria: append([]string{}, current.Criteria...)}
+		generatedDescription, descErr := splitBuildIssueDescription(values, chain)
+		if descErr != nil {
+			WriteError(w, r, ErrInvalidField("description", descErr.Message))
+			return
+		}
+		createInTx := func(tx pgx.Tx, txCtx context.Context) (StoryIssue, *Error) {
+			created, createErr := creator.(StoryIssueCreatorTx).CreateUnassignedIssueTx(txCtx, tx, current.Scope.TenantID, ident.ActorID(), current.Scope, generateTitle, generatedDescription)
+			if createErr != nil {
+				return StoryIssue{}, createErr
+			}
+			if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
+				return StoryIssue{}, ErrScopeMismatch("generated issue is outside the story scope")
+			}
+			return created, nil
+		}
+		_, hasTxCreator := creator.(StoryIssueCreatorTx)
+		if hasTxCreator && s.Tx != nil {
+			tx, txErr := s.Tx.Begin(r.Context())
+			if txErr != nil || tx == nil {
+				WriteError(w, r, ErrInternal())
+				return
+			}
+			committed := false
+			defer func() {
+				if !committed {
+					_ = tx.Rollback(context.Background())
+				}
+			}()
+			txCtx := withContextTx(r.Context(), tx)
+			created, createErr := createInTx(tx, txCtx)
+			if createErr != nil {
+				WriteError(w, r, createErr)
+				return
+			}
+			primaryIssueID = created.ID
+			updated, dispatchErr = applyDispatch(txCtx)
+			if dispatchErr != nil {
+				WriteError(w, r, dispatchErr)
+				return
+			}
+			if commitErr := tx.Commit(txCtx); commitErr != nil {
+				WriteError(w, r, ErrInternal())
+				return
+			}
+			committed = true
+		} else {
+			created, createErr := creator.CreateUnassignedIssue(r.Context(), current.Scope.TenantID, ident.ActorID(), current.Scope, generateTitle, generatedDescription)
+			if createErr != nil {
+				WriteError(w, r, createErr)
+				return
+			}
+			if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
+				WriteError(w, r, ErrScopeMismatch("generated issue is outside the story scope"))
+				return
+			}
+			primaryIssueID = created.ID
+			updated, dispatchErr = applyDispatch(r.Context())
+		}
+	} else {
+		updated, dispatchErr = applyDispatch(r.Context())
+	}
+	if dispatchErr != nil {
+		WriteError(w, r, dispatchErr)
 		return
 	}
 	view, viewErr := s.detailView(r.Context(), ident, updated)
@@ -1524,7 +1601,7 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 func storyIssueResourceMeta(issue StoryIssue) *ResourceMeta {
 	return &ResourceMeta{
 		ID: issue.ID, Kind: "issue", Subtype: "issue",
-		Scope: issue.Scope(), State: issue.Status,
+		Scope: issue.Scope(), State: issue.Status, Rev: issue.Rev,
 	}
 }
 

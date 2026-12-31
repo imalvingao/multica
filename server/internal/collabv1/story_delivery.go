@@ -789,6 +789,19 @@ func (s *MemoryStoryStore) ApplyDispatch(_ context.Context, tenantID, storyID st
 	return cloneStoryRecord(current), nil
 }
 
+func (s *MemoryStoryStore) ListIssueLinks(_ context.Context, tenantID, issueID string) ([]WorkLinkRecord, *Error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []WorkLinkRecord{}
+	for _, link := range s.links {
+		if link.Scope.TenantID == tenantID && link.IssueID == issueID {
+			out = append(out, link.clone())
+		}
+	}
+	sortWorkLinkRecords(out)
+	return out, nil
+}
+
 func (s *MemoryStoryStore) ListLinks(_ context.Context, tenantID, storyID string) ([]WorkLinkRecord, *Error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

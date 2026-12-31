@@ -603,6 +603,35 @@ func scanWorkLink(row interface{ Scan(dest ...any) error }) (WorkLinkRecord, err
 	return rec, nil
 }
 
+// ListIssueLinks returns every work_link row that targets one issue, used by
+// the split trace reverse lookup without copying the relation.
+func (s *PGStoryStore) ListIssueLinks(ctx context.Context, tenantID, issueID string) ([]WorkLinkRecord, *Error) {
+	if s == nil || s.db == nil {
+		return nil, ErrInternal()
+	}
+	if !ValidUUID(tenantID) || !ValidUUID(issueID) {
+		return []WorkLinkRecord{}, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+workLinkColumns+` FROM collab.work_link
+		WHERE tenant_id = $1::uuid AND issue_id = $2::uuid ORDER BY created_at ASC, id::text ASC`, tenantID, issueID)
+	if err != nil {
+		return nil, ErrInternal()
+	}
+	defer rows.Close()
+	out := []WorkLinkRecord{}
+	for rows.Next() {
+		rec, scanErr := scanWorkLink(rows)
+		if scanErr != nil {
+			return nil, ErrInternal()
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ErrInternal()
+	}
+	return out, nil
+}
+
 func (s *PGStoryStore) ListLinks(ctx context.Context, tenantID, storyID string) ([]WorkLinkRecord, *Error) {
 	if s == nil || s.db == nil {
 		return nil, ErrInternal()

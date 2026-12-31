@@ -23,6 +23,8 @@ type StoryIssue struct {
 	Title         string
 	Status        string
 	Number        int
+	Code          string
+	Rev           int64
 	AssigneeType  string
 	AssigneeID    string
 	ParentIssueID string
@@ -83,7 +85,15 @@ type StoryIssuePort interface {
 // creates issues when the wired upstream implementation provides this port;
 // otherwise association-only mode is used.
 type StoryIssueCreator interface {
-	CreateUnassignedIssue(ctx context.Context, tenantID string, scope Scope, title, description string) (StoryIssue, *Error)
+	CreateUnassignedIssue(ctx context.Context, tenantID, actorID string, scope Scope, title, description string) (StoryIssue, *Error)
+}
+
+// StoryIssueCreatorTx is the transaction-aware variant of StoryIssueCreator.
+// When wired, legacy generate_issue creates the issue inside the same story
+// dispatch transaction so a later link failure rolls the issue back instead of
+// leaving an unlinked orphan.
+type StoryIssueCreatorTx interface {
+	CreateUnassignedIssueTx(ctx context.Context, tx pgx.Tx, tenantID, actorID string, scope Scope, title, description string) (StoryIssue, *Error)
 }
 
 var upstreamSchemaRe = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
@@ -129,13 +139,15 @@ func (p *PGStoryUpstreamPort) lookupIssueWith(ctx context.Context, db PGExecutor
 		lockClause = " FOR SHARE OF i"
 	}
 	query := fmt.Sprintf(`SELECT i.id::text, w.tenant_id::text, i.workspace_id::text, COALESCE(i.project_id::text, ''),
-		i.title, i.status, i.number, COALESCE(i.assignee_type, ''), COALESCE(i.assignee_id::text, ''), COALESCE(i.parent_issue_id::text, '')
+		i.title, i.status, i.number, COALESCE(NULLIF(w.issue_prefix, ''), 'ISSUE') || '-' || i.number::text,
+		i.revision, COALESCE(i.assignee_type, ''), COALESCE(i.assignee_id::text, ''), COALESCE(i.parent_issue_id::text, '')
 		FROM %s i JOIN %s w ON w.id = i.workspace_id
 		WHERE i.id = $1::uuid AND w.tenant_id = $2::uuid%s`, p.table("issue"), p.table("workspace"), lockClause)
 	var issue StoryIssue
 	err := db.QueryRow(ctx, query, issueID, tenantID).Scan(
 		&issue.ID, &issue.TenantID, &issue.WorkspaceID, &issue.ProjectID,
-		&issue.Title, &issue.Status, &issue.Number, &issue.AssigneeType, &issue.AssigneeID, &issue.ParentIssueID,
+		&issue.Title, &issue.Status, &issue.Number, &issue.Code, &issue.Rev,
+		&issue.AssigneeType, &issue.AssigneeID, &issue.ParentIssueID,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

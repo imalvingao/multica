@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,11 +31,13 @@ func splitTraceKindRank(kind string) int {
 	}
 }
 
-// Trace returns the readable split graph around a requirement, epic or story:
-// the source, its visible downstream epics/stories and the visible ancestor
-// chain. Origins recorded at confirmation are merged with the authoritative
-// relationship rows so legacy and manually created objects are traced without
-// depending on split_origin. Every node is authorized individually;
+// Trace returns the readable split graph around a requirement, epic, story or
+// issue: the source, visible downstream epics/stories/issues and the visible
+// ancestor chain. Origins recorded at confirmation are merged with the
+// authoritative relationship rows so legacy and manually created objects are
+// traced without depending on split_origin. For an issue root the chain runs
+// issue -> work_link -> story -> epic -> requirement, which identifies the
+// fixed baseline pinned by the story. Every node is authorized individually;
 // unauthorized neighbors are omitted rather than leaked.
 func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID, cursor string, limit int, requested Scope) (*SplitTraceResponse, *Error) {
 	if s == nil || s.resolver == nil || s.guard == nil {
@@ -42,8 +45,8 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 	}
 	kind = strings.TrimSpace(kind)
 	sourceID = strings.TrimSpace(sourceID)
-	if kind != SplitSourceRequirement && kind != SplitSourceEpic && kind != SplitSourceStory {
-		return nil, ErrInvalidField("kind", "kind must be requirement, epic or story")
+	if kind != SplitSourceRequirement && kind != SplitSourceEpic && kind != SplitSourceStory && kind != SplitKindIssue {
+		return nil, ErrInvalidField("kind", "kind must be requirement, epic, story or issue")
 	}
 	if sourceID == "" {
 		return nil, ErrInvalidField("id", "id must be a UUID")
@@ -66,15 +69,17 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 	if limit > splitTraceMaxLimit {
 		limit = splitTraceMaxLimit
 	}
-	base, err := s.resolver.LoadBase(ctx, ident, kind, sourceID)
-	if err != nil {
-		if err.Code == CodeNotFound {
-			s.guard.AuditMissingSource(ctx, ident, kind, sourceID)
+	if kind != SplitKindIssue {
+		base, err := s.resolver.LoadBase(ctx, ident, kind, sourceID)
+		if err != nil {
+			if err.Code == CodeNotFound {
+				s.guard.AuditMissingSource(ctx, ident, kind, sourceID)
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	if err := s.guard.AuthorizeSourceRead(ctx, ident, &base, requested); err != nil {
-		return nil, err
+		if err := s.guard.AuthorizeSourceRead(ctx, ident, &base, requested); err != nil {
+			return nil, err
+		}
 	}
 
 	nodes := []SplitTraceNode{}
@@ -179,6 +184,9 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 		updatedAt = story.UpdatedAt
 		// The story root is already authorized through AuthorizeSourceRead.
 		nodes = append(nodes, splitStoryTraceNode(story))
+		if issueErr := s.appendStoryIssueTrace(ctx, ident, story, &nodes, &edges, ""); issueErr != nil {
+			return nil, issueErr
+		}
 		epic, eerr := s.Epics.GetByID(ctx, story.EpicID)
 		if eerr != nil {
 			if eerr.Status >= 500 {
@@ -224,8 +232,113 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 				}
 			}
 		}
+	case SplitKindIssue:
+		if s.Issues == nil || s.Stories == nil {
+			return nil, ErrInternal()
+		}
+		issue, ierr := s.Issues.LookupIssue(ctx, ident.TenantID, sourceID)
+		if ierr != nil {
+			if ierr.Code == CodeNotFound {
+				s.guard.AuditMissingSource(ctx, ident, kind, sourceID)
+			}
+			return nil, ierr
+		}
+		if issue.ID != sourceID || issue.TenantID != ident.TenantID {
+			s.guard.AuditMissingSource(ctx, ident, kind, sourceID)
+			return nil, withNotFoundField(ErrNotFound(), "issue")
+		}
+		if err := s.authorizeTraceIssue(ctx, ident, issue, requested); err != nil {
+			return nil, err
+		}
+		links, linkErr := s.issueLinks(ctx, ident, issue)
+		if linkErr != nil {
+			return nil, linkErr
+		}
+		rootKind := SplitKindIssue
+		hasPrimary := false
+		for _, link := range links {
+			if link.Primary {
+				hasPrimary = true
+				break
+			}
+		}
+		if len(links) > 0 && !hasPrimary {
+			rootKind = SplitKindSubIssue
+		}
+		nodes = append(nodes, splitIssueTraceNode(issue, rootKind))
+		for _, link := range links {
+			story, ok, serr := s.visibleTraceStoryForIssue(ctx, ident, issue, link)
+			if serr != nil {
+				return nil, serr
+			}
+			if !ok {
+				continue
+			}
+			nodes = append(nodes, splitStoryTraceNode(story))
+			edges = append(edges, SplitTraceEdge{
+				From:    splitTraceNodeKey(rootKind, issue.ID),
+				To:      splitTraceNodeKey(SplitKindStory, story.ID),
+				Type:    "work_link",
+				Primary: link.Primary,
+			})
+			if issueErr := s.appendStoryIssueTrace(ctx, ident, story, &nodes, &edges, issue.ID); issueErr != nil {
+				return nil, issueErr
+			}
+			epic, eerr := s.Epics.GetByID(ctx, story.EpicID)
+			if eerr != nil {
+				if eerr.Status >= 500 {
+					return nil, eerr
+				}
+				continue
+			}
+			if epic.Scope.TenantID != ident.TenantID {
+				continue
+			}
+			allowed, authErr := s.resolver.authorizeExistingTarget(ctx, ident, PermEpicRead, epicResourceMeta(epic))
+			if authErr != nil {
+				return nil, authErr
+			}
+			if !allowed {
+				continue
+			}
+			nodes = append(nodes, splitEpicTraceNode(epic))
+			edges = append(edges, SplitTraceEdge{
+				From:    splitTraceNodeKey(SplitKindStory, story.ID),
+				To:      splitTraceNodeKey(SplitKindEpic, epic.ID),
+				Type:    "epic_story",
+				Primary: true,
+			})
+			if storyErr := s.appendEpicStoryTrace(ctx, ident, epic, &nodes, &edges, story.ID); storyErr != nil {
+				return nil, storyErr
+			}
+			if ValidUUID(epic.RequirementID) {
+				req, rerr := s.Requirements.GetByID(ctx, epic.RequirementID)
+				if rerr != nil {
+					if rerr.Status >= 500 {
+						return nil, rerr
+					}
+				} else if req.Scope.TenantID == ident.TenantID {
+					reqAllowed, reqAuthErr := s.resolver.authorizeExistingTarget(ctx, ident, PermRequirementRead, splitRequirementResourceMeta(req))
+					if reqAuthErr != nil {
+						return nil, reqAuthErr
+					}
+					if reqAllowed {
+						updatedAt = req.UpdatedAt
+						nodes = append(nodes, splitRequirementTraceNode(req))
+						edges = append(edges, SplitTraceEdge{
+							From:    splitTraceNodeKey(SplitKindEpic, epic.ID),
+							To:      splitTraceNodeKey(SplitSourceRequirement, req.ID),
+							Type:    "requirement_epic",
+							Primary: true,
+						})
+					}
+				}
+			}
+		}
 	}
 
+	nodes = dedupeTraceNodes(nodes)
+	edges = dedupeTraceEdges(edges)
 	sort.Slice(nodes, func(i, j int) bool {
 		ri, rj := splitTraceKindRank(nodes[i].Kind), splitTraceKindRank(nodes[j].Kind)
 		if ri != rj {
@@ -352,6 +465,169 @@ func splitStoryTraceNode(rec StoryRecord) SplitTraceNode {
 	}
 }
 
+func splitIssueTraceNode(issue StoryIssue, kind string) SplitTraceNode {
+	code := strings.TrimSpace(issue.Code)
+	if code == "" {
+		code = fmt.Sprintf("ISSUE-%d", issue.Number)
+	}
+	return SplitTraceNode{
+		Kind:   kind,
+		ID:     issue.ID,
+		Code:   code,
+		Title:  issue.Title,
+		Rev:    issue.Rev,
+		Status: issue.Status,
+		URL:    "/issues/" + code,
+	}
+}
+
+type splitIssueLinkLister interface {
+	ListIssueLinks(ctx context.Context, tenantID, issueID string) ([]WorkLinkRecord, *Error)
+}
+
+// authorizeTraceIssue authorizes reading the issue root under the story read
+// permission used for execution targets, including any requested scope check.
+func (s *SplitService) authorizeTraceIssue(ctx context.Context, ident Identity, issue StoryIssue, requested Scope) *Error {
+	if s == nil || s.guard == nil || s.guard.Authz == nil {
+		return ErrInternal()
+	}
+	meta := storyIssueResourceMeta(issue)
+	if requested.Kind == "" && requested.TenantID == "" && requested.WorkspaceID == "" && requested.ProjectID == "" {
+		requested = meta.Scope
+	}
+	_, err := s.guard.Authz.AuthorizeObject(ctx, ident, PermStoryRead, requested, meta)
+	return err
+}
+
+// issueLinks returns the authoritative work_link rows for an issue. The
+// relation is read from the existing story_link table rather than copied.
+func (s *SplitService) issueLinks(ctx context.Context, ident Identity, issue StoryIssue) ([]WorkLinkRecord, *Error) {
+	lister, ok := s.Stories.(splitIssueLinkLister)
+	if !ok || lister == nil {
+		return []WorkLinkRecord{}, nil
+	}
+	links, err := lister.ListIssueLinks(ctx, ident.TenantID, issue.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]WorkLinkRecord, 0, len(links))
+	for _, link := range links {
+		if link.Scope.TenantID != ident.TenantID || link.IssueID != issue.ID || !ValidUUID(link.StoryID) {
+			continue
+		}
+		out = append(out, link)
+	}
+	return out, nil
+}
+
+// visibleTraceStoryForIssue loads and authorizes the story behind one issue
+// work_link edge without leaking hidden or out-of-scope stories.
+func (s *SplitService) visibleTraceStoryForIssue(ctx context.Context, ident Identity, issue StoryIssue, link WorkLinkRecord) (StoryRecord, bool, *Error) {
+	story, err := s.Stories.GetByID(ctx, link.StoryID)
+	if err != nil {
+		if err.Status >= 500 {
+			return StoryRecord{}, false, err
+		}
+		return StoryRecord{}, false, nil
+	}
+	if story.Scope.TenantID != ident.TenantID || !ScopeCovers(story.Scope, issue.Scope()) {
+		return StoryRecord{}, false, nil
+	}
+	allowed, authErr := s.resolver.authorizeExistingTarget(ctx, ident, PermStoryRead, storyResourceMeta(story))
+	if authErr != nil {
+		return StoryRecord{}, false, authErr
+	}
+	return story, allowed, nil
+}
+
+// appendStoryIssueTrace adds visible linked issues and work_link edges under
+// one visible story. skipIssueID excludes the issue already appended as the
+// trace root so it is not duplicated.
+func (s *SplitService) appendStoryIssueTrace(ctx context.Context, ident Identity, story StoryRecord, nodes *[]SplitTraceNode, edges *[]SplitTraceEdge, skipIssueID string) *Error {
+	if s.Issues == nil || s.Stories == nil {
+		return nil
+	}
+	lister, ok := s.Stories.(splitStoryLinkLister)
+	if !ok || lister == nil {
+		return nil
+	}
+	links, err := lister.ListLinks(ctx, story.Scope.TenantID, story.ID)
+	if err != nil {
+		return err
+	}
+	for _, link := range links {
+		if link.IssueID == "" || !ValidUUID(link.IssueID) {
+			continue
+		}
+		if skipIssueID != "" && link.IssueID == skipIssueID {
+			continue
+		}
+		issue, lookErr := s.Issues.LookupIssue(ctx, story.Scope.TenantID, link.IssueID)
+		if lookErr != nil {
+			if lookErr.Status >= 500 {
+				return lookErr
+			}
+			continue
+		}
+		if issue.ID != link.IssueID || issue.TenantID != story.Scope.TenantID {
+			continue
+		}
+		if !ScopeCovers(story.Scope, issue.Scope()) {
+			continue
+		}
+		allowed, authErr := s.resolver.authorizeExistingTarget(ctx, ident, PermStoryRead, storyIssueResourceMeta(issue))
+		if authErr != nil {
+			return authErr
+		}
+		if !allowed {
+			continue
+		}
+		issueKind := SplitKindSubIssue
+		if link.Primary {
+			issueKind = SplitKindIssue
+		}
+		*nodes = append(*nodes, splitIssueTraceNode(issue, issueKind))
+		*edges = append(*edges, SplitTraceEdge{
+			From:    splitTraceNodeKey(issueKind, issue.ID),
+			To:      splitTraceNodeKey(SplitKindStory, story.ID),
+			Type:    "work_link",
+			Primary: link.Primary,
+		})
+	}
+	return nil
+}
+
+func dedupeTraceNodes(in []SplitTraceNode) []SplitTraceNode {
+	seen := make(map[string]bool, len(in))
+	out := make([]SplitTraceNode, 0, len(in))
+	for _, node := range in {
+		key := splitTraceNodeKey(node.Kind, node.ID)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, node)
+	}
+	return out
+}
+
+func dedupeTraceEdges(in []SplitTraceEdge) []SplitTraceEdge {
+	seen := make(map[string]bool, len(in))
+	out := make([]SplitTraceEdge, 0, len(in))
+	for _, edge := range in {
+		key := edge.From + "|" + edge.To + "|" + edge.Type
+		if edge.Primary {
+			key += "|primary"
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, edge)
+	}
+	return out
+}
+
 // appendEpicStoryTrace adds the visible stories under one epic and their
 // epic_story edges. skipStoryID excludes a story already appended as the trace
 // root so it is not duplicated.
@@ -371,6 +647,9 @@ func (s *SplitService) appendEpicStoryTrace(ctx context.Context, ident Identity,
 			Type:    "epic_story",
 			Primary: true,
 		})
+		if issueErr := s.appendStoryIssueTrace(ctx, ident, story, nodes, edges, ""); issueErr != nil {
+			return issueErr
+		}
 	}
 	return nil
 }

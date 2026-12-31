@@ -139,6 +139,16 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Stories:     storyStore,
 	})
 	storyUpstream := collabv1.NewPGStoryUpstreamPort(h.DB)
+	storyUpstreamForRoutes := collabv1.StoryIssuePort(storyUpstream)
+	var splitIssuePort *collabSplitIssuePort
+	splitIssueAvailable := h.IssueService != nil && h.DB != nil
+	if splitIssueAvailable {
+		splitIssuePort = newCollabSplitIssuePort(h)
+		storyUpstreamForRoutes = &collabStoryUpstream{
+			PGStoryUpstreamPort: storyUpstream,
+			creator:             splitIssuePort,
+		}
+	}
 	collabv1.RegisterStoryRoutes(h.CollabV1, collabv1.StoryDeps{
 		Stories:      storyStore,
 		Epics:        epicStore,
@@ -147,9 +157,14 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Planning:     collabv1.NewPGPlanningStore(h.DB),
-		Upstream:     storyUpstream,
+		Upstream:     storyUpstreamForRoutes,
+		Tx:           h.TxStarter,
 	})
-	collabv1.RegisterSplitRoutes(h.CollabV1, collabv1.SplitDeps{
+	splitWriters := map[string]collabv1.SplitTargetWriter{
+		collabv1.SplitKindEpic:  collabv1.NewSplitEpicWriter(h.DB),
+		collabv1.SplitKindStory: collabv1.NewSplitStoryWriter(h.DB),
+	}
+	splitDeps := collabv1.SplitDeps{
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Reviews:      reviewStore,
@@ -164,12 +179,17 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Issues:       storyUpstream,
 		Audit:        auditSink,
 		Batches:      collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter),
-		Writers: map[string]collabv1.SplitTargetWriter{
-			collabv1.SplitKindEpic:  collabv1.NewSplitEpicWriter(h.DB),
-			collabv1.SplitKindStory: collabv1.NewSplitStoryWriter(h.DB),
-		},
+		Writers:      splitWriters,
 		SourceLocker: collabv1.NewPGSplitSourceLocker(h.DB),
-	})
+		IssueSupported: func() bool {
+			return splitIssueAvailable
+		},
+	}
+	if splitIssueAvailable {
+		splitWriters[collabv1.SplitKindIssue] = collabv1.NewSplitIssueWriter(h.DB, splitIssuePort)
+		splitDeps.IssueProjects = newCollabSplitIssueProjectGuard(h)
+	}
+	collabv1.RegisterSplitRoutes(h.CollabV1, splitDeps)
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()
 	h.CollabV1.RegisterPlanningRoutes()

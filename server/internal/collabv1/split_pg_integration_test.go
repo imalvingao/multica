@@ -146,7 +146,8 @@ func TestPGSplitDirectoryAndIssueLookupIntegration(t *testing.T) {
 	if _, err := conn.Exec(ctx, `
 		CREATE TEMP TABLE workspace (
 			id uuid PRIMARY KEY,
-			tenant_id uuid NOT NULL
+			tenant_id uuid NOT NULL,
+			issue_prefix text NOT NULL DEFAULT 'MUL'
 		);
 		CREATE TEMP TABLE agent (
 			id uuid PRIMARY KEY,
@@ -173,6 +174,7 @@ func TestPGSplitDirectoryAndIssueLookupIntegration(t *testing.T) {
 			title text NOT NULL,
 			status text NOT NULL,
 			number int NOT NULL,
+			revision bigint NOT NULL DEFAULT 1,
 			assignee_type text,
 			assignee_id uuid,
 			parent_issue_id uuid

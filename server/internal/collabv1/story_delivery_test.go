@@ -127,7 +127,7 @@ type fakeCreatorUpstream struct {
 	created []StoryIssue
 }
 
-func (f *fakeCreatorUpstream) CreateUnassignedIssue(_ context.Context, tenantID string, scope Scope, title, description string) (StoryIssue, *Error) {
+func (f *fakeCreatorUpstream) CreateUnassignedIssue(_ context.Context, tenantID, _ string, scope Scope, title, description string) (StoryIssue, *Error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := uuid.NewString()

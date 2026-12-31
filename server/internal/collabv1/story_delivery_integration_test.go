@@ -429,10 +429,11 @@ func TestPGStoryUpstreamPortIntegration(t *testing.T) {
 	schema := "t09a_up_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	ddl := fmt.Sprintf(`
 		CREATE SCHEMA %[1]s;
-		CREATE TABLE %[1]s.workspace (id UUID PRIMARY KEY, tenant_id UUID NOT NULL);
+		CREATE TABLE %[1]s.workspace (id UUID PRIMARY KEY, tenant_id UUID NOT NULL, issue_prefix TEXT NOT NULL DEFAULT 'MUL');
 		CREATE TABLE %[1]s.issue (
 			id UUID PRIMARY KEY, workspace_id UUID NOT NULL, project_id UUID, title TEXT NOT NULL,
-			status TEXT NOT NULL, number INT NOT NULL, assignee_type TEXT, assignee_id UUID, parent_issue_id UUID
+			status TEXT NOT NULL, number INT NOT NULL, revision BIGINT NOT NULL DEFAULT 1,
+			assignee_type TEXT, assignee_id UUID, parent_issue_id UUID
 		);
 		CREATE TABLE %[1]s.agent_task_queue (
 			id UUID PRIMARY KEY, issue_id UUID NOT NULL, agent_id UUID, status TEXT NOT NULL,
@@ -869,10 +870,11 @@ func TestStoryDeliveryTxTargetRevalidationPostgresIntegration(t *testing.T) {
 	schema := "t09a_tx_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	for _, stmt := range []string{
 		fmt.Sprintf(`CREATE SCHEMA %s`, schema),
-		fmt.Sprintf(`CREATE TABLE %s.workspace (id UUID PRIMARY KEY, tenant_id UUID NOT NULL)`, schema),
+		fmt.Sprintf(`CREATE TABLE %s.workspace (id UUID PRIMARY KEY, tenant_id UUID NOT NULL, issue_prefix TEXT NOT NULL DEFAULT 'MUL')`, schema),
 		fmt.Sprintf(`CREATE TABLE %s.issue (
 			id UUID PRIMARY KEY, workspace_id UUID NOT NULL, project_id UUID, title TEXT NOT NULL,
-			status TEXT NOT NULL, number INT NOT NULL, assignee_type TEXT, assignee_id UUID, parent_issue_id UUID
+			status TEXT NOT NULL, number INT NOT NULL, revision BIGINT NOT NULL DEFAULT 1,
+			assignee_type TEXT, assignee_id UUID, parent_issue_id UUID
 		)`, schema),
 	} {
 		if _, err := h.pool.Exec(h.ctx, stmt); err != nil {

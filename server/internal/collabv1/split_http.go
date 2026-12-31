@@ -51,7 +51,7 @@ func (s *SplitService) handleOptions(w http.ResponseWriter, r *http.Request) {
 	kind := strings.TrimSpace(q.Get("kind"))
 	sourceID := strings.TrimSpace(q.Get("id"))
 	if kind == "" {
-		WriteError(w, r, ErrInvalidField("kind", "kind must be requirement, epic or story"))
+		WriteError(w, r, ErrInvalidField("kind", "kind must be requirement, epic, story or issue"))
 		return
 	}
 	if sourceID == "" {
@@ -85,7 +85,7 @@ func (s *SplitService) handleTrace(w http.ResponseWriter, r *http.Request) {
 	kind := strings.TrimSpace(q.Get("kind"))
 	sourceID := strings.TrimSpace(q.Get("id"))
 	if kind == "" {
-		WriteError(w, r, ErrInvalidField("kind", "kind must be requirement, epic or story"))
+		WriteError(w, r, ErrInvalidField("kind", "kind must be requirement, epic, story or issue"))
 		return
 	}
 	if sourceID == "" {
