@@ -28,7 +28,9 @@ import {
   clearSplitCache,
   clearSplitSession,
   invalidateSplitSuccess,
+  refreshSplitProjectionCaches,
   splitBatchQueryOptions,
+  splitClientTraceQueryOptions,
   splitContextKey,
   splitKeys,
   splitOptionsQueryOptions,
@@ -37,6 +39,7 @@ import {
 } from "./queries";
 import { withSplitRetry } from "./retry";
 import { toEditableNodes, type SplitEditableNode } from "./tree";
+import type { SplitClient } from "./client";
 
 const CTX_A: SplitQueryContext = {
   tenantId: "tenant-a",
@@ -137,6 +140,36 @@ describe("split query keys and polling", () => {
     expect(interval({ state: { data: review, fetchFailureCount: 0 } })).toBe(false);
   });
 
+  it("polls a pending trace with 2s→10s backoff and stops on terminal states", () => {
+    const client = { getTrace: vi.fn() } as unknown as SplitClient;
+    const trace = splitClientTraceQueryOptions(client, CTX_A, {
+      kind: "requirement",
+      id: "req-1",
+      poll: true,
+    });
+    const interval = trace.refetchInterval as (q: {
+      state: { data: { progress: { sync_status: string } | null }; dataUpdateCount: number };
+    }) => number | false;
+    const at = (sync_status: string | null, dataUpdateCount = 1) =>
+      interval({
+        state: {
+          data: { progress: sync_status === null ? null : { sync_status } },
+          dataUpdateCount,
+        },
+      });
+    expect(at("pending", 1)).toBe(2000);
+    expect(at("pending", 2)).toBe(4000);
+    expect(at("pending", 3)).toBe(8000);
+    expect(at("pending", 9)).toBe(10000);
+    expect(at("ok")).toBe(false);
+    expect(at("failed")).toBe(false);
+    expect(at("disabled")).toBe(false);
+    expect(at(null)).toBe(false);
+    expect(
+      splitClientTraceQueryOptions(client, CTX_A, { kind: "requirement", id: "" }).enabled,
+    ).toBe(false);
+  });
+
   it("disables empty options queries and fetches options for a source", async () => {
     const server = createSplitMockServer();
     setApiInstance({
@@ -166,6 +199,31 @@ describe("split cache invalidation and clearing", () => {
     expect(calledKeys).toContainEqual(splitKeys.batch(CTX_A, "batch-1"));
     expect(calledKeys).toContainEqual(splitKeys.context(CTX_A));
     expect(calledKeys).toContainEqual(splitKeys.trace(CTX_A, "requirement", "req-1"));
+  });
+
+  it("refreshes the trace plus collab and issue caches when a projection becomes visible", async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(splitKeys.trace(CTX_A, "requirement", "r1"), {
+      nodes: [],
+      edges: [],
+      progress: null,
+      next_cursor: "",
+    });
+    qc.setQueryData(splitKeys.trace(CTX_A, "requirement", "r2"), {
+      nodes: [],
+      edges: [],
+      progress: null,
+      next_cursor: "",
+    });
+    qc.setQueryData(["collab", "t10", "requirements"], ["req"]);
+    qc.setQueryData(["issues", "ACM-1"], { id: "ACM-1" });
+    qc.setQueryData(["unrelated"], 1);
+    await refreshSplitProjectionCaches(qc, CTX_A, "requirement", "r1");
+    expect(qc.getQueryState(splitKeys.trace(CTX_A, "requirement", "r1"))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(splitKeys.trace(CTX_A, "requirement", "r2"))?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(["collab", "t10", "requirements"])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["issues", "ACM-1"])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["unrelated"])?.isInvalidated).toBe(false);
   });
 
   it("clears only the requested context cache, or all split caches when omitted", () => {

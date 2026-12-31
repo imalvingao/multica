@@ -369,7 +369,12 @@
     "emptyHint": "El estado aparece aquí cuando los elementos de desarrollo vinculados informan progreso.",
     "disabledHint": "La sincronización de estado de división está desactivada en esta plantilla. Los elementos vinculados no actualizarán el estado de desarrollo.",
     "linkedTitle": "Elementos de desarrollo vinculados",
-    "linkedEmpty": "Aún no hay épicas ni historias vinculadas."
+    "linkedEmpty": "Aún no hay épicas ni historias vinculadas.",
+    "refresh": "Actualizar",
+    "pendingHint": "El estado de desarrollo se está actualizando. Normalmente será visible en 30 segundos.",
+    "failedHint": "La última actualización del estado de desarrollo falló. Revisa el evento fallido e inténtalo de nuevo.",
+    "failedEvent": "Evento fallido: {{eventId}}",
+    "recovered": "Sincronización recuperada. El estado de desarrollo está actualizado."
   },
   "run": {
     "title": "Resumen de ejecución",
@@ -378,5 +383,8 @@
     "empty": "Aún no hay issues ni ejecuciones vinculadas.",
     "issuesTitle": "Issues",
     "runsTitle": "Ejecuciones"
+  },
+  "list": {
+    "failureEntry": "Error de sincronización · abrir para reintentar"
   }
 }

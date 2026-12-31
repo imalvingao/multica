@@ -10,6 +10,7 @@ import {
   type SplitTraceKind,
 } from "./schema";
 import { clearSplitOfflineDrafts } from "./offline";
+import { splitProjectionShouldPoll, splitTracePollDelay } from "./recovery";
 
 export { splitContextKey };
 export type { SplitQueryContext };
@@ -220,9 +221,8 @@ export function splitClientTraceQueryOptions(
     refetchOnWindowFocus: false,
     refetchInterval: (query) => {
       if (!input.poll) return false;
-      const progress = query.state.data?.progress;
-      if (!progress) return false;
-      return progress.sync_status === "pending" ? SPLIT_POLL_MAX_MS : false;
+      if (!splitProjectionShouldPoll(query.state.data?.progress)) return false;
+      return splitTracePollDelay(query.state.dataUpdateCount);
     },
   });
 }
@@ -241,6 +241,31 @@ export function splitPolicyQueryOptions(
     retry: false,
     refetchOnWindowFocus: false,
   });
+}
+
+/**
+ * After a pending projection becomes visible (AC8 恢复可见), refresh the
+ * trace alongside the collab entity caches and issues so the requirement
+ * detail and list show the recovered rollup without a manual reload.
+ */
+export async function refreshSplitProjectionCaches(
+  queryClient: QueryClient,
+  ctx: SplitQueryContext,
+  kind: SplitTraceKind,
+  id: string,
+): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: splitKeys.trace(ctx, kind, id) }),
+    queryClient.invalidateQueries({
+      predicate: (query) => {
+        const [root] = query.queryKey;
+        if (root === "issues") return true;
+        // Collab entity caches live under `collab`; skip the split namespace
+        // so other candidates and traces survive.
+        return root === "collab";
+      },
+    }),
+  ]);
 }
 
 export function clearAllSplitCaches(queryClient: QueryClient): void {

@@ -369,7 +369,12 @@
     "emptyHint": "關聯的研發項目回報進度後，狀態會顯示在這裡。",
     "disabledHint": "此範本已關閉拆分狀態同步，關聯項目不會更新研發狀態。",
     "linkedTitle": "已關聯的研發項目",
-    "linkedEmpty": "暫無已關聯的史詩或故事。"
+    "linkedEmpty": "暫無已關聯的史詩或故事。",
+    "refresh": "重新整理",
+    "pendingHint": "研發狀態正在更新，通常在 30 秒內可見。",
+    "failedHint": "最近一次研發狀態更新失敗，請查看失敗事件並重試。",
+    "failedEvent": "失敗事件：{{eventId}}",
+    "recovered": "同步已恢復，研發狀態已更新。"
   },
   "run": {
     "title": "執行摘要",
@@ -378,5 +383,8 @@
     "empty": "暫無關聯的 issue 或執行。",
     "issuesTitle": "Issue",
     "runsTitle": "執行"
+  },
+  "list": {
+    "failureEntry": "同步失敗 · 開啟處理"
   }
 }

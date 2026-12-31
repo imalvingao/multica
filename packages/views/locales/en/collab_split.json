@@ -369,7 +369,12 @@
     "emptyHint": "A status appears here after linked development items report progress.",
     "disabledHint": "Split status sync is disabled for this template. Linked items will not update the development status.",
     "linkedTitle": "Linked development items",
-    "linkedEmpty": "No linked epics or stories yet."
+    "linkedEmpty": "No linked epics or stories yet.",
+    "refresh": "Refresh",
+    "pendingHint": "The development status is updating. It normally becomes visible within 30 seconds.",
+    "failedHint": "The last development status update failed. Inspect the failed event and retry it.",
+    "failedEvent": "Failed event: {{eventId}}",
+    "recovered": "Sync recovered. The development status is now up to date."
   },
   "run": {
     "title": "Run summary",
@@ -378,5 +383,8 @@
     "empty": "No linked issues or runs yet.",
     "issuesTitle": "Issues",
     "runsTitle": "Runs"
+  },
+  "list": {
+    "failureEntry": "Sync failed · open to retry"
   }
 }

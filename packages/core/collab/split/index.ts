@@ -14,3 +14,4 @@ export * from "./mock";
 export * from "./client";
 export * from "./mock-client";
 export * from "./policy";
+export * from "./recovery";

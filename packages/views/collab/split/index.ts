@@ -13,5 +13,7 @@ export * from "./epic-split-host";
 export * from "./story-split-panel";
 export * from "./issue-source-card";
 export * from "./split-policy-editor";
+export * from "./split-projection-sync";
 export * from "./split-requirement-dev-status";
+export * from "./split-requirement-list-status";
 export * from "./split-run-summary";
