@@ -222,6 +222,10 @@
     "run_link": "Ver execução",
     "switching_manual": "Mudando para manual...",
     "paused_notice": "A geração está pausada na camada {{step}}; preencha as camadas restantes manualmente.",
+    "paused_generation_notice": "A geração está pausada na camada {{step}} após uma alteração de configuração. Reconforme cada camada restante para continuar.",
+    "reconfirm_title": "Reconfirmar camadas restantes",
+    "reconfirm_hint": "Escolha um perfil de modelo para cada camada pausada e continue a geração. As camadas revisadas permanecem bloqueadas.",
+    "reconfirm": "Reconfirmar e continuar",
     "error": {
       "AGENT_INVALID_OUTPUT": "O agente retornou uma saída inválida. Repita esta camada ou continue manualmente.",
       "AGENT_TIMEOUT": "O agente atingiu o tempo limite. Repita esta camada ou continue manualmente.",

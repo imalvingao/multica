@@ -222,6 +222,10 @@
     "run_link": "View run",
     "switching_manual": "Switching to manual...",
     "paused_notice": "Generation is paused at the {{step}} layer; fill in the remaining layers manually.",
+    "paused_generation_notice": "Generation is paused at the {{step}} layer after a configuration change. Reconfirm each remaining layer to continue.",
+    "reconfirm_title": "Reconfirm remaining layers",
+    "reconfirm_hint": "Choose a model profile for each paused layer, then continue generation. Reviewed layers stay locked.",
+    "reconfirm": "Reconfirm and continue",
     "error": {
       "AGENT_INVALID_OUTPUT": "The agent returned invalid output. Retry this layer or continue manually.",
       "AGENT_TIMEOUT": "The agent timed out. Retry this layer or continue manually.",

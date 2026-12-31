@@ -873,10 +873,7 @@ export function SplitSidebarPanel({
     if (!batch) return;
     // A server revision arrived while local edits were unsynced: compare
     // first instead of silently overwriting the newer server tree.
-    if (serverUpdateNotice && conflictLocal && !conflictRefreshed) {
-      await handleRefreshConflict();
-      return;
-    }
+    if (await blockWriteOnServerUpdate()) return;
     setActionError(null);
     setConflictError(null);
     try {
@@ -905,10 +902,7 @@ export function SplitSidebarPanel({
 
   async function handleConfirm() {
     if (!batch || snapshotConflictPending) return;
-    if (dirty && serverUpdateNotice && conflictLocal && !conflictRefreshed) {
-      await handleRefreshConflict();
-      return;
-    }
+    if (dirty && (await blockWriteOnServerUpdate())) return;
     setActionError(null);
     setConflictError(null);
     try {
@@ -956,9 +950,16 @@ export function SplitSidebarPanel({
     }
   }
 
-  async function handleGenerate(step: SplitStep, retryOf?: number) {
+  async function handleGenerate(
+    step: SplitStep,
+    retryOf?: number,
+    generateOptions: { forceBinding?: boolean } = {},
+  ) {
     if (!batch) return;
     if (externalMode && !externalOptionsReady) return;
+    // Retry, regenerate and per-layer reconfirmation are write paths too: an
+    // unresolved late server revision must be compared before overwriting it.
+    if (await blockWriteOnServerUpdate()) return;
     setActionError(null);
     setConflictError(null);
     let binding: SplitBindingInput | undefined;
@@ -973,6 +974,7 @@ export function SplitSidebarPanel({
       if (!profile || !profile.agent_id) return;
       const generation = options?.generation ?? 0;
       if (
+        generateOptions.forceBinding ||
         profile.id !== currentStep?.profile_id ||
         profile.agent_id !== currentStep?.agent_id ||
         (currentStep?.generation ?? 0) !== generation
@@ -1008,6 +1010,7 @@ export function SplitSidebarPanel({
           return next;
         });
       }
+      setServerUpdateNotice(false);
     } catch (error) {
       setActionError(error);
       captureConflict(error);
@@ -1022,6 +1025,7 @@ export function SplitSidebarPanel({
    */
   async function handleSwitchToManual(stepKind: SplitKind) {
     if (!batch) return;
+    if (await blockWriteOnServerUpdate()) return;
     setSwitchingManual(true);
     setActionError(null);
     setConflictError(null);
@@ -1049,6 +1053,7 @@ export function SplitSidebarPanel({
       }
       setConflictLocal(null);
       setConflictRefreshed(false);
+      setServerUpdateNotice(false);
       refreshDraft();
     } catch (error) {
       setActionError(error);
@@ -1209,6 +1214,20 @@ export function SplitSidebarPanel({
     setDiscardedNotice(true);
   }
 
+  /**
+   * Write-path gate shared by save, confirm, retry, regenerate and manual
+   * fallback. While a late server revision is pending comparison, enter the
+   * compare view instead of writing over it.
+   */
+  async function blockWriteOnServerUpdate(): Promise<boolean> {
+    if (conflictPending) return true;
+    if (serverUpdateNotice && conflictLocal && !conflictRefreshed) {
+      await handleRefreshConflict();
+      return true;
+    }
+    return false;
+  }
+
   async function handleRefreshConflict() {
     setConflictError(null);
     setActionError(null);
@@ -1268,15 +1287,49 @@ export function SplitSidebarPanel({
   const agentBatchSteps = totalSteps.filter(
     (step) => !!step.agent_id || (externalMode && !!rebindProfiles[step.kind]?.profile_id),
   );
-  const firstRegenerateStep = agentBatchSteps[0];
   const failedAgentStep = failedAttempt
     ? agentBatchSteps.find((step) => step.kind === failedAttempt.step) ?? agentBatchSteps[0]
     : undefined;
-  const lastAttemptForFirstStep = firstRegenerateStep
-    ? [...(batch?.attempts ?? [])]
-        .reverse()
-        .find((attempt) => attempt.step === firstRegenerateStep.kind)
+  // Layers paused after a configuration-generation switch stay unrun in a
+  // review batch. They must be reconfirmed one by one with an explicit binding
+  // (C-S3); succeeded layers remain locked.
+  const reviewReconfirmSteps =
+    externalMode &&
+    batch?.status === "review" &&
+    externalOptionsReady &&
+    typeof options?.generation === "number"
+      ? agentBatchSteps.filter((step) => {
+          if (!step.agent_id || !step.profile_id) return false;
+          if (typeof step.generation !== "number") return false;
+          if (step.generation === options.generation) return false;
+          const latest = splitLatestAttempt(batch.attempts, step.kind);
+          if (
+            latest &&
+            (latest.status === "succeeded" ||
+              latest.status === "pending" ||
+              latest.status === "running")
+          ) {
+            return false;
+          }
+          return true;
+        })
+      : [];
+  // The editor's regenerate action targets the first layer that can actually
+  // run again (failed/unrun/paused), never an already succeeded layer.
+  const regenerateStep = agentBatchSteps.find((step) => {
+    const latest = splitLatestAttempt(batch?.attempts, step.kind);
+    return (
+      !latest ||
+      (latest.status !== "succeeded" &&
+        latest.status !== "pending" &&
+        latest.status !== "running")
+    );
+  });
+  const regenerateLatestAttempt = regenerateStep
+    ? splitLatestAttempt(batch?.attempts, regenerateStep.kind)
     : undefined;
+  const regenerateRetryOf =
+    regenerateLatestAttempt?.status === "failed" ? regenerateLatestAttempt.attempt : undefined;
   const batchPausedLayer = splitStepsPausedAt(totalSteps);
   const externalAttempts = (batch?.attempts ?? []).filter((attempt) => !!attempt.call_id);
   const selectedCallAttempt = selectedCallKey
@@ -1882,10 +1935,27 @@ export function SplitSidebarPanel({
                   // that has not run yet or whose latest attempt failed.
                   const stepSwapAllowed =
                     !latestStepAttempt || latestStepAttempt.status === "failed";
+                  // A review batch may hold unrun layers paused by a generation
+                  // switch; they are reconfirmed with an explicit new binding.
+                  const reviewGenerationPaused =
+                    externalMode &&
+                    !!batch &&
+                    batch.status === "review" &&
+                    !!step.agent_id &&
+                    !!step.profile_id &&
+                    typeof step.generation === "number" &&
+                    typeof options?.generation === "number" &&
+                    step.generation !== options.generation &&
+                    (!latestStepAttempt ||
+                      (latestStepAttempt.status !== "succeeded" &&
+                        latestStepAttempt.status !== "pending" &&
+                        latestStepAttempt.status !== "running"));
                   const unavailable = !!option && (option.agent_available === false || profiles.length === 0);
                   const canEditStep =
                     !!batch &&
-                    (batch.status === "failed" || batch.status === "draft") &&
+                    (batch.status === "failed" ||
+                      batch.status === "draft" ||
+                      reviewGenerationPaused) &&
                     !activeAttempt &&
                     !generateMutation.isPending &&
                     !saveMutation.isPending &&
@@ -2164,6 +2234,7 @@ export function SplitSidebarPanel({
                       saveMutation.isPending ||
                       switchingManual ||
                       confirmMutation.isPending ||
+                      conflictPending ||
                       !externalStepReady(failedAgentStep)
                     }
                     onClick={() => void handleGenerate(
@@ -2187,6 +2258,7 @@ export function SplitSidebarPanel({
                       disabled={
                         generateMutation.isPending ||
                         saveMutation.isPending ||
+                        conflictPending ||
                         !externalStepReady(step)
                       }
                       onClick={() => void handleGenerate(step)}
@@ -2199,6 +2271,50 @@ export function SplitSidebarPanel({
                   ))}
                 </div>
               )}
+            </SplitSection>
+          ) : null}
+
+          {reviewReconfirmSteps.length > 0 ? (
+            <SplitSection title={t(($) => $.generate.reconfirm_title)}>
+              <p
+                className="text-caption text-muted-foreground"
+                data-testid="split-generation-paused-notice"
+              >
+                {t(($) => $.generate.paused_generation_notice, {
+                  step: kindLabel(t, reviewReconfirmSteps[0]!.kind),
+                })}
+              </p>
+              <p
+                className="text-caption text-muted-foreground"
+                data-testid="split-reconfirm-hint"
+              >
+                {t(($) => $.generate.reconfirm_hint)}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {reviewReconfirmSteps.map((step) => (
+                  <Button
+                    key={step.kind}
+                    type="button"
+                    size="sm"
+                    disabled={
+                      generateMutation.isPending ||
+                      saveMutation.isPending ||
+                      switchingManual ||
+                      confirmMutation.isPending ||
+                      conflictPending ||
+                      !externalStepReady(step)
+                    }
+                    onClick={() =>
+                      void handleGenerate(step, undefined, { forceBinding: true })
+                    }
+                    data-testid={`split-reconfirm-${step.kind}`}
+                  >
+                    {generateMutation.isPending
+                      ? t(($) => $.generate.starting)
+                      : t(($) => $.generate.reconfirm)}
+                  </Button>
+                ))}
+              </div>
             </SplitSection>
           ) : null}
 
@@ -2223,6 +2339,7 @@ export function SplitSidebarPanel({
                     saveMutation.isPending ||
                     switchingManual ||
                     confirmMutation.isPending ||
+                    conflictPending ||
                     (externalMode && !manualAllowedFor(failedAttempt.step))
                   }
                   onClick={() => void handleSwitchToManual(failedAttempt.step)}
@@ -2517,14 +2634,18 @@ export function SplitSidebarPanel({
                 solutionOptions={solutionOptions}
                 steps={batch.steps}
                 onRegenerate={
-                  editableStatus && firstRegenerateStep
+                  editableStatus && regenerateStep
                     ? () =>
-                        void handleGenerate(
-                          firstRegenerateStep,
-                          lastAttemptForFirstStep?.status === "failed"
-                            ? lastAttemptForFirstStep.attempt
-                            : undefined,
-                        )
+                        void handleGenerate(regenerateStep, regenerateRetryOf, {
+                          forceBinding:
+                            externalMode &&
+                            (reviewReconfirmSteps.some(
+                              (step) => step.kind === regenerateStep.kind,
+                            ) ||
+                              (typeof regenerateStep.generation === "number" &&
+                                typeof options?.generation === "number" &&
+                                regenerateStep.generation !== options.generation)),
+                        })
                     : undefined
                 }
                 regenerating={generateMutation.isPending}

@@ -222,6 +222,10 @@
     "run_link": "查看运行",
     "switching_manual": "正在切换为手工...",
     "paused_notice": "生成已在{{step}}层暂停，请手工补全后续层。",
+    "paused_generation_notice": "配置变更后，生成已在{{step}}层暂停。请逐层重新确认后继续。",
+    "reconfirm_title": "重新确认剩余层",
+    "reconfirm_hint": "请为每个暂停层选择模型档案后继续生成，已审层保持锁定。",
+    "reconfirm": "重新确认并继续生成",
     "error": {
       "AGENT_INVALID_OUTPUT": "智能体输出不合法。请重试本层或改用手工继续。",
       "AGENT_TIMEOUT": "智能体运行超时。请重试本层或改用手工继续。",

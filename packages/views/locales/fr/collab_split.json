@@ -222,6 +222,10 @@
     "run_link": "Voir l'exécution",
     "switching_manual": "Passage en manuel...",
     "paused_notice": "La génération est en pause à la couche {{step}} ; complétez les couches restantes manuellement.",
+    "paused_generation_notice": "La génération est en pause à la couche {{step}} après un changement de configuration. Reconfirmez chaque couche restante pour continuer.",
+    "reconfirm_title": "Reconfirmer les couches restantes",
+    "reconfirm_hint": "Choisissez un profil de modèle pour chaque couche en pause, puis poursuivez la génération. Les couches déjà revues restent verrouillées.",
+    "reconfirm": "Reconfirmer et continuer",
     "error": {
       "AGENT_INVALID_OUTPUT": "L'agent a renvoyé une sortie invalide. Réessayez cette couche ou continuez manuellement.",
       "AGENT_TIMEOUT": "L'agent a expiré. Réessayez cette couche ou continuez manuellement.",

@@ -94,13 +94,18 @@ async function pickOption(
 
 function seedFailedExternalBatch(
   server: MockSplitServer,
-  overrides: { nodes?: ReturnType<typeof splitFixtureNodes>; attempts?: unknown[] } = {},
+  overrides: {
+    nodes?: ReturnType<typeof splitFixtureNodes>;
+    attempts?: unknown[];
+    rev?: number;
+  } = {},
 ) {
   return server.seedBatch({
     id: SPLIT_FIXTURE_IDS.batch,
     executor: "external",
     generation: 3,
     status: "failed",
+    ...(overrides.rev !== undefined ? { rev: overrides.rev } : {}),
     source: { kind: "requirement", id: SPLIT_FIXTURE_IDS.requirement, rev: 5 },
     steps: SPLIT_FIXTURE_EXTERNAL_SNAPSHOT_STEPS,
     nodes: overrides.nodes ?? splitFixtureNodes(),
@@ -115,6 +120,105 @@ function seedFailedExternalBatch(
       },
     ]) as never,
   });
+}
+
+/** 2 epic + 4 story + 4 issue nodes, matching the C-S3 layered generation flow. */
+function layeredFixtureNodes(): ReturnType<typeof splitFixtureNodes> {
+  const [epicTemplate, storyTemplate, issueTemplate] = splitFixtureNodes();
+  const nodes: ReturnType<typeof splitFixtureNodes> = [];
+  for (let i = 1; i <= 2; i += 1) {
+    nodes.push({
+      ...epicTemplate!,
+      local_id: `e${i}`,
+      parent_local_id: null,
+      reason: `Deliver epic ${i}`,
+      fields: { ...epicTemplate!.fields, title: `Epic ${i}` },
+    });
+  }
+  for (let i = 1; i <= 4; i += 1) {
+    nodes.push({
+      ...storyTemplate!,
+      local_id: `s${i}`,
+      parent_local_id: `e${Math.ceil(i / 2)}`,
+      reason: `Deliver story ${i}`,
+      fields: { ...storyTemplate!.fields, title: `Story ${i}` },
+    });
+  }
+  for (let i = 1; i <= 4; i += 1) {
+    nodes.push({
+      ...issueTemplate!,
+      local_id: `i${i}`,
+      parent_local_id: `s${i}`,
+      reason: `Deliver issue ${i}`,
+      fields: { ...issueTemplate!.fields, title: `Issue ${i}` },
+    });
+  }
+  return nodes;
+}
+
+/**
+ * C-S3 generation-switch pause: epics kept generation 3, the story was retried
+ * at generation 4 and succeeded, and the stale issue layer is unrun in review.
+ */
+function seedGenerationPausedReviewBatch(server: MockSplitServer) {
+  server.setOptions({ generation: 4 });
+  const steps = SPLIT_FIXTURE_EXTERNAL_SNAPSHOT_STEPS.map((step) => ({ ...step }));
+  steps[1] = { ...steps[1]!, generation: 4 };
+  const nodes = layeredFixtureNodes().filter(
+    (node) => node.kind === "epic" || node.kind === "story",
+  );
+  return server.seedBatch({
+    id: SPLIT_FIXTURE_IDS.batch,
+    executor: "external",
+    generation: 4,
+    status: "review",
+    rev: 4,
+    source: { kind: "requirement", id: SPLIT_FIXTURE_IDS.requirement, rev: 5 },
+    steps,
+    nodes,
+    attempts: [
+      {
+        step: "epic",
+        attempt: 1,
+        run_id: null,
+        call_id: CALL_1,
+        status: "succeeded",
+        error_code: "",
+      },
+      {
+        step: "story",
+        attempt: 2,
+        run_id: null,
+        call_id: CALL_2,
+        status: "succeeded",
+        error_code: "",
+      },
+    ] as never,
+  });
+}
+
+async function applyLateServerRevision(
+  server: MockSplitServer,
+  queryClient: ReturnType<typeof createSplitQueryClient>,
+) {
+  fireEvent.change(screen.getByTestId("split-title-input"), {
+    target: { value: "Local concurrent edit" },
+  });
+  const newerNodes = splitFixtureNodes();
+  newerNodes[0]!.fields.title = "Server late result";
+  seedFailedExternalBatch(server, { rev: 2, nodes: newerNodes });
+  await queryClient.invalidateQueries({
+    queryKey: splitKeys.batch(CONTEXT, SPLIT_FIXTURE_IDS.batch),
+  });
+  await screen.findByTestId("split-server-update-notice");
+}
+
+function splitWriteRequests(server: MockSplitServer) {
+  return server.requests.filter(
+    (request) =>
+      (request.method === "PUT" && request.path.includes("/tree")) ||
+      (request.method === "POST" && request.path.includes("/generate")),
+  );
 }
 
 function seedCallDetails(server: MockSplitServer, calls: Record<string, unknown>[]) {
@@ -549,5 +653,215 @@ describe.each(LAYOUTS)("D7 C-F call detail and failure UI ($name layout)", (layo
     expect(server.externalCallCount()).toBe(0);
     expect(requestsOf(server, "POST", "/generate")).toHaveLength(0);
     expect(requestsOf(server, "POST", "/confirm")).toHaveLength(0);
+  });
+
+  it("reconfirms a generation-paused unrun layer in review with an explicit binding and keeps succeeded layers locked", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({
+      executor: "external",
+      autoCompleteGenerate: true,
+    });
+    seedGenerationPausedReviewBatch(server);
+    const view = renderPanel(server, layout, { batchId: SPLIT_FIXTURE_IDS.batch });
+
+    await screen.findByTestId("split-node-e1");
+    const notice = screen.getByTestId("split-generation-paused-notice");
+    expect(notice.textContent).toContain("Issue");
+    expect(notice.textContent).toContain("configuration change");
+    expect(screen.getByTestId("split-reconfirm-hint").textContent).toContain(
+      "Reviewed layers stay locked",
+    );
+    // Succeeded epic and story layers stay locked; the paused issue layer can
+    // pick a new profile before it runs.
+    expect(screen.queryByTestId("split-batch-profile-epic")).toBeNull();
+    expect(screen.getByTestId("split-batch-profile-current-epic").textContent).toContain(
+      "Epic drafting",
+    );
+    expect(screen.queryByTestId("split-batch-profile-story")).toBeNull();
+    expect(screen.getByTestId("split-batch-profile-issue")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("split-title-input"), {
+      target: { value: "Reviewed edit before reconfirm" },
+    });
+    await pickOption(user, "split-batch-profile-issue", /Epic drafting/);
+    expect(screen.getByTestId("split-batch-profile-staged-issue").textContent).toContain(
+      "selected profile",
+    );
+    await user.click(screen.getByTestId("split-reconfirm-issue"));
+
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/generate")).toHaveLength(1);
+    });
+    const writes = splitWriteRequests(server);
+    expect(writes.map((request) => request.method)).toEqual(["PUT", "POST"]);
+    const putBody = writes[0]?.body as {
+      nodes: Array<{ fields: { title: string } }>;
+    };
+    expect(putBody.nodes[0]?.fields.title).toBe("Reviewed edit before reconfirm");
+    expect(writes[1]?.body).toEqual({
+      step: "issue",
+      binding: {
+        profile_id: "p1",
+        agent_id: SPLIT_FIXTURE_IDS.agentEpic,
+        generation: 4,
+      },
+    });
+    expect(server.externalCallCount()).toBe(1);
+    expect(server.externalCalls()[0]).toMatchObject({
+      step: "issue",
+      profileId: "p1",
+      generation: 4,
+    });
+    expect(requestsOf(server, "POST", "/confirm")).toHaveLength(0);
+
+    // Once the remaining layer completes, the full 2/4/4 tree returns to normal
+    // review and can be confirmed manually.
+    server.completeGeneration(SPLIT_FIXTURE_IDS.batch, layeredFixtureNodes());
+    await view.queryClient.invalidateQueries({
+      queryKey: splitKeys.batch(CONTEXT, SPLIT_FIXTURE_IDS.batch),
+    });
+    await waitFor(() => {
+      expect((screen.getByTestId("split-confirm") as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(screen.queryByTestId("split-generation-paused-notice")).toBeNull();
+    expect(requestsOf(server, "POST", "/confirm")).toHaveLength(0);
+  });
+
+  it("regenerates the paused unrun layer from the tree editor instead of a succeeded layer", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({
+      executor: "external",
+      autoCompleteGenerate: true,
+    });
+    seedGenerationPausedReviewBatch(server);
+    renderPanel(server, layout, { batchId: SPLIT_FIXTURE_IDS.batch });
+
+    await screen.findByTestId("split-node-e1");
+    await user.click(screen.getByTestId("split-regenerate"));
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/generate")).toHaveLength(1);
+    });
+    expect(requestsOf(server, "PUT", "/tree")).toHaveLength(0);
+    const body = requestsOf(server, "POST", "/generate")[0]?.body;
+    expect(body).toEqual({
+      step: "issue",
+      binding: {
+        profile_id: "p3",
+        agent_id: SPLIT_FIXTURE_IDS.agentIssue,
+        generation: 4,
+      },
+    });
+    expect(server.externalCallCount()).toBe(1);
+    expect(server.externalCalls()[0]).toMatchObject({ step: "issue", generation: 4 });
+  });
+
+  it("requires compare before retrying after a late server revision", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({ executor: "external" });
+    seedFailedExternalBatch(server);
+    const view = renderPanel(server, layout, { batchId: SPLIT_FIXTURE_IDS.batch });
+    await screen.findByTestId("split-node-e1");
+
+    await applyLateServerRevision(server, view.queryClient);
+    await user.click(screen.getByTestId("split-generate-epic"));
+    await screen.findByTestId("split-conflict-compare");
+    expect(splitWriteRequests(server)).toHaveLength(0);
+
+    await user.click(screen.getByTestId("split-conflict-keep-local"));
+    expect(screen.queryByTestId("split-server-update-notice")).toBeNull();
+    await user.click(screen.getByTestId("split-generate-epic"));
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/generate")).toHaveLength(1);
+    });
+    const writes = splitWriteRequests(server);
+    expect(writes.map((request) => request.method)).toEqual(["PUT", "POST"]);
+    expect(
+      (writes[0]?.body as { nodes: Array<{ fields: { title: string } }> }).nodes[0]?.fields
+        .title,
+    ).toBe("Local concurrent edit");
+    expect(writes[1]?.body).toEqual({ step: "epic", retry_of: 1 });
+    expect(server.externalCallCount()).toBe(1);
+  });
+
+  it("requires compare before switching a failed layer to manual after a late server revision", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({ executor: "external" });
+    seedFailedExternalBatch(server);
+    const view = renderPanel(server, layout, { batchId: SPLIT_FIXTURE_IDS.batch });
+    await screen.findByTestId("split-node-e1");
+
+    await applyLateServerRevision(server, view.queryClient);
+    await user.click(screen.getByTestId("split-switch-manual"));
+    await screen.findByTestId("split-conflict-compare");
+    expect(splitWriteRequests(server)).toHaveLength(0);
+
+    await user.click(screen.getByTestId("split-conflict-keep-local"));
+    await user.click(screen.getByTestId("split-switch-manual"));
+    await waitFor(() => {
+      expect(requestsOf(server, "PUT", "/tree")).toHaveLength(1);
+    });
+    expect(requestsOf(server, "POST", "/generate")).toHaveLength(0);
+    const putBody = requestsOf(server, "PUT", "/tree")[0]?.body as {
+      nodes: Array<{ fields: { title: string } }>;
+      steps: Array<Record<string, unknown>>;
+    };
+    expect(putBody.nodes[0]?.fields.title).toBe("Local concurrent edit");
+    expect(putBody.steps).toEqual([
+      { kind: "epic" },
+      { kind: "story" },
+      { kind: "issue" },
+    ]);
+    expect(server.externalCallCount()).toBe(0);
+  });
+
+  it("requires compare before regenerating from the tree editor after a late server revision", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({ executor: "external" });
+    seedFailedExternalBatch(server);
+    const view = renderPanel(server, layout, { batchId: SPLIT_FIXTURE_IDS.batch });
+    await screen.findByTestId("split-node-e1");
+
+    await applyLateServerRevision(server, view.queryClient);
+    await user.click(screen.getByTestId("split-regenerate"));
+    await screen.findByTestId("split-conflict-compare");
+    expect(splitWriteRequests(server)).toHaveLength(0);
+
+    await user.click(screen.getByTestId("split-conflict-keep-local"));
+    await user.click(screen.getByTestId("split-regenerate"));
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/generate")).toHaveLength(1);
+    });
+    const writes = splitWriteRequests(server);
+    expect(writes.map((request) => request.method)).toEqual(["PUT", "POST"]);
+    expect(writes[1]?.body).toEqual({ step: "epic", retry_of: 1 });
+    expect(server.externalCallCount()).toBe(1);
+  });
+
+  it("does not retry 503 SPLIT_LLM_UNAVAILABLE under the default retry configuration", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({ executor: "external" });
+    seedFailedExternalBatch(server);
+    let sleepCalls = 0;
+    renderPanel(server, layout, {
+      batchId: SPLIT_FIXTURE_IDS.batch,
+      retry: {
+        sleep: async () => {
+          sleepCalls += 1;
+        },
+      },
+    });
+    await screen.findByTestId("split-generate-failed");
+    server.setLlmUnavailable(true);
+    await user.click(screen.getByTestId("split-generate-epic"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("External model generation is unavailable");
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/generate")).toHaveLength(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requestsOf(server, "POST", "/generate")).toHaveLength(1);
+    expect(sleepCalls).toBe(0);
+    expect(server.externalCallCount()).toBe(0);
+    expect(requestsOf(server, "PUT", "/tree")).toHaveLength(0);
   });
 });

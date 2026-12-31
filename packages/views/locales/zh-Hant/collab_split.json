@@ -222,6 +222,10 @@
     "run_link": "檢視執行",
     "switching_manual": "正在切換為手動...",
     "paused_notice": "生成已在{{step}}層暫停，請手動補全後續層。",
+    "paused_generation_notice": "設定變更後，生成已在{{step}}層暫停。請逐層重新確認後繼續。",
+    "reconfirm_title": "重新確認剩餘層",
+    "reconfirm_hint": "請為每個暫停層選擇模型檔案後繼續生成，已審層保持鎖定。",
+    "reconfirm": "重新確認並繼續生成",
     "error": {
       "AGENT_INVALID_OUTPUT": "智慧代理輸出不合法。請重試本層或改用手動繼續。",
       "AGENT_TIMEOUT": "智慧代理執行逾時。請重試本層或改用手動繼續。",

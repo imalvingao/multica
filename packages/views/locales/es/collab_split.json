@@ -222,6 +222,10 @@
     "run_link": "Ver ejecución",
     "switching_manual": "Cambiando a manual...",
     "paused_notice": "La generación está pausada en la capa de {{step}}; completa manualmente las capas restantes.",
+    "paused_generation_notice": "La generación está pausada en la capa de {{step}} tras un cambio de configuración. Reconforma cada capa restante para continuar.",
+    "reconfirm_title": "Reconfirmar capas restantes",
+    "reconfirm_hint": "Elige un perfil de modelo para cada capa pausada y luego continúa la generación. Las capas revisadas permanecen bloqueadas.",
+    "reconfirm": "Reconfirmar y continuar",
     "error": {
       "AGENT_INVALID_OUTPUT": "El agente devolvió una salida no válida. Reintenta esta capa o continúa manualmente.",
       "AGENT_TIMEOUT": "El agente agotó el tiempo de espera. Reintenta esta capa o continúa manualmente.",
