@@ -781,6 +781,7 @@ type modelAPICommandRecord struct {
 	Digest        string
 	Status        string
 	ResultVersion *int64
+	ResultPayload []byte
 	Active        bool
 }
 
@@ -790,10 +791,10 @@ type modelAPICommandRecord struct {
 func loadModelAPICommand(ctx context.Context, tx pgx.Tx, tenantID, actorID, routeScope string, key uuid.UUID) (*modelAPICommandRecord, error) {
 	var rec modelAPICommandRecord
 	err := tx.QueryRow(ctx, `
-		SELECT request_digest, status, result_version, expires_at > now()
+		SELECT request_digest, status, result_version, result_payload, expires_at > now()
 		FROM model_command
 		WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND route_scope=$3 AND key=$4::uuid
-	`, tenantID, actorID, routeScope, key.String()).Scan(&rec.Digest, &rec.Status, &rec.ResultVersion, &rec.Active)
+	`, tenantID, actorID, routeScope, key.String()).Scan(&rec.Digest, &rec.Status, &rec.ResultVersion, &rec.ResultPayload, &rec.Active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -841,8 +842,25 @@ func resolveModelAPICommand(rec *modelAPICommandRecord, digest string) (modelAPI
 // admin membership under lock. A revocation committed while the request waited
 // for the lock is therefore rejected before any idempotency lookup or write.
 func lockModelAPITenantAdminForWrite(ctx context.Context, tx pgx.Tx, tenantID, userID string) *modelapi.ContractError {
+	return lockModelAPITenantAdmin(ctx, tx, tenantID, userID, true)
+}
+
+// lockModelAPITenantAdminForSend takes the shared side of the same tenant
+// row fence used by writers (FOR SHARE conflicts with the writers' FOR UPDATE)
+// and rechecks authorization under it. A write that started after this lock
+// was granted waits until the caller releases; a write already in progress
+// completes first so the caller observes the committed state.
+func lockModelAPITenantAdminForSend(ctx context.Context, tx pgx.Tx, tenantID, userID string) *modelapi.ContractError {
+	return lockModelAPITenantAdmin(ctx, tx, tenantID, userID, false)
+}
+
+func lockModelAPITenantAdmin(ctx context.Context, tx pgx.Tx, tenantID, userID string, forUpdate bool) *modelapi.ContractError {
+	lockClause := "FOR SHARE"
+	if forUpdate {
+		lockClause = "FOR UPDATE"
+	}
 	var lockedTenantID, lockedTenantStatus string
-	err := tx.QueryRow(ctx, `SELECT id::text, status FROM tenant WHERE id=$1::uuid FOR UPDATE`, tenantID).Scan(&lockedTenantID, &lockedTenantStatus)
+	err := tx.QueryRow(ctx, `SELECT id::text, status FROM tenant WHERE id=$1::uuid `+lockClause, tenantID).Scan(&lockedTenantID, &lockedTenantStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return modelAPINotFound()
 	}

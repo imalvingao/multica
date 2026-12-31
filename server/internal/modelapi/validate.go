@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/multica-ai/multica/server/internal/splitllm"
 )
 
 var profileIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -110,6 +111,12 @@ func validateBaseURL(raw string) *ContractError {
 				}
 			}
 		}
+	}
+	// The send-time egress policy is stricter than the syntax checks above
+	// (no trailing slash, canonical path, DNS-safe host labels). Reuse it so
+	// every saved endpoint can be parsed by the controlled egress client.
+	if _, err := splitllm.NewEgressPolicy(raw); err != nil {
+		return unsafeEndpoint("base_url must be a canonical HTTPS endpoint accepted by the egress policy")
 	}
 	return nil
 }

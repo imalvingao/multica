@@ -105,6 +105,8 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 		r.Get("/{tid}/model-api", h.GetTenantModelAPI)
 		r.Put("/{tid}/model-api", h.PutTenantModelAPI)
 		r.Put("/{tid}/model-api/state", h.PutTenantModelAPIState)
+		r.Put("/{tid}/model-api/secret", h.PutTenantModelAPISecret)
+		r.Post("/{tid}/model-api/test", h.TestTenantModelAPI)
 	})
 
 }
