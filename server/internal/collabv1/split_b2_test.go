@@ -727,8 +727,13 @@ func TestSplitB2SolutionSwitchConflictsOldDraftAndKeepsOldRefsReadable(t *testin
 		t.Fatalf("old story options before switch = %+v", oldStoryOptions)
 	}
 
-	// A draft batch prepared under v1 stays unconfirmed across the switch.
-	draft := splitB2NewBatch(t, env.splitBatchTestEnv, SplitSourceEpic, epic.ID, optionsV1.SourceRev, optionsV1.SnapshotHash, steps, http.StatusCreated)
+	// A draft batch prepared under v1 (after the first confirmed story updated
+	// the epic projection) stays unconfirmed across the switch.
+	preSwitch := env.optionsSnapshot(t, SplitSourceEpic, epic.ID, humanP(env.memberA))
+	if !preSwitch.Allowed || preSwitch.SourceRev == optionsV1.SourceRev {
+		t.Fatalf("pre-switch epic options = %+v (v1 rev %d)", preSwitch, optionsV1.SourceRev)
+	}
+	draft := splitB2NewBatch(t, env.splitBatchTestEnv, SplitSourceEpic, epic.ID, preSwitch.SourceRev, preSwitch.SnapshotHash, steps, http.StatusCreated)
 	draftNode := splitTestNode("s1", "", SplitKindStory, "Pre-switch draft story")
 	draftNode.Fields.Type = SplitKindStoryTypeUser
 	draftUpdated := splitDecodeBatch(t, env.putTree(t, draft, uuid.NewString(), []SplitNode{draftNode}, steps, false), http.StatusOK)
@@ -1193,7 +1198,11 @@ func TestPGSplitB2StoryWriterIntegration(t *testing.T) {
 			t.Fatalf("PG old story options before switch = %+v", oldStoryOptions)
 		}
 
-		draft := splitB2NewBatch(t, env, SplitSourceEpic, epic.ID, optionsV1.SourceRev, optionsV1.SnapshotHash, steps, http.StatusCreated)
+		preSwitch := env.optionsSnapshot(t, SplitSourceEpic, epic.ID, humanP(env.memberA))
+		if !preSwitch.Allowed || preSwitch.SourceRev == optionsV1.SourceRev {
+			t.Fatalf("PG pre-switch epic options = %+v (v1 rev %d)", preSwitch, optionsV1.SourceRev)
+		}
+		draft := splitB2NewBatch(t, env, SplitSourceEpic, epic.ID, preSwitch.SourceRev, preSwitch.SnapshotHash, steps, http.StatusCreated)
 		draftNode := splitTestNode("s1", "", SplitKindStory, "PG pre-switch draft")
 		draftNode.Fields.Type = SplitKindStoryTypeUser
 		draftUpdated := splitDecodeBatch(t, env.putTree(t, draft, uuid.NewString(), []SplitNode{draftNode}, steps, false), http.StatusOK)

@@ -246,13 +246,8 @@ func (s *PGStoryStore) Update(ctx context.Context, tenantID, id string, expected
 			return mapEpicSolutionPGError(scanErr, nil)
 		}
 		if current.State != updated.State {
-			if epicState := storyLinkedEpicState(updated); epicState != "" {
-				if _, err := tx.Exec(ctx, `UPDATE collab.epic SET state = $3::text, rev = rev + 1,
-					updated_by = $4::uuid, updated_at = $5::timestamptz
-					WHERE id = $1::uuid AND tenant_id = $2::uuid AND archived_at IS NULL AND state <> $3::text`,
-					updated.EpicID, tenantID, epicState, actor, now.UTC()); err != nil {
-					return ErrInternal()
-				}
+			if syncErr := NewPGSplitSync(s.db).StoryChanged(withContextTx(ctx, tx), updated, "", actor, now); syncErr != nil {
+				return syncErr
 			}
 		}
 		if aerr := refreshStoryLocalTargets(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
@@ -293,6 +288,9 @@ func (s *PGStoryStore) Archive(ctx context.Context, tenantID, id string, expecte
 			RETURNING `+storyColumns, id, tenantID, now.UTC(), nullableScopeUUID(actor)))
 		if scanErr != nil {
 			return mapEpicSolutionPGError(scanErr, nil)
+		}
+		if syncErr := NewPGSplitSync(s.db).StoryChanged(withContextTx(ctx, tx), updated, "", actor, now); syncErr != nil {
+			return syncErr
 		}
 		if aerr := refreshStoryLocalTargets(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
 			return aerr

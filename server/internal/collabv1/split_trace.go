@@ -80,6 +80,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 	nodes := []SplitTraceNode{}
 	edges := []SplitTraceEdge{}
 	var updatedAt time.Time
+	progressKind, progressSubject, progressBaseline := "", "", ""
 	switch kind {
 	case SplitSourceRequirement:
 		if s.Requirements == nil || s.Epics == nil {
@@ -93,6 +94,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 			return nil, ErrNotFound()
 		}
 		updatedAt = req.UpdatedAt
+		progressKind, progressSubject, progressBaseline = SplitSourceRequirement, req.ID, req.CurrentBaseline
 		nodes = append(nodes, splitRequirementTraceNode(req))
 		epics, eerr := s.visibleRequirementEpics(ctx, ident, req)
 		if eerr != nil {
@@ -122,6 +124,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 			return nil, ErrNotFound()
 		}
 		updatedAt = epic.UpdatedAt
+		progressKind, progressSubject, progressBaseline = SplitKindEpic, epic.ID, epic.BaselineID
 		// The epic root is already authorized through AuthorizeSourceRead.
 		nodes = append(nodes, splitEpicTraceNode(epic))
 		if storyErr := s.appendEpicStoryTrace(ctx, ident, epic, &nodes, &edges, ""); storyErr != nil {
@@ -185,6 +188,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 				return nil, eerr
 			}
 		} else if epic.Scope.TenantID == ident.TenantID {
+			progressKind, progressSubject, progressBaseline = SplitKindEpic, epic.ID, epic.BaselineID
 			allowed, authErr := s.resolver.authorizeExistingTarget(ctx, ident, PermEpicRead, epicResourceMeta(epic))
 			if authErr != nil {
 				return nil, authErr
@@ -280,14 +284,26 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 	if updatedAt.IsZero() {
 		updatedAt = splitNow(s.Now)
 	}
+	progress := SplitTraceProgress{
+		Value:      SplitProgressPending,
+		UpdatedAt:  formatTime(updatedAt),
+		SyncStatus: SyncStatusPending,
+	}
+	if s.Progress != nil && progressKind != "" && ValidUUID(progressSubject) && ValidUUID(progressBaseline) {
+		rec, ok, perr := s.Progress.GetProgress(ctx, ident.TenantID, progressKind, progressSubject, progressBaseline)
+		if perr != nil {
+			return nil, perr
+		}
+		if ok {
+			progress.Value = rec.Value
+			progress.UpdatedAt = formatTime(rec.UpdatedAt)
+			progress.SyncStatus = SyncStatusSuccess
+		}
+	}
 	return &SplitTraceResponse{
-		Nodes: nodes,
-		Edges: visibleEdges,
-		Progress: SplitTraceProgress{
-			Value:      "pending",
-			UpdatedAt:  formatTime(updatedAt),
-			SyncStatus: SyncStatusPending,
-		},
+		Nodes:      nodes,
+		Edges:      visibleEdges,
+		Progress:   progress,
 		NextCursor: nextCursor,
 	}, nil
 }
