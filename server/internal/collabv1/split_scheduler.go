@@ -1227,64 +1227,78 @@ func (s *SplitScheduler) applyAttemptSuccessTx(ctx context.Context, tx SplitTx, 
 			source.Kind = batch.Source.Kind
 		}
 		if nextInput, _, ierr := BuildSplitLayerInput(*batch, nextStep, source); ierr == nil {
-			nextNo := splitNextAttemptNumber(batch.Attempts, nextStep)
-			nextAttempt := SplitAttemptRecord{
-				ID:        uuid.NewString(),
-				Step:      nextStep,
-				Attempt:   nextNo,
-				AgentID:   *nextAgent,
-				InputHash: SplitLayerInputHash(nextInput),
-				Status:    SplitAttemptStatusPending,
-				Deadline:  at.Add(SplitLayerTimeout),
-			}
-			if splitExecutorOrDefault(batch.Executor) == SplitExecutorExternal {
-				nextBinding, ok := splitFindStep(batch.Steps, nextStep)
+			txExternal := splitExecutorOrDefault(batch.Executor) == SplitExecutorExternal
+			var nextBinding SplitStep
+			pauseForReconfirmation := false
+			if txExternal {
+				var ok bool
+				nextBinding, ok = splitFindStep(batch.Steps, nextStep)
 				if !ok || nextBinding.ProfileID == nil || nextBinding.Generation < 1 ||
 					nextBinding.Model == "" || nextBinding.TemplateDigest == "" || nextBinding.PolicyRev < 1 {
 					return failTerminal()
 				}
-				nextAttempt.Executor = SplitExecutorExternal
-				nextAttempt.ProfileID = *nextBinding.ProfileID
-				nextAttempt.Generation = nextBinding.Generation
-				nextAttempt.Model = nextBinding.Model
-				nextAttempt.TemplateDigest = nextBinding.TemplateDigest
-				nextAttempt.PolicyRev = nextBinding.PolicyRev
-				nextAttempt.CallID = uuid.NewString()
-				nextAttempt.InputHash = splitReceiptRequestHash(map[string]any{
-					"input_hash":      SplitLayerInputHash(nextInput),
-					"executor":        SplitExecutorExternal,
-					"profile_id":      nextAttempt.ProfileID,
-					"generation":      nextAttempt.Generation,
-					"model":           nextAttempt.Model,
-					"template_digest": nextAttempt.TemplateDigest,
-					"policy_rev":      nextAttempt.PolicyRev,
-				})
+				// A binding switch advanced the batch generation. Unrun layers
+				// still carry their old snapshot and must be reconfirmed one by
+				// one instead of auto-advancing.
+				pauseForReconfirmation = nextBinding.Generation != batch.Generation
 			}
-			job := SplitLayerJob{
-				ID:          uuid.NewString(),
-				TenantID:    batch.Scope.TenantID,
-				WorkspaceID: batch.Scope.WorkspaceID,
-				ProjectID:   batch.Scope.ProjectID,
-				ScopeKind:   string(batch.Scope.Kind),
-				ScopeKey:    batch.Scope.ScopeKey(),
-				BatchID:     batch.ID,
-				Step:        nextStep,
-				Attempt:     nextNo,
-				AttemptID:   nextAttempt.ID,
-				AgentID:     *nextAgent,
-				Actor:       batch.Actor,
-				InputHash:   nextAttempt.InputHash,
-				Input:       nextInput,
-				Trusted:     trusted,
-				CreatedAt:   at,
+			if pauseForReconfirmation {
+				batch.Status = SplitBatchStatusReview
+			} else {
+				nextNo := splitNextAttemptNumber(batch.Attempts, nextStep)
+				nextAttempt := SplitAttemptRecord{
+					ID:        uuid.NewString(),
+					Step:      nextStep,
+					Attempt:   nextNo,
+					AgentID:   *nextAgent,
+					InputHash: SplitLayerInputHash(nextInput),
+					Status:    SplitAttemptStatusPending,
+					Deadline:  at.Add(SplitLayerTimeout),
+				}
+				if txExternal {
+					nextAttempt.Executor = SplitExecutorExternal
+					nextAttempt.ProfileID = *nextBinding.ProfileID
+					nextAttempt.Generation = nextBinding.Generation
+					nextAttempt.Model = nextBinding.Model
+					nextAttempt.TemplateDigest = nextBinding.TemplateDigest
+					nextAttempt.PolicyRev = nextBinding.PolicyRev
+					nextAttempt.CallID = uuid.NewString()
+					nextAttempt.InputHash = splitReceiptRequestHash(map[string]any{
+						"input_hash":      SplitLayerInputHash(nextInput),
+						"executor":        SplitExecutorExternal,
+						"profile_id":      nextAttempt.ProfileID,
+						"generation":      nextAttempt.Generation,
+						"model":           nextAttempt.Model,
+						"template_digest": nextAttempt.TemplateDigest,
+						"policy_rev":      nextAttempt.PolicyRev,
+					})
+				}
+				job := SplitLayerJob{
+					ID:          uuid.NewString(),
+					TenantID:    batch.Scope.TenantID,
+					WorkspaceID: batch.Scope.WorkspaceID,
+					ProjectID:   batch.Scope.ProjectID,
+					ScopeKind:   string(batch.Scope.Kind),
+					ScopeKey:    batch.Scope.ScopeKey(),
+					BatchID:     batch.ID,
+					Step:        nextStep,
+					Attempt:     nextNo,
+					AttemptID:   nextAttempt.ID,
+					AgentID:     *nextAgent,
+					Actor:       batch.Actor,
+					InputHash:   nextAttempt.InputHash,
+					Input:       nextInput,
+					Trusted:     trusted,
+					CreatedAt:   at,
+				}
+				job = splitJobBindingForAttempt(job, nextAttempt)
+				if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
+					return failTerminal()
+				}
+				batch.Attempts = append(batch.Attempts, nextAttempt)
+				batch.Status = SplitBatchStatusGenerating
+				nextTriggered = nextStep
 			}
-			job = splitJobBindingForAttempt(job, nextAttempt)
-			if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
-				return failTerminal()
-			}
-			batch.Attempts = append(batch.Attempts, nextAttempt)
-			batch.Status = SplitBatchStatusGenerating
-			nextTriggered = nextStep
 		} else {
 			batch.Status = SplitBatchStatusReview
 		}

@@ -1033,12 +1033,14 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		if !ok || (!txExternal && step.AgentID == nil) {
 			return ErrInvalidField("step", "step is not an agent layer of this batch")
 		}
+		bindingChanged := false
 		if txExternal {
 			if resolvedBinding == nil {
 				return ErrInternal()
 			}
 			newStep := splitApplyStepResolution(step, *resolvedBinding)
-			if !splitStepSnapshotMatches(step, newStep) && splitHasReviewedDownstreamNodes(batch, stepIdx) {
+			bindingChanged = !splitStepSnapshotMatches(step, newStep)
+			if bindingChanged && splitHasReviewedDownstreamNodes(batch, stepIdx) {
 				return newError(http.StatusConflict, "REV_CONFLICT", "reviewed downstream nodes must be discarded before changing the binding", "binding")
 			}
 			if resolvedBinding.Generation < batch.Generation {
@@ -1059,6 +1061,9 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 			if batch.Attempts[i].Status == SplitAttemptStatusPending || batch.Attempts[i].Status == SplitAttemptStatusRunning {
 				return newError(http.StatusConflict, "REV_CONFLICT", "step already has an active attempt", "step")
 			}
+		}
+		if bindingChanged && latest != nil && latest.Status != SplitAttemptStatusFailed {
+			return newError(http.StatusConflict, "REV_CONFLICT", "binding can only change for an unexecuted or failed layer", "binding")
 		}
 		if req.RetryOf != nil && (latest == nil || latest.Attempt != *req.RetryOf || latest.Status != SplitAttemptStatusFailed) {
 			return ErrInvalidField("retry_of", "retry_of must reference the latest failed attempt of this step")
