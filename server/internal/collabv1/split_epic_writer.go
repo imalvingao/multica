@@ -130,5 +130,8 @@ func (w *SplitEpicWriter) CreateSplitTarget(ctx context.Context, _ SplitTx, req 
 		}
 		return SplitTargetWriteResult{}, mapEpicSolutionPGError(err, nil)
 	}
+	if syncErr := NewPGSplitSync(w.db).EpicChanged(ctx, rec, "", actor, now); syncErr != nil {
+		return SplitTargetWriteResult{}, syncErr
+	}
 	return SplitTargetWriteResult{ID: rec.ID, Code: rec.Code}, nil
 }

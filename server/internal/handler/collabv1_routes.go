@@ -81,7 +81,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	epicStore := collabv1.NewPGEpicStoreWithTx(h.DB, h.TxStarter)
 	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
 	storyStore := collabv1.NewPGStoryStoreWithTx(h.DB, h.TxStarter)
-	collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
+	templateService := collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
 	handoverStore := collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter)
 	handoverService := collabv1.RegisterHandoverRoutes(h.CollabV1, collabv1.HandoverDeps{
 		Handovers:    handoverStore,
@@ -161,6 +161,9 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		UpstreamPG:   storyUpstream,
 		Tx:           h.TxStarter,
 	})
+	splitPolicyStore := collabv1.NewPGSplitPolicyStore(h.DB)
+	splitSync := collabv1.NewPGSplitSync(h.DB)
+	templateService.Policies = splitPolicyStore
 	splitWriters := map[string]collabv1.SplitTargetWriter{
 		collabv1.SplitKindEpic:  collabv1.NewSplitEpicWriter(h.DB),
 		collabv1.SplitKindStory: collabv1.NewSplitStoryWriter(h.DB),
@@ -175,7 +178,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Stories:      storyStore,
 		Solutions:    solutionStore,
 		Attachments:  attachmentStore,
-		Policies:     collabv1.NewPGSplitPolicyReader(h.DB),
+		Policies:     splitPolicyStore,
 		Agents:       collabv1.NewPGSplitAgentDirectory(h.DB),
 		Issues:       storyUpstream,
 		Audit:        auditSink,
@@ -185,6 +188,8 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		IssueSupported: func() bool {
 			return splitIssueAvailable
 		},
+		Progress:  collabv1.NewPGSplitProgressReader(h.DB),
+		StateSync: splitSync,
 	}
 	if splitIssueAvailable {
 		splitWriters[collabv1.SplitKindIssue] = collabv1.NewSplitIssueWriter(h.DB, splitIssuePort)

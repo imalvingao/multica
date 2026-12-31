@@ -461,17 +461,19 @@ func TestStoryCreatePatchArchiveStateLinkage(t *testing.T) {
 	assertError(t, rec, http.StatusConflict, CodeRevConflict)
 
 	// Explicit state linkage override is configurable per story and applied on create.
+	// Use the otherwise empty epic so the mapped state is the sole aggregate input.
+	otherEpicID := otherEpic["id"].(string)
 	rec = h.createStory(h.memberA, map[string]any{
-		"scope": scope, "epic": epicID, "title": "Override linkage", "state": "ready",
-		"state_linkage": map[string]string{"ready": "planned"},
+		"scope": scope, "epic": otherEpicID, "title": "Override linkage", "state": "ready",
+		"state_linkage": map[string]string{"ready": "blocked"},
 	})
 	override := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
 	if override["state"] != "ready" {
 		t.Errorf("override story = %#v", override)
 	}
-	epicRec, err = h.epicStore.GetByID(context.Background(), epicID)
-	if err != nil || epicRec.State != "planned" {
-		t.Errorf("epic after override story create = %#v err=%+v", epicRec, err)
+	otherRec, err := h.epicStore.GetByID(context.Background(), otherEpicID)
+	if err != nil || otherRec.State != "blocked" {
+		t.Errorf("epic after override story create = %#v err=%+v", otherRec, err)
 	}
 
 	// Archive soft-deletes and rejects later mutations.
@@ -930,14 +932,14 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 
 	// Changing only the mapping does not rewrite the epic state or revision.
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{
-		"state_linkage": map[string]string{"done": "closed"},
+		"state_linkage": map[string]string{"done": "done"},
 	}), writeHeaders(h.nextKey("linkage-only"), "1"))
 	mapped := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	epicAfterMapping, _ := h.epicStore.GetByID(context.Background(), epicID)
 	if epicAfterMapping.State != epicBefore.State || epicAfterMapping.Rev != epicBefore.Rev {
 		t.Errorf("mapping-only patch rewrote epic: before=%#v after=%#v", epicBefore, epicAfterMapping)
 	}
-	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "closed" {
+	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "done" {
 		t.Errorf("mapping-only state_linkage = %#v", mapped["state_linkage"])
 	}
 
@@ -946,7 +948,7 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 		writeHeaders(h.nextKey("linkage-done"), "2"))
 	decodeSuccess(t, rec, http.StatusOK)
 	epicAfterDone, _ := h.epicStore.GetByID(context.Background(), epicID)
-	if epicAfterDone.State != "closed" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
+	if epicAfterDone.State != "done" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
 		t.Errorf("epic after mapped story transition = %#v", epicAfterDone)
 	}
 
@@ -965,9 +967,11 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"state": "in_progress"}),
 		writeHeaders(h.nextKey("linkage-clear-transition"), "4"))
 	decodeSuccess(t, rec, http.StatusOK)
+	// Without a state_linkage override the default split policy maps
+	// in_progress to active, so the epic projection refreshes.
 	epicAfterClearTransition, _ := h.epicStore.GetByID(context.Background(), epicID)
-	if epicAfterClearTransition.State != epicAfterNull.State || epicAfterClearTransition.Rev != epicAfterNull.Rev {
-		t.Errorf("cleared mapping still projected epic: %#v", epicAfterClearTransition)
+	if epicAfterClearTransition.State != "active" || epicAfterClearTransition.Rev != epicAfterNull.Rev+1 {
+		t.Errorf("cleared mapping did not use the default policy: %#v", epicAfterClearTransition)
 	}
 }
 

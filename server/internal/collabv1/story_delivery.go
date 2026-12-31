@@ -491,7 +491,7 @@ func (s *MemoryStoryStore) refreshLocalTargetsLocked(tenantID string, iterSet, r
 	}
 }
 
-func (s *MemoryStoryStore) Update(_ context.Context, tenantID, id string, expectedRev int64, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
+func (s *MemoryStoryStore) Update(ctx context.Context, tenantID, id string, expectedRev int64, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
 	if _, epicErr := s.epicForStory(tenantID, id); epicErr != nil {
 		return StoryRecord{}, epicErr
 	}
@@ -532,32 +532,37 @@ func (s *MemoryStoryStore) Update(_ context.Context, tenantID, id string, expect
 	current = cloneStoryRecord(current)
 	s.records[id] = current
 	s.refreshLocalTargetsLocked(tenantID, iterSet, relSet)
-	epicState := ""
-	if prevState != current.State {
-		epicState = storyLinkedEpicState(current)
-	}
+	out := cloneStoryRecord(current)
 	s.mu.Unlock()
-	s.applyEpicState(current.EpicID, tenantID, epicState, actor, now)
-	return cloneStoryRecord(current), nil
+	if prevState != current.State {
+		if sync := s.currentSplitSync(); sync != nil {
+			if err := sync.StoryChanged(ctx, out, "", actor, now); err != nil {
+				return StoryRecord{}, err
+			}
+		}
+	}
+	return out, nil
 }
 
-func (s *MemoryStoryStore) Archive(_ context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (StoryRecord, *Error) {
+func (s *MemoryStoryStore) Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (StoryRecord, *Error) {
 	if _, epicErr := s.epicForStory(tenantID, id); epicErr != nil {
 		return StoryRecord{}, epicErr
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	current, ok := s.records[id]
 	if !ok || current.Scope.TenantID != tenantID {
+		s.mu.Unlock()
 		return StoryRecord{}, ErrNotFound()
 	}
 	if current.Archived() {
+		s.mu.Unlock()
 		return StoryRecord{}, ErrInvalidEdge("story is already archived")
 	}
 	if current.Rev != expectedRev {
+		s.mu.Unlock()
 		return StoryRecord{}, ErrRevConflict("")
 	}
 	iterSet, relSet := s.linkedTargetSetsLocked(tenantID, id)
@@ -570,7 +575,14 @@ func (s *MemoryStoryStore) Archive(_ context.Context, tenantID, id string, expec
 	current = cloneStoryRecord(current)
 	s.records[id] = current
 	s.refreshLocalTargetsLocked(tenantID, iterSet, relSet)
-	return cloneStoryRecord(current), nil
+	out := cloneStoryRecord(current)
+	s.mu.Unlock()
+	if sync := s.currentSplitSync(); sync != nil {
+		if err := sync.StoryChanged(ctx, out, "", actor, now); err != nil {
+			return StoryRecord{}, err
+		}
+	}
+	return out, nil
 }
 
 func (s *MemoryStoryStore) ApplyLinks(_ context.Context, tenantID, storyID string, expectedRev int64, mutation StoryLinkMutation, actor string, now time.Time) (StoryRecord, *Error) {

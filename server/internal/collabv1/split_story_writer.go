@@ -375,5 +375,8 @@ func (w *SplitStoryWriter) CreateSplitTarget(ctx context.Context, _ SplitTx, req
 		}
 		return SplitTargetWriteResult{}, mapEpicSolutionPGError(err, nil)
 	}
+	if syncErr := NewPGSplitSync(w.db).StoryChanged(ctx, out, "", plan.Actor, now); syncErr != nil {
+		return SplitTargetWriteResult{}, syncErr
+	}
 	return SplitTargetWriteResult{ID: out.ID, Code: storyCodeForID(out.ID)}, nil
 }

@@ -53,6 +53,10 @@ type SplitDeps struct {
 	// SourceLocker row-locks the source chain inside the confirmation
 	// transaction. Nil skips locking (memory-backed tests).
 	SourceLocker SplitSourceLocker
+	// Progress reads split_progress projections for trace responses.
+	Progress SplitProgressReader
+	// StateSync drives the two-hop state sync recompute after a policy switch.
+	StateSync SplitStateSync
 }
 
 // SplitService owns the split options read model and the shared eligibility,
@@ -81,6 +85,8 @@ type SplitService struct {
 	Generator              SplitGenerationPort
 	Faults                 SplitFaultInjector
 	SourceLocker           SplitSourceLocker
+	Progress               SplitProgressReader
+	StateSync              SplitStateSync
 
 	guard    *SplitGuard
 	resolver *SplitEligibilityResolver
@@ -113,6 +119,8 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Generator:              deps.Generator,
 		Faults:                 deps.Faults,
 		SourceLocker:           deps.SourceLocker,
+		Progress:               deps.Progress,
+		StateSync:              deps.StateSync,
 	}
 	if svc.Audit == nil {
 		svc.Audit = NopAuditSink{}
