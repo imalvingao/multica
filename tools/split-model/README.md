@@ -28,6 +28,15 @@ restricted module port.
 | `corpus/{train,dev,heldout,heldout_unseen}.jsonl` | Generated corpus splits (72 train, 24 dev, 33 original held-out, 33 unseen held-out). |
 | `weights/` | Frozen model artifact: `weights.bin`, `weights.inc`, `weights.json`, `manifest.json`. |
 | `reports/` | Frozen evaluation outputs: original `heldout-report.md`, `eval_heldout.json`, `ablation.json`; unseen `heldout-unseen-report.md`, `eval_unseen.json`, `ablation_unseen.json`. |
+| `reports/wasm/` | Restricted wasm32 module probe, execution measurements, per-example deviations, target-change check and offline ablation report (`wasm-eval.json`, `wasm-eval.md`). |
+| `evaluate_wasm.py` | Drives the opt-in daemon measurement harness, then evaluates raw wasm outputs with the frozen reference rules unchanged; supports target-change and ablation runs. |
+| `wasm/model.c`, `wasm/wasm_core.h`, `wasm/wasm_features.h` | Freestanding C11 port of the frozen integer-only split model. |
+| `wasm/gen_wasm_data.py` | Generates the C data header (Unicode NFKC tables, lexicon buckets, 37 weights/thresholds) and supports offline ablation zero-modes. |
+| `wasm/build_wasm.py` | Clean offline build: regenerates corpus/weights/header, verifies committed digests, compiles wasm32 and writes a deterministic build manifest. |
+| `wasm/Dockerfile.build` | Pinned linux/arm64 build image definition (base digest + apt package versions). |
+| `wasm/generated_data.h` | Generated C data header committed for direct compilation and digest comparison. |
+| `wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm` | Published read-only content-addressed restricted module artifact (149,820 bytes). |
+| `wasm/release/` | Release manifest, dual-build receipts, ablation manifests, CycloneDX SBOM and review checklist. |
 | `docs/` | Corpus/annotation method, unseen pre-annotation freeze, model card, license and redistribution review. |
 | `tests/` | Unit tests and integration tests. |
 
@@ -70,6 +79,115 @@ non-zero code on error. Training twice must produce identical
 evaluation twice must produce identical original report files and unseen
 report files. The integration tests assert this against the committed
 artifacts.
+
+## Restricted wasm32 module M
+
+The frozen reference is also compiled as a freestanding wasm32 module under
+`tools/split-model/wasm`. It imports nothing (no WASI, files, network,
+clock or tools), has no start section, and exports only `memory`,
+`alloc(len)->ptr` and `generate(ptr,len)->i64` (high 32 bits output address,
+low 32 bits output length). Input is the UTF-8 JSON envelope `{step,input}`
+where `input` is a `SplitLayerInput` (`schema`, `batch_id`, `step`,
+`source`, `parents[].key` with authorized text, `constraints`,
+`remaining_quota`). A non-empty output is a strict single `split.v1` object
+carrying only `title`, `description`, `criteria`, `type`, `priority` and is
+capped at 1 MiB. Refusal follows the 409a reference convention and returns
+empty bytes; note that the current server `validateRestrictedOutput` step in
+`restricted_exec.go` rejects empty output as invalid split.v1 (recorded as
+an unresolved integration contract gap in the measurement report).
+
+### Build and reproduce
+
+The recorded build image is
+`split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84`
+(linux/arm64), built from `wasm/Dockerfile.build` whose base digest and apt
+package versions are pinned. Both clean offline builds below were run with
+`--network none` from a `git archive` of source commit
+`75e2136719c289fba825fe7fb9caa94365f5c9e0`; they produced identical wasm
+SHA-256 and byte-identical build manifests (`release/build-1.json`,
+`release/build-2.json`).
+
+```sh
+OUT="$PWD/.split-wasm-out"
+mkdir -p "$OUT"
+docker run --rm --network none \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD:/src:ro" -v "$OUT:/out" \
+  split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84 \
+  python3 /src/tools/split-model/wasm/build_wasm.py \
+    --repo-root /src --out-dir /out \
+    --source-commit "$(git rev-parse HEAD)" \
+    --image-digest sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84
+```
+
+Repeat with `--zero-mode zero-all`, `--zero-mode zero-clause-head` or
+`--zero-mode zero-pair-head` to reproduce the three offline ablation
+modules; only the generated weight vector changes. The manifest records
+source commit, image digest, compiler versions, package inventory, compile
+command/flags, input file and corpus/weights/lexicon/header SHA-256s, and
+output wasm SHA-256.
+
+### Distribution and digest pinning
+
+- Published artifact (read-only copy, Git immutable content-addressed path):
+  `wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm`,
+  SHA-256 `c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44`.
+- `wasm/release/release-manifest.json` pins source commit, artifact digest,
+  build image digest, dual-build receipts, corpus/weights/header hashes,
+  license, SBOM, checklist and evaluation summary.
+- Consumers copy the artifact to an absolute host path (or read it in place)
+  and register the absolute `path` plus exact `sha256` in the restricted
+  registry with `max_memory_bytes` and `timeout_ms`; the daemon verifies the
+  file digest and probes exports/ABI before activation. Never overwrite a
+  content-addressed path: any rebuild must use a new SHA-256 directory.
+- `wasm/release/sbom.cyclonedx.json` is a CycloneDX 1.5 SBOM (project source
+  inputs, embedded Unicode data, build-toolchain packages; zero third-party
+  runtime libraries linked). `wasm/release/review-checklist.md` is the
+  engineering self-review record.
+- License: project artifact and sources under the repository Multica
+  License (`LICENSE`, Apache-2.0 Part II subject to Part I additional
+  conditions). Build-time clang/LLD/Python/base-image packages are not
+  linked into or redistributed with the wasm; derived Unicode 14.0.0 NFKC
+  tables are generated at build time from Python 3.11.2 `unicodedata`. See
+  `docs/license-redistribution-review.md`.
+
+### Measurement report
+
+Run from the repository root with a Go toolchain available (the script
+sets `SPLIT_MODEL_WASM_MEASURE_CONFIG` and invokes
+`server/internal/daemon/restricted_split_wasm_measure_test.go`, which uses
+the production registry loader, `inspectRestrictedWASM`,
+`probeRestrictedModuleBytes` and `executeRestrictedModule` semantics):
+
+```sh
+python3 tools/split-model/evaluate_wasm.py \
+  --wasm tools/split-model/wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm \
+  --out-dir tools/split-model/reports/wasm \
+  --ablation zero-all=/path/to/zero-all/model.wasm \
+  --ablation zero-clause-head=/path/to/zero-clause-head/model.wasm \
+  --ablation zero-pair-head=/path/to/zero-pair-head/model.wasm
+```
+
+Measured result (one local macOS arm64 run; see
+`reports/wasm/wasm-eval.md` for per-example deviations and metrics):
+
+| check | result |
+|---|---|
+| probe (2 s budget, memory/alloc 0/1/generate signature) | PASS; imports 0, no start, probe ~14.6 ms |
+| 33 unseen cases (30 grouping + 3 refusal) | all calls ok; max elapsed ~12.6 ms, max generate ~0.9 ms, max peak memory 256 KiB, max output 1,195 bytes |
+| strict split.v1, parent coverage, input unchanged, fabrics | PASS on 30 grouping outputs; 0 fabricated; inputs unchanged |
+| per-step grouping (full passed / grouping-only passed) | epic 3/10 / 3/10; story 1/10 / 2/10; issue 10/10 / 10/10 |
+| target-change check (one replacement per step) | output changed for epic, story, issue |
+| offline ablation grouping passed | zero-all 0/30, zero-clause-head 0/30, zero-pair-head 10/30; production 14/30 full (15/30 grouping-only) |
+| refusal samples | 3/3 empty per 409a convention, but rejected by server `validateRestrictedOutput` (integration mismatch) |
+| **C1 acceptance** | **NOT met** for epic/story >=9/10 grouping; not production qualified |
+
+Limitations: the corpus is fully synthetic and self-authored, the unseen
+set has only 10 grouping samples per step, weights are not independently
+verified and there is no accuracy guarantee; D6 is an internal minimum
+threshold only. No isolation was relaxed and no deterministic fixture or
+fixed return was substituted. This is not a production-quality conclusion
+or a merge/deploy authorization.
 
 ## Model at a glance
 
@@ -115,6 +233,12 @@ set). It is not production qualified. See
 `reports/heldout-unseen-report.md`, `docs/unseen-heldout-preannotation.md`
 and `docs/model-and-features.md` for the full disclosure, dev metrics,
 threshold basis, per-example deviations, fabrication checks, ablation
-results and retraining suggestions. Production qualification (compiled
-restricted module, double build digest, sandbox probe and repeated
-executions) is owned by a separate follow-up step.
+results and retraining suggestions.
+
+The compiled restricted module, dual-build digest, sandbox probe and
+30 + 3 execution measurements are recorded in `reports/wasm/` and
+`wasm/release/`. The module meets the isolation/probe/measurement,
+structure, parent-coverage, no-fabrication, target-change and ablation
+evidence requirements, but the C1 per-step grouping bar still fails for
+`epic` and `story`; the module is not production qualified, and no merge
+or deploy authorization is implied.

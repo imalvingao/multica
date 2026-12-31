@@ -623,21 +623,27 @@ def main():
                         help="MODE=WASM_PATH; repeatable (zero-all, zero-clause-head, zero-pair-head)")
     args = parser.parse_args()
 
-    os.makedirs(args.out_dir, exist_ok=True)
-    records = load_unseen(args.corpus)
+    out_dir = os.path.abspath(args.out_dir)
+    wasm_path = os.path.abspath(args.wasm)
+    corpus_dir = os.path.abspath(args.corpus)
+    server_dir = os.path.abspath(args.server_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    records = load_unseen(corpus_dir)
     base_cases = prepare_base_cases(records)
     target_cases, target_meta = prepare_target_change_cases(records, base_cases)
     all_wasm_cases = base_cases + target_cases
     model, weights_sha = E.load_model(args.weights)
     python_env = dict(os.environ)
 
-    production_measure = run_measure(args.wasm, all_wasm_cases,
-                                     os.path.join(args.out_dir, "production"),
-                                     args.go, args.server_dir, python_env)
+    production_measure = run_measure(wasm_path, all_wasm_cases,
+                                     os.path.join(out_dir, "production"),
+                                     args.go, server_dir, python_env)
     production = evaluate_module_variant(production_measure, records, base_cases, model)
     production["weights_sha256"] = weights_sha
-    production["corpus_file"] = os.path.join(args.corpus, UNSEEN_FILE)
-    production["corpus_sha256"] = sha256_file(os.path.join(args.corpus, UNSEEN_FILE))
+    unseen_path = os.path.join(corpus_dir, UNSEEN_FILE)
+    production["corpus_file"] = os.path.relpath(unseen_path, REPO_ROOT) \
+        if unseen_path.startswith(REPO_ROOT + os.sep) else UNSEEN_FILE
+    production["corpus_sha256"] = sha256_file(unseen_path)
     target_change = evaluate_target_change(production_measure, target_cases,
                                            target_meta, production_measure)
 
@@ -646,8 +652,14 @@ def main():
         if "=" not in spec:
             raise SystemExit("--ablation expects MODE=WASM_PATH, got %r" % spec)
         mode, path = spec.split("=", 1)
-        measure = run_measure(path, base_cases, os.path.join(args.out_dir, mode),
-                              args.go, args.server_dir, python_env)
+        path_abs = os.path.abspath(path)
+        measure = run_measure(path_abs, base_cases,
+                              os.path.join(out_dir, mode),
+                              args.go, server_dir, python_env)
+        if not path_abs.startswith(REPO_ROOT + os.sep):
+            display = "ablation:%s/model.wasm" % mode
+            measure["wasm_display_path"] = display
+            measure["summary"]["module_path"] = display
         ablations[mode] = evaluate_module_variant(measure, records, base_cases, model)
 
     analysis = ablation_summary(production, ablations)
@@ -668,11 +680,11 @@ def main():
         "ablations": ablations,
         "ablation_analysis": analysis,
     }
-    json_path = os.path.join(args.out_dir, "wasm-eval.json")
+    json_path = os.path.join(out_dir, "wasm-eval.json")
     with open(json_path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(report, fh, ensure_ascii=False, indent=2, sort_keys=True)
         fh.write("\n")
-    md_path = os.path.join(args.out_dir, "wasm-eval.md")
+    md_path = os.path.join(out_dir, "wasm-eval.md")
     write_markdown(md_path, report)
     print(json.dumps({
         "report_json": json_path,

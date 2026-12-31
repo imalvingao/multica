@@ -50,6 +50,10 @@ server/migrate
 server/daemon
 server/multica
 
+# tools/split-model publishes its content-addressed restricted wasm artifact in-tree.
+!tools/split-model/wasm/dist/
+!tools/split-model/wasm/dist/**
+
 # Test artifacts
 test-results/
 apps/web/test-results/
