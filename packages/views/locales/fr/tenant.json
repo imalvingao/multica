@@ -104,7 +104,8 @@
     "apply": "Demander une entreprise",
     "collabChecks": "Contrôles d'étape",
     "collabAcceptances": "Acceptations",
-    "collab": "Iterations & releases"
+    "collab": "Iterations & releases",
+    "init": "Configuration initiale"
   },
   "config": {
     "logModeBanner": "Un ou plusieurs canaux de vérification fonctionnent en mode journal. Réservé aux essais contrôlés — configurez un vrai canal avant d'ouvrir les inscriptions.",

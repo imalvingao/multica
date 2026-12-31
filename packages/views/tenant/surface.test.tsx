@@ -108,6 +108,11 @@ vi.mock("./settings-page", () => ({
     <div data-testid="tenant-settings" data-tenant-id={tenantId} />
   ),
 }));
+vi.mock("./init-page", () => ({
+  TenantInitPage: ({ tenantId }: { tenantId: string }) => (
+    <div data-testid="tenant-init" data-tenant-id={tenantId} />
+  ),
+}));
 
 afterEach(cleanup);
 
@@ -131,6 +136,7 @@ describe("TenantSurfaceView", () => {
       ["/tenants/ten-1/audit", "tenant-audit"],
       ["/tenants/ten-1/migration", "tenant-migration"],
       ["/tenants/ten-1/settings?tab=access", "tenant-settings"],
+      ["/tenants/ten-1/init?tab=model-api", "tenant-init"],
       // Unknown sections fall back to the overview inside the console shell.
       ["/tenants/ten-1/unknown", "tenant-overview"],
     ];

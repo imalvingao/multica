@@ -12,6 +12,7 @@ export { TenantAgentsPage } from "./agents-page";
 export { TenantAuditPage } from "./audit-page";
 export { TenantMigrationPage } from "./migration-page";
 export { TenantSettingsPage } from "./settings-page";
+export { TenantInitPage } from "./init-page";
 export { TenantInvitationsInbox } from "./invitations-inbox";
 export { TenantContextNotice, WorkspaceTenantSync } from "./context-notice";
 export { TenantSurfaceView } from "./surface";

@@ -104,7 +104,8 @@
     "apply": "Solicitar uma empresa",
     "collabChecks": "Verificações de etapa",
     "collabAcceptances": "Aceitações",
-    "collab": "Iterations & releases"
+    "collab": "Iterations & releases",
+    "init": "Configuração inicial"
   },
   "config": {
     "logModeBanner": "Um ou mais canais de verificação estão em modo de log. Isso é apenas para testes controlados — configure um canal real antes de abrir o cadastro.",
