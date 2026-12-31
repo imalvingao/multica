@@ -230,10 +230,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	var splitLLMState splitllm.StateStore
 	splitTenantMode := h.splitTenantModeRequested()
 	if !splitTenantMode {
-		splitLLMConfig, splitLLMConfigErr := splitllm.LoadFromEnv()
-		splitLLMLocalConfig = func() (splitllm.Config, error) {
-			return splitLLMConfig, splitLLMConfigErr
-		}
+		splitLLMLocalConfig = h.legacySplitLLMLocalConfig()
 		splitLLMState = splitllm.NewPGStateStore(h.DB, h.TxStarter, collabSplitLLMChangeRecorder{audit: auditSink})
 	}
 	splitExternalResolver := &collabv1.SplitEligibilityResolver{

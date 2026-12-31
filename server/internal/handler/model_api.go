@@ -901,30 +901,7 @@ func modelAPIRequestDigest(req modelapi.PutTenantRequest, ifMatch string) string
 }
 
 func modelConfigDigest(baseURL, environment string, egressPermit, enabled bool, limits modelapi.Limits, defaults map[string]string, profiles []modelapi.Profile, secretVersion, policyDigest string) string {
-	payload := struct {
-		BaseURL         string             `json:"base_url"`
-		Environment     string             `json:"environment"`
-		EgressPermit    bool               `json:"egress_permit"`
-		Enabled         bool               `json:"enabled"`
-		Limits          modelapi.Limits    `json:"limits"`
-		DefaultProfiles map[string]string  `json:"default_profiles"`
-		Profiles        []modelapi.Profile `json:"profiles"`
-		SecretVersion   string             `json:"secret_version"`
-		PolicyDigest    string             `json:"policy_digest"`
-	}{
-		BaseURL:         baseURL,
-		Environment:     environment,
-		EgressPermit:    egressPermit,
-		Enabled:         enabled,
-		Limits:          limits,
-		DefaultProfiles: defaults,
-		Profiles:        profiles,
-		SecretVersion:   secretVersion,
-		PolicyDigest:    policyDigest,
-	}
-	raw, _ := json.Marshal(payload)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return modelapi.ConfigDigest(baseURL, environment, egressPermit, enabled, limits, defaults, profiles, secretVersion, policyDigest)
 }
 
 func modelConfigRawDigest(baseURL, environment string, egressPermit, enabled bool, limitsRaw, defaultsRaw []byte, secretVersion, policyDigest string) string {
@@ -1224,6 +1201,20 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Controlled policy compilation: when the deployment policy is available
+	// and ready the stored policy digest is compiled from the validated,
+	// deployment-owned policy inside this audited write transaction. The
+	// resolver keeps failing closed with STALE if policy, templates or the
+	// whitelist change later until a controlled recompile under a new
+	// generation updates the digest.
+	policyDigest := ""
+	if state.root != nil {
+		policyDigest = state.root.PolicyDigest
+	}
+	if compiled := h.modelAPICompiledPolicyDigest(); compiled != "" {
+		policyDigest = compiled
+	}
+
 	if state.root != nil {
 		reqIDs := make([]string, 0, len(req.Profiles))
 		for _, p := range req.Profiles {
@@ -1251,6 +1242,9 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 		changedFields = []string{"base_url", "environment", "egress_permit", "limits", "default_profiles", "profiles"}
 	} else {
 		changedFields = modelConfigChangedFields(state, req, effectiveEnabled)
+		if policyDigest != state.root.PolicyDigest {
+			changedFields = append(changedFields, "policy_digest")
+		}
 		noop = len(changedFields) == 0
 	}
 
@@ -1290,13 +1284,13 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 	defaultsJSON := marshalModelJSON(req.DefaultProfiles)
 
 	if state.root == nil {
-		newDigest := modelConfigDigest(req.BaseURL, req.Environment, req.EgressPermit, false, req.Limits, req.DefaultProfiles, req.Profiles, "", "")
+		newDigest := modelConfigDigest(req.BaseURL, req.Environment, req.EgressPermit, false, req.Limits, req.DefaultProfiles, req.Profiles, "", policyDigest)
 		_, err = tx.Exec(ctx, `
 			INSERT INTO tenant_model_config (
 				tenant_id, base_url, environment, egress_permit, enabled, limits, default_profiles,
-				digest, created_by, updated_by
-			) VALUES ($1::uuid, $2, $3, $4, false, $5::jsonb, $6::jsonb, $7, $8::uuid, $8::uuid)
-		`, res.TenantID, req.BaseURL, req.Environment, req.EgressPermit, string(limitsJSON), string(defaultsJSON), newDigest, res.Actor.UserID)
+				digest, policy_digest, created_by, updated_by
+			) VALUES ($1::uuid, $2, $3, $4, false, $5::jsonb, $6::jsonb, $7, $8, $9::uuid, $9::uuid)
+		`, res.TenantID, req.BaseURL, req.Environment, req.EgressPermit, string(limitsJSON), string(defaultsJSON), newDigest, policyDigest, res.Actor.UserID)
 		if err != nil {
 			slog.Error("model api: create tenant config failed", "error", err)
 			fail(0, modelAPIDependencyUnavailable())
@@ -1357,7 +1351,7 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 		if clearSecret {
 			newSecretVersion = ""
 		}
-		newDigest := modelConfigDigest(req.BaseURL, req.Environment, req.EgressPermit, effectiveEnabled, req.Limits, req.DefaultProfiles, req.Profiles, newSecretVersion, state.root.PolicyDigest)
+		newDigest := modelConfigDigest(req.BaseURL, req.Environment, req.EgressPermit, effectiveEnabled, req.Limits, req.DefaultProfiles, req.Profiles, newSecretVersion, policyDigest)
 		var secretParam any
 		if newSecretVersion != "" {
 			secretParam = newSecretVersion
@@ -1367,10 +1361,10 @@ func (h *Handler) PutTenantModelAPI(w http.ResponseWriter, r *http.Request) {
 				base_url=$2, environment=$3, egress_permit=$4, enabled=$5,
 				limits=$6::jsonb, default_profiles=$7::jsonb, secret_version=$8::uuid,
 				rev=$9, generation=nextval('tenant_model_generation_seq'),
-				digest=$10, updated_at=now(), updated_by=$11::uuid
+				digest=$10, policy_digest=$11, updated_at=now(), updated_by=$12::uuid
 			WHERE tenant_id=$1::uuid
 		`, res.TenantID, req.BaseURL, req.Environment, req.EgressPermit, effectiveEnabled,
-			string(limitsJSON), string(defaultsJSON), secretParam, newRev, newDigest, res.Actor.UserID)
+			string(limitsJSON), string(defaultsJSON), secretParam, newRev, newDigest, policyDigest, res.Actor.UserID)
 		if err != nil {
 			slog.Error("model api: update tenant config failed", "error", err)
 			fail(currentRev, modelAPIDependencyUnavailable())

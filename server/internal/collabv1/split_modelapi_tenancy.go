@@ -30,9 +30,29 @@ type SplitTenantResolver interface {
 }
 
 // ModelAPITenantResolver adapts the modelapi per-tenant resolver to the split
-// external adapter.
+// external adapter. DeploymentMode, when set, fences every resolution on the
+// authoritative deployment mode marker so a switched, egress-closed or paused
+// deployment fails closed on every instance without restart.
 type ModelAPITenantResolver struct {
-	Resolver *modelapi.Resolver
+	Resolver       *modelapi.Resolver
+	DeploymentMode modelapi.DeploymentModeProvider
+}
+
+// tenantEgressAvailable checks the deployment mode marker. A missing marker
+// keeps the explicit environment tenant mode; a present marker must be tenant
+// mode with egress open and scheduling running.
+func tenantEgressAvailable(ctx context.Context, provider modelapi.DeploymentModeProvider) bool {
+	if provider == nil {
+		return true
+	}
+	state, err := provider.LoadDeploymentMode(ctx)
+	if err != nil {
+		return false
+	}
+	if !state.Found {
+		return true
+	}
+	return state.TenantEgressOpen()
 }
 
 // ResolveSplitTenant implements SplitTenantResolver.
@@ -53,6 +73,10 @@ func (r *ModelAPITenantResolver) ResolveSplitTenant(ctx context.Context, tenantI
 	}
 	if !resolved.Available {
 		policy.UnavailableReason = string(resolved.Reason)
+	}
+	if !tenantEgressAvailable(ctx, r.DeploymentMode) {
+		policy.Available = false
+		policy.UnavailableReason = string(modelapi.ReasonPolicyDenied)
 	}
 	return SplitTenantResolution{Config: resolved.Config, State: resolved.State, Policy: policy}, nil
 }
@@ -193,7 +217,11 @@ type ModelAPISplitTenantGate struct {
 	// effect before any new provider call or result adoption.
 	LoadSecrets func() (*modelapi.SecretCatalog, error)
 	Batches     SplitBatchStore
-	Now         func() time.Time
+	// DeploymentMode fences every send and write-back on the authoritative
+	// deployment mode marker: tenant mode must be active with egress open and
+	// scheduling running, otherwise the job is revoked with zero outbound.
+	DeploymentMode modelapi.DeploymentModeProvider
+	Now            func() time.Time
 }
 
 func (g *ModelAPISplitTenantGate) now() time.Time {
@@ -223,6 +251,26 @@ func (g *ModelAPISplitTenantGate) secretsNow() (*modelapi.SecretCatalog, error) 
 func (g *ModelAPISplitTenantGate) ready() error {
 	if g == nil || g.DB == nil || g.Resolver == nil || g.Batches == nil ||
 		(g.Secrets == nil && g.LoadSecrets == nil) {
+		return splitllm.ErrRevoked
+	}
+	return nil
+}
+
+// checkDeploymentMode enforces the deployment mode marker fence: once the
+// marker exists, tenant egress must be active and open. Marker read failures
+// fail closed.
+func (g *ModelAPISplitTenantGate) checkDeploymentMode(ctx context.Context) error {
+	if g == nil || g.DeploymentMode == nil {
+		return nil
+	}
+	state, err := g.DeploymentMode.LoadDeploymentMode(ctx)
+	if err != nil {
+		return splitllm.ErrRevoked
+	}
+	if !state.Found {
+		return nil
+	}
+	if !state.TenantEgressOpen() {
 		return splitllm.ErrRevoked
 	}
 	return nil
@@ -330,6 +378,9 @@ func resolvedTenantScope(res modelapi.Resolved) splitllm.TenantScope {
 
 // ResolveForJob implements splitllm.TenantGate.
 func (g *ModelAPISplitTenantGate) ResolveForJob(ctx context.Context, job splitllm.Job) (splitllm.TenantScope, error) {
+	if err := g.checkDeploymentMode(ctx); err != nil {
+		return splitllm.TenantScope{}, err
+	}
 	if err := g.verifyOwnership(ctx, job); err != nil {
 		return splitllm.TenantScope{}, err
 	}
@@ -348,6 +399,9 @@ func (g *ModelAPISplitTenantGate) ResolveForJob(ctx context.Context, job splitll
 }
 
 func (g *ModelAPISplitTenantGate) lockTenantFence(ctx context.Context, job splitllm.Job) (splitllm.TenantLease, error) {
+	if err := g.checkDeploymentMode(ctx); err != nil {
+		return splitllm.TenantLease{}, err
+	}
 	if err := g.verifyOwnership(ctx, job); err != nil {
 		return splitllm.TenantLease{}, err
 	}
@@ -435,6 +489,9 @@ func (g *ModelAPISplitTenantGate) MarkGenerationUnavailable(ctx context.Context,
 func (g *ModelAPISplitTenantGate) CheckScope(ctx context.Context, tenantID, workspaceID string) (splitllm.TenantScopeState, error) {
 	if g == nil || g.Resolver == nil || g.DB == nil {
 		return splitllm.TenantScopeState{}, errors.New("modelapi: tenant gate is incomplete")
+	}
+	if err := g.checkDeploymentMode(ctx); err != nil {
+		return splitllm.TenantScopeState{}, err
 	}
 	res, err := g.Resolver.Resolve(ctx, tenantID, workspaceID)
 	if err != nil {
