@@ -24,17 +24,18 @@ const (
 // the port only applies the existing issue-creation validation, numbering,
 // property and permission semantics inside that transaction.
 type SplitIssueCreateRequest struct {
-	WorkspaceID  string
-	ProjectID    string
-	Title        string
-	Description  string
-	Status       string
-	Priority     string
-	AssigneeType string
-	AssigneeID   string
-	CreatorID    string
-	Followers    []string
-	SuppressRun  bool
+	WorkspaceID   string
+	ProjectID     string
+	ParentIssueID string
+	Title         string
+	Description   string
+	Status        string
+	Priority      string
+	AssigneeType  string
+	AssigneeID    string
+	CreatorID     string
+	Followers     []string
+	SuppressRun   bool
 }
 
 // SplitIssueCreateResult is the committed-in-transaction issue projection
@@ -395,9 +396,16 @@ func (w *SplitIssueWriter) CreateSplitTarget(ctx context.Context, _ SplitTx, req
 }
 
 func (w *SplitIssueWriter) loadIssueStoryChain(ctx context.Context, tenantID string, story StoryRecord) (splitIssueStoryChain, *Error) {
+	return splitLoadIssueStoryChain(ctx, w.db, tenantID, story)
+}
+
+// splitLoadIssueStoryChain reads and verifies the locked story's epic,
+// requirement and confirmed baseline chain. Writers call it inside the active
+// transaction after locking the story row.
+func splitLoadIssueStoryChain(ctx context.Context, db PGExecutor, tenantID string, story StoryRecord) (splitIssueStoryChain, *Error) {
 	chain := splitIssueStoryChain{Story: story, EpicID: story.EpicID}
 	var epicArchived bool
-	err := w.db.QueryRow(ctx, `SELECT code, title, requirement_id::text, baseline_id::text, rev, archived_at IS NOT NULL
+	err := db.QueryRow(ctx, `SELECT code, title, requirement_id::text, baseline_id::text, rev, archived_at IS NOT NULL
 		FROM collab.epic WHERE id = $1::uuid AND tenant_id = $2::uuid`, story.EpicID, tenantID).Scan(
 		&chain.EpicCode, &chain.EpicTitle, &chain.ReqID, &chain.EpicBaseID, &chain.EpicRev, &epicArchived)
 	if err != nil {
@@ -414,7 +422,7 @@ func (w *SplitIssueWriter) loadIssueStoryChain(ctx context.Context, tenantID str
 	}
 
 	var reqArchived bool
-	err = w.db.QueryRow(ctx, `SELECT title, rev, COALESCE(current_baseline::text, ''), archived_at IS NOT NULL
+	err = db.QueryRow(ctx, `SELECT title, rev, COALESCE(current_baseline::text, ''), archived_at IS NOT NULL
 		FROM collab.requirement WHERE id = $1::uuid AND tenant_id = $2::uuid`, chain.ReqID, tenantID).Scan(
 		&chain.ReqTitle, &chain.ReqRev, &chain.ReqBaseID, &reqArchived)
 	if err != nil {
@@ -432,7 +440,7 @@ func (w *SplitIssueWriter) loadIssueStoryChain(ctx context.Context, tenantID str
 
 	var baselineReqID string
 	var baselineNo pgtype.Int8
-	err = w.db.QueryRow(ctx, `SELECT requirement_id::text, no, state, title, rev
+	err = db.QueryRow(ctx, `SELECT requirement_id::text, no, state, title, rev
 		FROM collab.baseline WHERE id = $1::uuid AND tenant_id = $2::uuid`, story.BaselineID, tenantID).Scan(
 		&baselineReqID, &baselineNo, &chain.BaseState, &chain.BaseTitle, &chain.BaseRev)
 	if err != nil {

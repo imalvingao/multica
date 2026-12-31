@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -12,19 +13,27 @@ import (
 	"github.com/multica-ai/multica/server/internal/authz"
 )
 
-// splitTestIssues is a deterministic tenant-scoped SplitIssueLookup stub.
+// splitTestIssues is a deterministic tenant-scoped SplitIssueLookup stub with
+// optional read-only execution runs for trace summaries.
 type splitTestIssues struct {
 	mu     sync.RWMutex
 	issues map[string]StoryIssue
+	runs   map[string]StoryRun
 }
 
 func newSplitTestIssues() *splitTestIssues {
-	return &splitTestIssues{issues: map[string]StoryIssue{}}
+	return &splitTestIssues{issues: map[string]StoryIssue{}, runs: map[string]StoryRun{}}
 }
 
 func (r *splitTestIssues) SetIssue(issue StoryIssue) {
 	r.mu.Lock()
 	r.issues[issue.ID] = issue
+	r.mu.Unlock()
+}
+
+func (r *splitTestIssues) SetRun(run StoryRun) {
+	r.mu.Lock()
+	r.runs[run.ID] = run
 	r.mu.Unlock()
 }
 
@@ -38,7 +47,46 @@ func (r *splitTestIssues) LookupIssue(_ context.Context, tenantID, issueID strin
 	return issue, nil
 }
 
-var _ SplitIssueLookup = (*splitTestIssues)(nil)
+func (r *splitTestIssues) ListEvidenceForIssues(_ context.Context, tenantID string, issueIDs []string) (StoryUpstreamEvidence, *Error) {
+	wanted := make(map[string]bool, len(issueIDs))
+	for _, id := range issueIDs {
+		wanted[id] = true
+	}
+	out := StoryUpstreamEvidence{Runs: []StoryRun{}, PullRequests: []StoryPullRequest{}}
+	r.mu.RLock()
+	for _, run := range r.runs {
+		if run.TenantID == tenantID && wanted[run.IssueID] {
+			out.Runs = append(out.Runs, run)
+		}
+	}
+	r.mu.RUnlock()
+	sort.Slice(out.Runs, func(i, j int) bool {
+		if !out.Runs[i].CreatedAt.Equal(out.Runs[j].CreatedAt) {
+			return out.Runs[i].CreatedAt.Before(out.Runs[j].CreatedAt)
+		}
+		return out.Runs[i].ID < out.Runs[j].ID
+	})
+	return out, nil
+}
+
+func (r *splitTestIssues) snapshot() (map[string]StoryIssue, map[string]StoryRun) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	issues := make(map[string]StoryIssue, len(r.issues))
+	for k, v := range r.issues {
+		issues[k] = v
+	}
+	runs := make(map[string]StoryRun, len(r.runs))
+	for k, v := range r.runs {
+		runs[k] = v
+	}
+	return issues, runs
+}
+
+var (
+	_ SplitIssueLookup    = (*splitTestIssues)(nil)
+	_ splitIssueRunLister = (*splitTestIssues)(nil)
+)
 
 // splitFixture mounts the split routes on the shared HTTP harness with
 // in-memory collab stores so eligibility, directory and guard tests exercise

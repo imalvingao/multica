@@ -83,9 +83,15 @@ func (p *collabSplitIssuePort) createIssueTx(ctx context.Context, tx pgx.Tx, req
 	if perr != nil {
 		return collabv1.SplitIssueCreateResult{}, perr
 	}
-	var projectID pgtype.UUID
+	var projectID, parentIssueID pgtype.UUID
 	if strings.TrimSpace(req.ProjectID) != "" {
 		projectID, perr = splitIssueParseUUID("project_id", req.ProjectID)
+		if perr != nil {
+			return collabv1.SplitIssueCreateResult{}, perr
+		}
+	}
+	if strings.TrimSpace(req.ParentIssueID) != "" {
+		parentIssueID, perr = splitIssueParseUUID("parent_issue_id", req.ParentIssueID)
 		if perr != nil {
 			return collabv1.SplitIssueCreateResult{}, perr
 		}
@@ -122,16 +128,17 @@ func (p *collabSplitIssuePort) createIssueTx(ctx context.Context, tx pgx.Tx, req
 	}
 	description := pgtype.Text{String: req.Description, Valid: req.Description != ""}
 	res, err := p.h.IssueService.CreateIssueTx(ctx, tx, service.IssueCreateParams{
-		WorkspaceID:  wsID,
-		Title:        req.Title,
-		Description:  description,
-		Status:       status,
-		Priority:     priority,
-		AssigneeType: assigneeType,
-		AssigneeID:   assigneeID,
-		CreatorType:  "member",
-		CreatorID:    creatorID,
-		ProjectID:    projectID,
+		WorkspaceID:   wsID,
+		Title:         req.Title,
+		Description:   description,
+		Status:        status,
+		Priority:      priority,
+		AssigneeType:  assigneeType,
+		AssigneeID:    assigneeID,
+		CreatorType:   "member",
+		CreatorID:     creatorID,
+		ParentIssueID: parentIssueID,
+		ProjectID:     projectID,
 	}, service.IssueCreateOpts{SuppressRun: true})
 	if err != nil {
 		return collabv1.SplitIssueCreateResult{}, splitIssueError(err)

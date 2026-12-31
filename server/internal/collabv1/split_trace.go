@@ -26,8 +26,10 @@ func splitTraceKindRank(kind string) int {
 		return 2
 	case SplitKindIssue, SplitKindSubIssue:
 		return 3
-	default:
+	case SplitTraceKindRun:
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -339,6 +341,9 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 
 	nodes = dedupeTraceNodes(nodes)
 	edges = dedupeTraceEdges(edges)
+	if runErr := s.appendTraceRuns(ctx, ident, &nodes, &edges); runErr != nil {
+		return nil, runErr
+	}
 	sort.Slice(nodes, func(i, j int) bool {
 		ri, rj := splitTraceKindRank(nodes[i].Kind), splitTraceKindRank(nodes[j].Kind)
 		if ri != rj {
@@ -483,6 +488,88 @@ func splitIssueTraceNode(issue StoryIssue, kind string) SplitTraceNode {
 
 type splitIssueLinkLister interface {
 	ListIssueLinks(ctx context.Context, tenantID, issueID string) ([]WorkLinkRecord, *Error)
+}
+
+// splitIssueRunLister resolves visible execution runs attached to issues. The
+// upstream execution records are read-only summaries: trace never writes run,
+// issue or requirement state back.
+type splitIssueRunLister interface {
+	ListEvidenceForIssues(ctx context.Context, tenantID string, issueIDs []string) (StoryUpstreamEvidence, *Error)
+}
+
+// appendTraceRuns attaches read-only run summary nodes to every visible issue
+// or sub-issue node in the graph. Runs carry the issue URL, status and a
+// synthetic RUN-... code so clients can render them without a second lookup;
+// the edge type is "run" and never primary.
+func (s *SplitService) appendTraceRuns(ctx context.Context, ident Identity, nodes *[]SplitTraceNode, edges *[]SplitTraceEdge) *Error {
+	if s == nil || s.Issues == nil || nodes == nil || edges == nil {
+		return nil
+	}
+	lister, ok := s.Issues.(splitIssueRunLister)
+	if !ok || lister == nil {
+		return nil
+	}
+	issueNodes := map[string]SplitTraceNode{}
+	issueIDs := make([]string, 0)
+	for _, node := range *nodes {
+		if node.Kind != SplitKindIssue && node.Kind != SplitKindSubIssue {
+			continue
+		}
+		if !ValidUUID(node.ID) {
+			continue
+		}
+		if _, seen := issueNodes[node.ID]; seen {
+			continue
+		}
+		issueNodes[node.ID] = node
+		issueIDs = append(issueIDs, node.ID)
+	}
+	if len(issueIDs) == 0 {
+		return nil
+	}
+	sort.Strings(issueIDs)
+	evidence, lerr := lister.ListEvidenceForIssues(ctx, ident.TenantID, issueIDs)
+	if lerr != nil {
+		if lerr.Status >= 500 {
+			return lerr
+		}
+		return nil
+	}
+	seenRuns := map[string]bool{}
+	for _, run := range evidence.Runs {
+		if !ValidUUID(run.ID) || seenRuns[run.ID] || run.TenantID != ident.TenantID {
+			continue
+		}
+		parent, visible := issueNodes[run.IssueID]
+		if !visible {
+			continue
+		}
+		seenRuns[run.ID] = true
+		*nodes = append(*nodes, SplitTraceNode{
+			Kind:   SplitTraceKindRun,
+			ID:     run.ID,
+			Code:   splitTraceRunCode(run.ID),
+			Title:  "run " + run.Status,
+			Rev:    1,
+			Status: run.Status,
+			URL:    parent.URL,
+		})
+		*edges = append(*edges, SplitTraceEdge{
+			From:    splitTraceNodeKey(parent.Kind, parent.ID),
+			To:      splitTraceNodeKey(SplitTraceKindRun, run.ID),
+			Type:    "run",
+			Primary: false,
+		})
+	}
+	return nil
+}
+
+func splitTraceRunCode(runID string) string {
+	clean := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(runID), "-", ""))
+	if len(clean) > 8 {
+		clean = clean[:8]
+	}
+	return "RUN-" + clean
 }
 
 // authorizeTraceIssue authorizes reading the issue root under the story read

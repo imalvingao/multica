@@ -188,6 +188,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	}
 	if splitIssueAvailable {
 		splitWriters[collabv1.SplitKindIssue] = collabv1.NewSplitIssueWriter(h.DB, splitIssuePort)
+		splitWriters[collabv1.SplitKindSubIssue] = collabv1.NewSplitSubIssueWriter(h.DB, splitIssuePort)
 		splitDeps.IssueProjects = newCollabSplitIssueProjectGuard(h)
 	}
 	collabv1.RegisterSplitRoutes(h.CollabV1, splitDeps)

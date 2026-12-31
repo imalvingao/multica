@@ -1182,7 +1182,14 @@ func (r *SplitEligibilityResolver) storyExisting(ctx context.Context, ident Iden
 		if link.Primary {
 			primary = link.IssueID
 		}
-		out = append(out, SplitExisting{Kind: SplitKindIssue, ID: link.IssueID, Title: issue.Title})
+		// Legacy and new work_link rows share one primary/sub-issue semantic:
+		// the single primary edge is the story's main issue and every other
+		// linked issue is an execution sub-issue.
+		kind := SplitKindSubIssue
+		if link.Primary {
+			kind = SplitKindIssue
+		}
+		out = append(out, SplitExisting{Kind: kind, ID: link.IssueID, Title: issue.Title})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, primary, nil

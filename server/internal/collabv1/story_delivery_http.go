@@ -1542,6 +1542,17 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		txCtx := withContextTx(r.Context(), tx)
+		if locker, ok := s.Stories.(StoryPrimaryEdgeLocker); ok && locker != nil {
+			primary, lockErr := locker.LockStoryPrimaryEdge(txCtx, current.Scope.TenantID, current.ID, meta.Rev)
+			if lockErr != nil {
+				WriteError(w, r, lockErr)
+				return
+			}
+			if primary != "" {
+				WriteError(w, r, ErrSplitAlreadyLinked("story already has a primary issue: "+primary, "issue"))
+				return
+			}
+		}
 		created, createErr := generateCreator.CreateUnassignedIssueTx(txCtx, tx, current.Scope.TenantID, ident.ActorID(), current.Scope, generateTitle, generatedDescription)
 		if createErr != nil {
 			WriteError(w, r, createErr)

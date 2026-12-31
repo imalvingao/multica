@@ -414,6 +414,55 @@ func upsertEvidenceTx(ctx context.Context, tx pgx.Tx, story StoryRecord, in Stor
 	return nil
 }
 
+// LockStoryPrimaryEdge locks the story and its work_link rows in the same
+// transaction and returns the current primary issue id. The lock serializes
+// legacy generate_issue with story link and split confirmation mutations so a
+// second primary issue is never created or overwritten.
+func (s *PGStoryStore) LockStoryPrimaryEdge(ctx context.Context, tenantID, storyID string, expectedRev int64) (string, *Error) {
+	if s == nil || s.db == nil || s.tx == nil {
+		return "", ErrInternal()
+	}
+	primary := ""
+	count := 0
+	aerr := s.withStoryTx(ctx, func(tx pgx.Tx) *Error {
+		if _, err := lockStoryForMutationTx(ctx, tx, tenantID, storyID, expectedRev); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT issue_id::text, is_primary FROM collab.work_link
+			WHERE tenant_id = $1::uuid AND story_id = $2::uuid AND issue_id IS NOT NULL
+			ORDER BY id ASC FOR UPDATE`, tenantID, storyID)
+		if err != nil {
+			return ErrInternal()
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var issueID string
+			var isPrimary bool
+			if scanErr := rows.Scan(&issueID, &isPrimary); scanErr != nil {
+				return ErrInternal()
+			}
+			if !isPrimary {
+				continue
+			}
+			count++
+			if primary == "" || issueID < primary {
+				primary = issueID
+			}
+		}
+		if rerr := rows.Err(); rerr != nil {
+			return ErrInternal()
+		}
+		if count > 1 {
+			return ErrInvalidEdge("story has more than one primary issue")
+		}
+		return nil
+	})
+	if aerr != nil {
+		return "", aerr
+	}
+	return primary, nil
+}
+
 func (s *PGStoryStore) ApplyLinks(ctx context.Context, tenantID, storyID string, expectedRev int64, mutation StoryLinkMutation, actor string, now time.Time) (StoryRecord, *Error) {
 	if s == nil || s.db == nil || s.tx == nil {
 		return StoryRecord{}, ErrInternal()

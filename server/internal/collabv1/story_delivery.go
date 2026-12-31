@@ -94,6 +94,14 @@ type StoryDispatchMutation struct {
 	DispatchedAt   time.Time
 }
 
+// StoryPrimaryEdgeLocker locks a story mutation boundary and returns the
+// story's current primary issue id (empty when the story has no primary work
+// link). Legacy generate_issue uses it inside the dispatch transaction so it
+// never creates a second primary issue or overwrites an existing primary edge.
+type StoryPrimaryEdgeLocker interface {
+	LockStoryPrimaryEdge(ctx context.Context, tenantID, storyID string, expectedRev int64) (string, *Error)
+}
+
 // StoryDeliveryStore is the persistence boundary for story CRUD, links,
 // dispatch, and evidence.
 type StoryDeliveryStore interface {
@@ -711,6 +719,39 @@ func (s *MemoryStoryStore) ApplyLinks(_ context.Context, tenantID, storyID strin
 	current = cloneStoryRecord(current)
 	s.records[storyID] = current
 	return cloneStoryRecord(current), nil
+}
+
+func (s *MemoryStoryStore) LockStoryPrimaryEdge(_ context.Context, tenantID, storyID string, expectedRev int64) (string, *Error) {
+	if _, epicErr := s.epicForStory(tenantID, storyID); epicErr != nil {
+		return "", epicErr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.records[storyID]
+	if !ok || current.Scope.TenantID != tenantID {
+		return "", ErrNotFound()
+	}
+	if current.Archived() {
+		return "", ErrInvalidEdge("story is archived")
+	}
+	if expectedRev > 0 && current.Rev != expectedRev {
+		return "", ErrRevConflict("")
+	}
+	primary := ""
+	count := 0
+	for _, link := range s.links {
+		if link.StoryID != storyID || link.Scope.TenantID != tenantID || link.IssueID == "" || !link.Primary {
+			continue
+		}
+		count++
+		if primary == "" || link.IssueID < primary {
+			primary = link.IssueID
+		}
+	}
+	if count > 1 {
+		return "", ErrInvalidEdge("story has more than one primary issue")
+	}
+	return primary, nil
 }
 
 func (s *MemoryStoryStore) ApplyDispatch(_ context.Context, tenantID, storyID string, expectedRev int64, mutation StoryDispatchMutation, actor string, now time.Time) (StoryRecord, *Error) {

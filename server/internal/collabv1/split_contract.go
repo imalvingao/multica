@@ -15,6 +15,9 @@ const (
 	SplitKindStory    = "story"
 	SplitKindIssue    = "issue"
 	SplitKindSubIssue = "sub_issue"
+	// SplitTraceKindRun is a read-only execution run summary node attached to a
+	// visible issue in GET /split/trace. Runs are never split targets.
+	SplitTraceKindRun = "run"
 
 	SplitSourceRequirement = "requirement"
 	SplitSourceEpic        = "epic"
