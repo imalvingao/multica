@@ -456,6 +456,12 @@ func TestPGSplitB3APrimaryIssueWriteAndRollbackIntegration(t *testing.T) {
 	)`, schema)); err != nil {
 		t.Fatalf("create issue test table: %v", err)
 	}
+	// The PostgreSQL source locker locks linked issue rows in public.issue.
+	// An isolated collab_*_test database only applies collab migrations, so
+	// provide the same minimal stub used by the B3B and batch-store fixtures.
+	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS public.issue (id uuid PRIMARY KEY)`); err != nil {
+		t.Fatalf("create public.issue stub: %v", err)
+	}
 	port := &pgB3AIssuePort{schema: schema}
 	epics := NewPGEpicStoreWithTx(pool, pool)
 	solutions := NewPGSolutionStoreWithTx(pool, pool)
