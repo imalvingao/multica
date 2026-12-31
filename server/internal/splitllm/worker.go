@@ -223,8 +223,9 @@ type WorkerOptions struct {
 }
 
 type activeCall struct {
-	cancel context.CancelFunc
-	tenant string
+	cancel   context.CancelFunc
+	tenant   string
+	reserved int64
 }
 
 // Worker is the in-process skeleton that claims external split jobs, checks
@@ -256,6 +257,7 @@ type Worker struct {
 	activeByTenant    map[string]int
 	sendTimesByTenant map[string][]time.Time
 	tenantSpend       map[string][]costEntry
+	tenantReserved    map[string]int64
 	costWindow        time.Duration
 	metrics           workerMetrics
 
@@ -294,6 +296,7 @@ func NewWorker(opts WorkerOptions) *Worker {
 		activeByTenant:    map[string]int{},
 		sendTimesByTenant: map[string][]time.Time{},
 		tenantSpend:       map[string][]costEntry{},
+		tenantReserved:    map[string]int64{},
 	}
 }
 
@@ -533,7 +536,9 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 		return Invocation{}, nil, nil, Config{}, ErrBudgetExceeded
 	}
 	spent := w.tenantSpendWithinWindowLocked(tenant, now, window)
-	if worstCaseCost > cfg.Limits.MaxCostPerTenantMicros-spent {
+	reserved := w.tenantReserved[tenant]
+	budget := cfg.Limits.MaxCostPerTenantMicros
+	if spent > budget || reserved > budget-spent || worstCaseCost > budget-spent-reserved {
 		w.metrics.budgetRejections++
 		w.metricTenantLocked(tenant).BudgetDenied++
 		w.mu.Unlock()
@@ -576,7 +581,7 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 	w.sendTimesByTenant[tenant] = append(tenantKept, now)
 	w.costWindow = window
 	callCancel := func() {}
-	call := &activeCall{cancel: callCancel, tenant: tenant}
+	call := &activeCall{cancel: callCancel, tenant: tenant, reserved: worstCaseCost}
 	revokedCh := w.revokedCh
 	key := job.CallID
 	if key == "" {
@@ -586,6 +591,7 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 	// cancels it through the derived context created in Process.
 	w.active[key] = call
 	w.activeByTenant[tenant]++
+	w.tenantReserved[tenant] = reserved + worstCaseCost
 	w.mu.Unlock()
 	_ = callCancel
 	inv := Invocation{
@@ -650,8 +656,18 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if key == "" {
 		key = job.AttemptID
 	}
+	window := time.Duration(cfg.Limits.CostWindowMinutes) * time.Minute
+	sent := false
 	cleanup := func() {
 		w.mu.Lock()
+		if sent && reg.reserved > 0 {
+			// The call may have reached the provider but its cost is unknown
+			// (timeout, cancellation, transport error or missing usage). Keep
+			// the full pre-call reservation as conservative spend until the
+			// rolling window expires instead of releasing the budget.
+			w.chargeReservationLocked(reg, w.now(), window)
+		}
+		w.releaseReservationLocked(reg)
 		if w.active[key] == reg {
 			w.removeActiveLocked(key, reg)
 		}
@@ -700,6 +716,7 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	}
 	resultCh := make(chan outcome, 1)
 	callStarted := w.now()
+	sent = true
 	go func() {
 		res, ierr := w.invoker.Invoke(callCtx, inv)
 		resultCh <- outcome{result: res, err: ierr}
@@ -733,9 +750,11 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		durationMS = 0
 	}
 	w.recordProviderResult(tenant, result, durationMS)
-	if result.UsageKnown && result.CostMicros > 0 {
-		window := time.Duration(cfg.Limits.CostWindowMinutes) * time.Minute
-		w.recordTenantSpend(tenant, result.CostMicros, w.now(), window)
+	if result.UsageKnown && result.CostMicros >= 0 {
+		// Settle the reservation against actual observed usage. Unknown or
+		// invalid usage leaves the reservation in place so cleanup
+		// conservatively charges the pre-call upper bound.
+		w.settleTenantReservation(reg, result.CostMicros, w.now(), window)
 	}
 	if result.CostMicros < 0 || (inv.MaxCostPerCallMicros > 0 && result.CostMicros > inv.MaxCostPerCallMicros) {
 		w.recordCostLimitRejection()
@@ -779,6 +798,50 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		w.recordFailed(tenant)
 	}
 	return nil
+}
+
+// releaseReservationLocked returns an in-flight pre-call budget reservation to
+// the tenant's available budget. The caller must hold w.mu.
+func (w *Worker) releaseReservationLocked(reg *activeCall) {
+	if reg == nil || reg.reserved <= 0 {
+		return
+	}
+	if reg.tenant != "" {
+		remaining := w.tenantReserved[reg.tenant] - reg.reserved
+		if remaining > 0 {
+			w.tenantReserved[reg.tenant] = remaining
+		} else {
+			delete(w.tenantReserved, reg.tenant)
+		}
+	}
+	reg.reserved = 0
+}
+
+// chargeReservationLocked converts an in-flight reservation into conservative
+// spend for a call that may have been sent without a known actual cost. The
+// upper bound stays in the rolling window until it expires. The caller must
+// hold w.mu.
+func (w *Worker) chargeReservationLocked(reg *activeCall, now time.Time, window time.Duration) {
+	if reg == nil || reg.reserved <= 0 {
+		return
+	}
+	amount := reg.reserved
+	tenant := reg.tenant
+	w.releaseReservationLocked(reg)
+	w.addTenantSpendLocked(tenant, amount, now, window)
+}
+
+// settleTenantReservation releases the pre-call reservation and records the
+// actual cost of a billable response. A known zero cost releases the full
+// reservation without adding spend.
+func (w *Worker) settleTenantReservation(reg *activeCall, actualMicros int64, now time.Time, window time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	tenant := reg.tenant
+	w.releaseReservationLocked(reg)
+	if actualMicros > 0 {
+		w.addTenantSpendLocked(tenant, actualMicros, now, window)
+	}
 }
 
 // removeActiveLocked frees an in-flight slot and its per-tenant concurrency

@@ -1,12 +1,15 @@
 package collabv1
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -701,10 +704,19 @@ func TestSplitExternalK4ExhaustedBudgetSendsNothing(t *testing.T) {
 // complete two-layer external generation with the real adapter over a local
 // fixture, edits the reviewed tree, confirms it, and reconciles the audit
 // trail by call_id: input/result digests, model/profile/template/policy
-// metadata, result, edit/confirm reference, dropped-result reason, sentinel
-// scan (no body, credential, template or SDK payload), zero business writes
-// before confirm and zero training-store rows.
+// metadata, result, edit/confirm reference, dropped-result reason, separate
+// sentinel scans of runtime logs and audit records (no body, credential,
+// template or SDK payload), and zero business writes before confirm.
 func TestSplitExternalK7AuditReconciliationConfirmAndSentinelScan(t *testing.T) {
+	var runtimeLogs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&runtimeLogs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previousLogger)
+	var stdLogs bytes.Buffer
+	previousLogWriter := log.Writer()
+	log.SetOutput(&stdLogs)
+	defer log.SetOutput(previousLogWriter)
+
 	sourceSentinel := "K7-SENTINEL-SOURCE-BODY-7f3a"
 	providerBodySentinel := "K7-SENTINEL-PROVIDER-BODY-5c8d"
 	env := newSplitExternalBridgeEnv(t)
@@ -962,16 +974,26 @@ func TestSplitExternalK7AuditReconciliationConfirmAndSentinelScan(t *testing.T) 
 		t.Fatalf("dropped audit for call %s = %d, want 1", epicCallID, droppedByCall)
 	}
 
-	/* Training collection is off: no training rows/keys are produced. */
-	trainingHits := 0
-	for _, rec := range env.audit.Records() {
-		raw, _ := json.Marshal(rec)
-		if strings.Contains(strings.ToLower(string(raw)), "training") {
-			trainingHits++
-		}
+	/* Runtime logs and final audit are scanned separately for sentinels. */
+	splitAssertNoSentinel(t, "runtime slog output", runtimeLogs.String(), sentenceList)
+	splitAssertNoSentinel(t, "runtime stdlib log output", stdLogs.String(), sentenceList)
+	finalRecords := env.audit.Records()
+	splitAssertNoSentinel(t, "final audit records", splitAuditJSON(finalRecords), sentenceList)
+	splitAssertNoForbiddenAuditKeys(t, finalRecords)
+
+	/*
+		This package has no training store or training write API. The K7 flow's
+		actual persistence boundaries are MemorySplitStore (batch/tree plus
+		confirmation targets/events), MemoryAuditSink (audit records), and the
+		read-only source snapshot. Verify those boundaries and zero extra
+		generation calls directly; do not infer storage behavior from audit text.
+	*/
+	if len(env.store.Targets()) != 4 || len(env.store.Origins()) != 4 || len(env.store.Events()) != 1 {
+		t.Fatalf("final business writes targets=%d origins=%d events=%d, want 4/4/1",
+			len(env.store.Targets()), len(env.store.Origins()), len(env.store.Events()))
 	}
-	if trainingHits != 0 {
-		t.Fatalf("unexpected training-related audit rows = %d, want 0", trainingHits)
+	if provider.count() != 2 {
+		t.Fatalf("provider calls at end = %d, want 2", provider.count())
 	}
 	if next, err := env.bridge.Claim(env.ctx); err != nil || next != nil {
 		t.Fatalf("unexpected extra generation job after confirm: %+v err=%v", next, err)

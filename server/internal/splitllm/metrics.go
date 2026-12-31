@@ -1,6 +1,7 @@
 package splitllm
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -191,17 +192,15 @@ func (w *Worker) recordCostLimitRejection() {
 	w.mu.Unlock()
 }
 
-// recordTenantSpend adds a settled call's actual cost to the tenant's rolling
-// spend ledger. It is called once per billable provider response, regardless
-// of whether the result is later adopted, because the cost was incurred.
-func (w *Worker) recordTenantSpend(tenant string, micros int64, now time.Time, window time.Duration) {
+// addTenantSpendLocked adds settled actual cost or a conservative unknown-cost
+// reservation charge to the tenant's rolling spend ledger. The caller must
+// hold w.mu.
+func (w *Worker) addTenantSpendLocked(tenant string, micros int64, now time.Time, window time.Duration) {
 	if micros <= 0 {
 		return
 	}
-	w.mu.Lock()
 	w.pruneTenantSpendLocked(tenant, now, window)
 	w.tenantSpend[tenant] = append(w.tenantSpend[tenant], costEntry{at: now, micros: micros})
-	w.mu.Unlock()
 }
 
 func (w *Worker) pruneTenantSpendLocked(tenant string, now time.Time, window time.Duration) {
@@ -227,6 +226,9 @@ func (w *Worker) tenantSpendWithinWindowLocked(tenant string, now time.Time, win
 	w.pruneTenantSpendLocked(tenant, now, window)
 	var total int64
 	for _, entry := range w.tenantSpend[tenant] {
+		if entry.micros > 0 && total > math.MaxInt64-entry.micros {
+			return math.MaxInt64
+		}
 		total += entry.micros
 	}
 	return total

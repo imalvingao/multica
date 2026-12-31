@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -415,4 +416,207 @@ func TestWorkerMetricsMonitorQueueP95ProviderErrorsAndCost(t *testing.T) {
 	if per.Dispatched != 3 || per.Succeeded != 1 || per.Failed != 2 || per.CostMicros != 150 {
 		t.Fatalf("per tenant metrics = %+v", per)
 	}
+}
+
+func testWorkerDefaultWorstCaseCost(t *testing.T) int64 {
+	t.Helper()
+	cfg := validConfig()
+	cfg.Normalize()
+	profile, tpl, ok := cfg.Profile("p1")
+	if !ok {
+		t.Fatal("default profile p1 missing")
+	}
+	cost, err := WorstCaseCallCostMicros(
+		worstCaseRequestBytes(tpl.Body, nil),
+		profile.MaxOutputTokens,
+		profile.InputMicrosPerMillionTokens,
+		profile.OutputMicrosPerMillionTokens,
+	)
+	if err != nil || cost <= 0 {
+		t.Fatalf("default worst-case cost = %d err=%v", cost, err)
+	}
+	return cost
+}
+
+func TestWorkerInFlightBudgetReservationBlocksConcurrentTenantOverspend(t *testing.T) {
+	worst := testWorkerDefaultWorstCaseCost(t)
+	budget := worst*2 - 1
+	tenantB := uuid.NewString()
+	h := newWorkerHarness(t, func(c *Config) {
+		c.TenantWhitelist = append(c.TenantWhitelist, tenantB)
+		c.Limits.MaxConcurrency = 2
+		c.Limits.MaxConcurrencyPerTenant = 2
+		c.Limits.MaxCostPerTenantMicros = budget
+		c.Limits.MaxRequestsPerMinute = 10
+		c.Limits.MaxRequestsPerMinutePerTenant = 10
+	})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var blockOnce sync.Once
+	h.invoker.invoke = func(_ context.Context, inv Invocation) (Result, error) {
+		if inv.Job.TenantID == testTenant {
+			blockOnce.Do(func() {
+				close(started)
+				<-release
+			})
+		}
+		return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 1}, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.worker.Process(context.Background(), h.job()) }()
+	<-started
+
+	// The first in-flight call reserves its worst-case upper bound. A second
+	// concurrent call for the same tenant must not fit the remaining budget.
+	if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("same-tenant concurrent Process = %v, want ErrBudgetExceeded", err)
+	}
+	if h.invoker.count() != 1 || h.writer.count() != 0 {
+		t.Fatalf("same-tenant overspend invoker=%d writer=%d, want 1/0", h.invoker.count(), h.writer.count())
+	}
+
+	// Another tenant has its own budget and can still send while tenant A is in flight.
+	jobB := h.job()
+	jobB.TenantID = tenantB
+	if err := h.worker.Process(context.Background(), jobB); err != nil {
+		t.Fatalf("tenant B Process: %v", err)
+	}
+	if h.invoker.count() != 2 || h.writer.count() != 1 {
+		t.Fatalf("tenant B invoker=%d writer=%d, want 2/1", h.invoker.count(), h.writer.count())
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("tenant A first Process: %v", err)
+	}
+	if h.invoker.count() != 2 || h.writer.count() != 2 {
+		t.Fatalf("after settlement invoker=%d writer=%d, want 2/2", h.invoker.count(), h.writer.count())
+	}
+	snap := h.worker.Metrics()
+	if snap.BudgetRejections != 1 || snap.PerTenant[tenantKey(testTenant)].BudgetDenied != 1 {
+		t.Fatalf("budget rejections=%d tenant A denied=%d, want 1/1",
+			snap.BudgetRejections, snap.PerTenant[tenantKey(testTenant)].BudgetDenied)
+	}
+	if snap.PerTenant[tenantKey(tenantB)].BudgetDenied != 0 {
+		t.Fatalf("tenant B budget denied = %d, want 0", snap.PerTenant[tenantKey(tenantB)].BudgetDenied)
+	}
+}
+
+func TestWorkerReservationSettlementAndUnknownCostHandling(t *testing.T) {
+	worst := testWorkerDefaultWorstCaseCost(t)
+	newBudgetHarness := func(t *testing.T, budget int64) *workerHarness {
+		t.Helper()
+		return newWorkerHarness(t, func(c *Config) {
+			c.Limits.MaxConcurrency = 2
+			c.Limits.MaxConcurrencyPerTenant = 2
+			c.Limits.MaxCostPerTenantMicros = budget
+			c.Limits.MaxRequestsPerMinute = 10
+			c.Limits.MaxRequestsPerMinutePerTenant = 10
+		})
+	}
+	okResult := Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 1}
+
+	t.Run("settlement releases reservation and charges actual cost", func(t *testing.T) {
+		h := newBudgetHarness(t, worst*2-1)
+		h.invoker.invoke = func(context.Context, Invocation) (Result, error) { return okResult, nil }
+		if err := h.worker.Process(context.Background(), h.job()); err != nil {
+			t.Fatalf("first Process: %v", err)
+		}
+		if err := h.worker.Process(context.Background(), h.job()); err != nil {
+			t.Fatalf("second Process after settlement: %v", err)
+		}
+		if h.invoker.count() != 2 || h.writer.count() != 2 {
+			t.Fatalf("invoker=%d writer=%d, want 2/2", h.invoker.count(), h.writer.count())
+		}
+		snap := h.worker.Metrics()
+		if got := snap.PerTenant[tenantKey(testTenant)].SpendMicros; got != 2 {
+			t.Fatalf("settled spend = %d, want 2", got)
+		}
+	})
+
+	t.Run("missing usage conservatively consumes reservation", func(t *testing.T) {
+		h := newBudgetHarness(t, worst+1)
+		h.invoker.invoke = func(context.Context, Invocation) (Result, error) {
+			return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: false, CostMicros: 0}, nil
+		}
+		if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrCostUnknown) {
+			t.Fatalf("unknown usage Process = %v, want ErrCostUnknown", err)
+		}
+		if h.invoker.count() != 1 || h.writer.count() != 0 {
+			t.Fatalf("unknown usage invoker=%d writer=%d, want 1/0", h.invoker.count(), h.writer.count())
+		}
+		if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrBudgetExceeded) {
+			t.Fatalf("next Process after unknown usage = %v, want ErrBudgetExceeded", err)
+		}
+		if h.invoker.count() != 1 {
+			t.Fatalf("next call sent after unknown usage: invoker=%d, want 1", h.invoker.count())
+		}
+		snap := h.worker.Metrics()
+		if got := snap.PerTenant[tenantKey(testTenant)].SpendMicros; got != worst {
+			t.Fatalf("conservative unknown-cost spend = %d, want %d", got, worst)
+		}
+	})
+
+	t.Run("invalid negative cost conservatively consumes reservation", func(t *testing.T) {
+		h := newBudgetHarness(t, worst+1)
+		h.invoker.invoke = func(context.Context, Invocation) (Result, error) {
+			return Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: -1}, nil
+		}
+		if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrCostLimit) {
+			t.Fatalf("negative cost Process = %v, want ErrCostLimit", err)
+		}
+		if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrBudgetExceeded) {
+			t.Fatalf("next Process after invalid cost = %v, want ErrBudgetExceeded", err)
+		}
+		if h.invoker.count() != 1 || h.writer.count() != 0 {
+			t.Fatalf("invalid cost invoker=%d writer=%d, want 1/0", h.invoker.count(), h.writer.count())
+		}
+	})
+
+	t.Run("timeout conservatively consumes reservation", func(t *testing.T) {
+		h := newBudgetHarness(t, worst+1)
+		h.invoker.invoke = func(ctx context.Context, _ Invocation) (Result, error) {
+			if h.invoker.count() == 1 {
+				<-ctx.Done()
+				return Result{}, ctx.Err()
+			}
+			return okResult, nil
+		}
+		first := h.job()
+		first.Deadline = h.now.Add(25 * time.Millisecond)
+		if err := h.worker.Process(context.Background(), first); !errors.Is(err, ErrDeadline) {
+			t.Fatalf("timeout Process = %v, want ErrDeadline", err)
+		}
+		if h.invoker.count() != 1 || h.writer.count() != 0 {
+			t.Fatalf("timeout invoker=%d writer=%d, want 1/0", h.invoker.count(), h.writer.count())
+		}
+		if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrBudgetExceeded) {
+			t.Fatalf("next Process after timeout = %v, want ErrBudgetExceeded", err)
+		}
+		if h.invoker.count() != 1 {
+			t.Fatalf("next call sent after timeout: invoker=%d, want 1", h.invoker.count())
+		}
+	})
+
+	t.Run("pre-send failure releases reservation", func(t *testing.T) {
+		h := newBudgetHarness(t, worst+1)
+		locker := &fakeCallLocker{err: ErrCallAlreadyClaimed}
+		h.worker.locker = locker
+		if err := h.worker.Process(context.Background(), h.job()); !errors.Is(err, ErrCallAlreadyClaimed) {
+			t.Fatalf("pre-send denied Process = %v, want ErrCallAlreadyClaimed", err)
+		}
+		if h.invoker.count() != 0 {
+			t.Fatalf("pre-send denied invoker=%d, want 0", h.invoker.count())
+		}
+		locker.mu.Lock()
+		locker.err = nil
+		locker.mu.Unlock()
+		h.invoker.invoke = func(context.Context, Invocation) (Result, error) { return okResult, nil }
+		if err := h.worker.Process(context.Background(), h.job()); err != nil {
+			t.Fatalf("Process after pre-send failure: %v", err)
+		}
+		if h.invoker.count() != 1 || h.writer.count() != 1 {
+			t.Fatalf("after release invoker=%d writer=%d, want 1/1", h.invoker.count(), h.writer.count())
+		}
+	})
 }
