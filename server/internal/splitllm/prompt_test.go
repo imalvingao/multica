@@ -207,6 +207,9 @@ func TestBuildPromptPayloadValidationMatrix(t *testing.T) {
 		{"invalid parent key dash start", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Key = "-e1" }, ErrPromptRejected},
 		{"invalid parent key dots", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Key = "e.1" }, ErrPromptRejected},
 		{"invalid parent key too long", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Key = "e" + strings.Repeat("a", 64) }, ErrPromptRejected},
+		{"invalid parent key synthetic UUID", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Key = "abcdef01-2345-4678-9123-456789abcdef" }, ErrPromptRejected},
+		{"invalid parent key wrong kind prefix", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Key = "s1" }, ErrPromptRejected},
+		{"invalid parent key zero suffix", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Key = "e0" }, ErrPromptRejected},
 		{"duplicate parent key", baseIssueLayer, func(i *LayerInput) { i.Parents[1].Key = "s1" }, ErrPromptRejected},
 		{"source parent combined", baseEpicLayer, func(i *LayerInput) {
 			i.Parents = append(i.Parents, LayerParent{Key: "e1", Kind: "requirement", Title: "x"})
@@ -320,48 +323,67 @@ func TestBuildPromptPayloadDesensitizesAndFailsClosed(t *testing.T) {
 }
 
 func TestBuildPromptPayloadCriteriaBounds(t *testing.T) {
-	input := baseEpicLayer()
-	criteria := make([]string, 0, 70)
-	for n := 0; n < 55; n++ {
-		if n%2 == 0 {
-			criteria = append(criteria, "   ")
-			continue
+	boundaryCriteria := func(n, size int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = strings.Repeat("z", size)
 		}
-		if n == 3 {
-			criteria = append(criteria, strings.Repeat("x", 1200))
-			continue
-		}
-		criteria = append(criteria, "criterion "+itoaTest(n))
+		return out
 	}
-	input.Source.Criteria = criteria
-	prepared, err := BuildPromptPayload(input, 1<<20)
-	if err != nil {
-		t.Fatalf("BuildPromptPayload: %v", err)
-	}
-	var payload struct {
-		Source struct {
-			Criteria []string `json:"criteria"`
-		} `json:"source"`
-	}
-	if err := json.Unmarshal(prepared.Payload, &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(payload.Source.Criteria) == 0 || len(payload.Source.Criteria) > MaxPromptCriteriaItems {
-		t.Fatalf("criteria count = %d, want 1..%d", len(payload.Source.Criteria), MaxPromptCriteriaItems)
-	}
-	for _, c := range payload.Source.Criteria {
-		if len(c) > MaxPromptCriterionBytes {
-			t.Fatalf("criteria entry length = %d, want <= %d", len(c), MaxPromptCriterionBytes)
-		}
-		if strings.TrimSpace(c) == "" {
-			t.Fatalf("blank criterion retained")
-		}
+	for _, scope := range []string{"source", "parent"} {
+		t.Run(scope+"/count boundary", func(t *testing.T) {
+			input := baseStoryLayer()
+			if scope == "source" {
+				input.Source.Criteria = boundaryCriteria(MaxPromptCriteriaItems, 4)
+			} else {
+				input.Parents[0].Criteria = boundaryCriteria(MaxPromptCriteriaItems, 4)
+			}
+			if _, err := BuildPromptPayload(input, 1<<20); err != nil {
+				t.Fatalf("boundary criteria rejected: %v", err)
+			}
+		})
+		t.Run(scope+"/count over by one", func(t *testing.T) {
+			input := baseStoryLayer()
+			criteria := boundaryCriteria(MaxPromptCriteriaItems+1, 4)
+			if scope == "source" {
+				input.Source.Criteria = criteria
+			} else {
+				input.Parents[0].Criteria = criteria
+			}
+			if _, err := BuildPromptPayload(input, 1<<20); !errors.Is(err, ErrPromptRejected) {
+				t.Fatalf("over-limit criteria error = %v, want ErrPromptRejected", err)
+			}
+		})
+		t.Run(scope+"/size boundary", func(t *testing.T) {
+			input := baseStoryLayer()
+			criteria := []string{strings.Repeat("z", MaxPromptCriterionBytes)}
+			if scope == "source" {
+				input.Source.Criteria = criteria
+			} else {
+				input.Parents[0].Criteria = criteria
+			}
+			if _, err := BuildPromptPayload(input, 1<<20); err != nil {
+				t.Fatalf("boundary criterion rejected: %v", err)
+			}
+		})
+		t.Run(scope+"/size over by one byte", func(t *testing.T) {
+			input := baseStoryLayer()
+			criteria := []string{strings.Repeat("z", MaxPromptCriterionBytes+1)}
+			if scope == "source" {
+				input.Source.Criteria = criteria
+			} else {
+				input.Parents[0].Criteria = criteria
+			}
+			if _, err := BuildPromptPayload(input, 1<<20); !errors.Is(err, ErrPromptRejected) {
+				t.Fatalf("oversize criterion error = %v, want ErrPromptRejected", err)
+			}
+		})
 	}
 	// All-blank criteria are omitted.
 	blank := baseEpicLayer()
 	blank.Source.Criteria = []string{" ", "\t"}
 	blank.Parents[0].Criteria = nil
-	prepared, err = BuildPromptPayload(blank, 1<<20)
+	prepared, err := BuildPromptPayload(blank, 1<<20)
 	if err != nil {
 		t.Fatalf("blank criteria: %v", err)
 	}

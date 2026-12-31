@@ -731,6 +731,127 @@ func TestAdapterInvokePresendsZeroEgressOnRejection(t *testing.T) {
 	}
 }
 
+func invocationForTestLayer(t *testing.T, layer LayerInput) Invocation {
+	t.Helper()
+	inv := validAdapterInvocation(t)
+	raw, err := json.Marshal(layer)
+	if err != nil {
+		t.Fatalf("marshal layer: %v", err)
+	}
+	inv.Job.Step = layer.Step
+	inv.Job.Input = raw
+	return inv
+}
+
+func TestAdapterInvokeParentKeyLeakRejectedWithZeroEgress(t *testing.T) {
+	layer := baseStoryLayer()
+	layer.Parents[0].Key = "abcdef01-2345-4678-9123-456789abcdef"
+	h := newAdapterHarness(t, nil)
+	h.respondOK(`{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"title":"Story A"}}]}`)
+	result, err := h.adapter.Invoke(context.Background(), invocationForTestLayer(t, layer))
+	if err == nil || !errors.Is(err, ErrInvocationRejected) {
+		t.Fatalf("error = %v, want ErrInvocationRejected", err)
+	}
+	if len(result.Output) != 0 {
+		t.Fatalf("rejected invocation must not produce output")
+	}
+	if got := h.count(); got != 0 {
+		t.Fatalf("requests = %d, want 0", got)
+	}
+}
+
+func TestAdapterInvokeCriteriaBoundsZeroEgressOrOneRequest(t *testing.T) {
+	storyOutput := `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"title":"Story A"}}]}`
+	boundaryCriteria := func(n, size int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = strings.Repeat("z", size)
+		}
+		return out
+	}
+	cases := []struct {
+		name       string
+		scope      string
+		criteria   []string
+		wantReject bool
+	}{
+		{"source count boundary", "source", boundaryCriteria(MaxPromptCriteriaItems, 4), false},
+		{"source count over by one", "source", boundaryCriteria(MaxPromptCriteriaItems+1, 4), true},
+		{"source size boundary", "source", []string{strings.Repeat("z", MaxPromptCriterionBytes)}, false},
+		{"source size over by one byte", "source", []string{strings.Repeat("z", MaxPromptCriterionBytes+1)}, true},
+		{"parent count boundary", "parent", boundaryCriteria(MaxPromptCriteriaItems, 4), false},
+		{"parent count over by one", "parent", boundaryCriteria(MaxPromptCriteriaItems+1, 4), true},
+		{"parent size boundary", "parent", []string{strings.Repeat("z", MaxPromptCriterionBytes)}, false},
+		{"parent size over by one byte", "parent", []string{strings.Repeat("z", MaxPromptCriterionBytes+1)}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			layer := baseStoryLayer()
+			if tc.scope == "source" {
+				layer.Source.Criteria = tc.criteria
+			} else {
+				layer.Parents[0].Criteria = tc.criteria
+			}
+			h := newAdapterHarness(t, nil)
+			h.respondOK(storyOutput)
+			result, err := h.adapter.Invoke(context.Background(), invocationForTestLayer(t, layer))
+			if tc.wantReject {
+				if err == nil || !errors.Is(err, ErrInvocationRejected) {
+					t.Fatalf("error = %v, want ErrInvocationRejected", err)
+				}
+				if len(result.Output) != 0 {
+					t.Fatalf("rejected invocation must not produce output")
+				}
+				if got := h.count(); got != 0 {
+					t.Fatalf("requests = %d, want 0", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if result.ErrorCode != "" || string(result.Output) != storyOutput {
+				t.Fatalf("result = %+v, want adopted story output", result)
+			}
+			if got := h.count(); got != 1 {
+				t.Fatalf("requests = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestAdapterInvokeStrictSplitV1Regressions(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{"description explicit null", `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"title":"Story A","description":null}}]}`},
+		{"case-aliased title key", `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"TITLE":"alt","title":"Story A"}}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAdapterHarness(t, nil)
+			h.respondOK(tc.content)
+			result, err := h.adapter.Invoke(context.Background(), invocationForTestLayer(t, baseStoryLayer()))
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if result.ErrorCode != ErrorCodeInvalidOutput || result.Retryable {
+				t.Fatalf("result = %+v, want %s non-retryable", result, ErrorCodeInvalidOutput)
+			}
+			if len(result.Output) != 0 {
+				t.Fatalf("invalid result must not carry output")
+			}
+			if result.ProviderStatus != 200 {
+				t.Fatalf("provider status = %d, want 200", result.ProviderStatus)
+			}
+			if got := h.count(); got != 1 {
+				t.Fatalf("requests = %d, want 1", got)
+			}
+		})
+	}
+}
+
 func TestAdapterInvokeSuccessWithStoryStep(t *testing.T) {
 	h := newAdapterHarness(t, nil)
 	storyOutput := `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"title":"Story A","type":"user_story"},"reason":"independent"}]}`

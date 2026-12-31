@@ -121,6 +121,18 @@ func TestDecodeAndValidateCandidateOutputStrictDecodeMatrix(t *testing.T) {
 		{"max nodes exceeded", `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"title":"S1"}},{"parent":"e2","fields":{"title":"S2"}}]}`, PreparedPrompt{Step: "story", Parents: []string{"e1", "e2"}, RemainingQuota: 5, MaxNodes: 1}},
 		{"nesting too deep", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A","custom":` + strings.Repeat("[", MaxJSONNestingDepth+2) + strings.Repeat("]", MaxJSONNestingDepth+2) + `}}]}`, epicPrompt()},
 		{"wrong field type", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A","criteria":"not-a-list"}}]}`, epicPrompt()},
+		{"description explicit null", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A","description":null}}]}`, epicPrompt()},
+		{"criteria explicit null", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A","criteria":null}}]}`, epicPrompt()},
+		{"type explicit null", `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"title":"Story A","type":null}},{"parent":"e2","fields":{"title":"Story B"}}]}`, storyPrompt()},
+		{"priority explicit null", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A","priority":null}}]}`, epicPrompt()},
+		{"reason explicit null", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A"},"reason":null}]}`, epicPrompt()},
+		{"parent explicit null", `{"schema":"split.v1","step":"epic","items":[{"parent":null,"fields":{"title":"Epic A"}}]}`, epicPrompt()},
+		{"fields explicit null", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":null}]}`, epicPrompt()},
+		{"root schema explicit null", `{"schema":null,"step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A"}}]}`, epicPrompt()},
+		{"case-aliased duplicate title key", `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"TITLE":"alt","title":"Story A"}},{"parent":"e2","fields":{"title":"Story B"}}]}`, storyPrompt()},
+		{"case-aliased root key", `{"Schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A"}}]}`, epicPrompt()},
+		{"criteria null element", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A","criteria":[null]}}]}`, epicPrompt()},
+		{"title numeric type", `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":123}}]}`, epicPrompt()},
 		{"invalid utf8", "{\"schema\":\"split.v1\",\"step\":\"epic\",\"items\":[{\"parent\":\"$source\",\"fields\":{\"title\":\"\xff\"}}]}", epicPrompt()},
 	}
 	for _, tc := range cases {

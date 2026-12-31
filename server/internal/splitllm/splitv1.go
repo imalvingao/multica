@@ -125,6 +125,138 @@ func scanJSONValue(dec *json.Decoder, depth, maxDepth int) error {
 	}
 }
 
+// validateCandidateOutputShape enforces exact, case-sensitive key names and
+// JSON value types at every level of the candidate output. It distinguishes an
+// omitted optional key from an explicit null or mistyped value, both of which
+// are rejected. checkStrictJSON has already rejected duplicate keys, invalid
+// UTF-8 and trailing content before this runs.
+func validateCandidateOutputShape(raw []byte) error {
+	root, err := strictJSONObject(raw, "candidate output")
+	if err != nil {
+		return err
+	}
+	if err := checkStrictObjectKeys(root, "candidate output",
+		[]string{"schema", "step", "items"},
+		[]string{"schema", "step", "items"}); err != nil {
+		return err
+	}
+	if _, err := strictJSONString(root["schema"], "schema"); err != nil {
+		return err
+	}
+	if _, err := strictJSONString(root["step"], "step"); err != nil {
+		return err
+	}
+	items, err := strictJSONArray(root["items"], "items")
+	if err != nil {
+		return err
+	}
+	for i, itemRaw := range items {
+		prefix := fmt.Sprintf("items[%d]", i)
+		item, err := strictJSONObject(itemRaw, prefix)
+		if err != nil {
+			return err
+		}
+		if err := checkStrictObjectKeys(item, prefix,
+			[]string{"parent", "fields", "reason"},
+			[]string{"parent", "fields"}); err != nil {
+			return err
+		}
+		if _, err := strictJSONString(item["parent"], prefix+".parent"); err != nil {
+			return err
+		}
+		if reason, ok := item["reason"]; ok {
+			if _, err := strictJSONString(reason, prefix+".reason"); err != nil {
+				return err
+			}
+		}
+		fields, err := strictJSONObject(item["fields"], prefix+".fields")
+		if err != nil {
+			return err
+		}
+		if err := checkStrictObjectKeys(fields, prefix+".fields",
+			[]string{"title", "description", "criteria", "type", "priority"},
+			[]string{"title"}); err != nil {
+			return err
+		}
+		if _, err := strictJSONString(fields["title"], prefix+".fields.title"); err != nil {
+			return err
+		}
+		for _, key := range []string{"description", "type", "priority"} {
+			if value, ok := fields[key]; ok {
+				if _, err := strictJSONString(value, prefix+".fields."+key); err != nil {
+					return err
+				}
+			}
+		}
+		if criteriaRaw, ok := fields["criteria"]; ok {
+			criteria, err := strictJSONArray(criteriaRaw, prefix+".fields.criteria")
+			if err != nil {
+				return err
+			}
+			for j, criterionRaw := range criteria {
+				if _, err := strictJSONString(criterionRaw, fmt.Sprintf("%s.fields.criteria[%d]", prefix, j)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func strictJSONObject(raw []byte, field string) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("payload: %s must be a JSON object", field)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &object); err != nil || object == nil {
+		return nil, fmt.Errorf("payload: %s must be a JSON object", field)
+	}
+	return object, nil
+}
+
+func strictJSONArray(raw []byte, field string) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, fmt.Errorf("payload: %s must be a JSON array", field)
+	}
+	var array []json.RawMessage
+	if err := json.Unmarshal(trimmed, &array); err != nil || array == nil {
+		return nil, fmt.Errorf("payload: %s must be a JSON array", field)
+	}
+	return array, nil
+}
+
+func strictJSONString(raw []byte, field string) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", fmt.Errorf("payload: %s must be a JSON string", field)
+	}
+	var value string
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return "", fmt.Errorf("payload: %s must be a JSON string", field)
+	}
+	return value, nil
+}
+
+func checkStrictObjectKeys(object map[string]json.RawMessage, field string, allowed, required []string) error {
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		allowedSet[key] = true
+	}
+	for key := range object {
+		if !allowedSet[key] {
+			return fmt.Errorf("payload: %s has unknown or mis-cased key %q", field, key)
+		}
+	}
+	for _, key := range required {
+		if _, ok := object[key]; !ok {
+			return fmt.Errorf("payload: %s is missing required key %q", field, key)
+		}
+	}
+	return nil
+}
+
 // DecodeAndValidateCandidateOutput strictly decodes, validates and reserializes
 // one provider assistant content string against the prepared layer prompt.
 // The returned canonical bytes never contain markdown wrapping, duplicate
@@ -141,6 +273,9 @@ func DecodeAndValidateCandidateOutput(content []byte, prompt PreparedPrompt) (Ca
 		return CandidateOutput{}, nil, fmt.Errorf("%w: content must be one JSON object without wrappers", ErrInvalidOutput)
 	}
 	if err := checkStrictJSON(trimmed, MaxJSONNestingDepth); err != nil {
+		return CandidateOutput{}, nil, fmt.Errorf("%w: %v", ErrInvalidOutput, err)
+	}
+	if err := validateCandidateOutputShape(trimmed); err != nil {
 		return CandidateOutput{}, nil, fmt.Errorf("%w: %v", ErrInvalidOutput, err)
 	}
 	var out CandidateOutput

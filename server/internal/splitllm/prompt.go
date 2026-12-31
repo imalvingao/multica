@@ -162,8 +162,7 @@ func DecodeLayerInput(raw []byte) (LayerInput, error) {
 }
 
 var (
-	layerParentKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-	sourceKindRe     = regexp.MustCompile(`^(requirement|epic|story)$`)
+	sourceKindRe = regexp.MustCompile(`^(requirement|epic|story)$`)
 )
 
 func validLayerStep(step string) bool {
@@ -175,8 +174,40 @@ func validLayerStep(step string) bool {
 	}
 }
 
-func validLayerKey(key string) bool {
-	return key == "$source" || layerParentKeyRe.MatchString(key)
+// validLayerParentKey accepts only the reserved source key or a server-generated
+// temporary local id for the parent kind. Real business identifiers (including
+// UUIDs) and arbitrary caller-chosen keys are rejected before any request.
+func validLayerParentKey(key, parentKind string) bool {
+	switch parentKind {
+	case "requirement":
+		return key == "$source"
+	case "epic":
+		return validServerTempKey(key, "e")
+	case "story":
+		return validServerTempKey(key, "s")
+	case "issue":
+		return validServerTempKey(key, "i")
+	case "sub_issue":
+		return validServerTempKey(key, "si")
+	default:
+		return false
+	}
+}
+
+func validServerTempKey(key, prefix string) bool {
+	if !strings.HasPrefix(key, prefix) {
+		return false
+	}
+	suffix := key[len(prefix):]
+	if suffix == "" || suffix[0] == '0' || len(suffix) > 18 {
+		return false
+	}
+	for _, r := range suffix {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func validPriority(priority string) bool {
@@ -265,8 +296,8 @@ func BuildPromptPayload(input LayerInput, maxInputBytes int64) (PreparedPrompt, 
 	allowedParents := make([]string, 0, len(input.Parents))
 	hasSourceParent := false
 	for i, parent := range input.Parents {
-		if !validLayerKey(parent.Key) {
-			return PreparedPrompt{}, fmt.Errorf("%w: parents[%d].key is invalid", ErrPromptRejected, i)
+		if !validLayerParentKey(parent.Key, parent.Kind) {
+			return PreparedPrompt{}, fmt.Errorf("%w: parents[%d].key is not a server-generated temporary key for its kind", ErrPromptRejected, i)
 		}
 		if seenKeys[parent.Key] {
 			return PreparedPrompt{}, fmt.Errorf("%w: duplicate parent key", ErrPromptRejected)
@@ -404,7 +435,7 @@ func validatePromptDescription(description string) error {
 
 func desensitizeCriteria(raw []string) ([]string, error) {
 	if len(raw) > MaxPromptCriteriaItems {
-		raw = raw[:MaxPromptCriteriaItems]
+		return nil, fmt.Errorf("criteria exceeds the item limit of %d", MaxPromptCriteriaItems)
 	}
 	out := make([]string, 0, len(raw))
 	for _, criterion := range raw {
@@ -412,11 +443,17 @@ func desensitizeCriteria(raw []string) ([]string, error) {
 		if trimmed == "" {
 			continue
 		}
+		if len(trimmed) > MaxPromptCriterionBytes {
+			return nil, fmt.Errorf("criteria entry exceeds the size limit of %d bytes", MaxPromptCriterionBytes)
+		}
 		sanitized, err := desensitizeText(trimmed)
 		if err != nil {
 			return nil, err
 		}
-		sanitized = strings.TrimSpace(truncateUTF8(sanitized, MaxPromptCriterionBytes))
+		sanitized = strings.TrimSpace(sanitized)
+		if len(sanitized) > MaxPromptCriterionBytes {
+			return nil, fmt.Errorf("criteria entry exceeds the size limit of %d bytes after redaction", MaxPromptCriterionBytes)
+		}
 		if sanitized == "" {
 			continue
 		}
@@ -518,15 +555,4 @@ func hasResidualForbidden(text string) bool {
 		reResidualSecret.MatchString(text) ||
 		reResidualKeyValue.MatchString(text) ||
 		reResidualPEM.MatchString(text)
-}
-
-func truncateUTF8(value string, maxBytes int) string {
-	if len(value) <= maxBytes {
-		return value
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(value[cut]) {
-		cut--
-	}
-	return strings.TrimSpace(value[:cut])
 }
