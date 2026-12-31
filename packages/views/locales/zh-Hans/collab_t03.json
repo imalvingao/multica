@@ -10,6 +10,7 @@
   },
   "common": {
     "loading": "加载中",
+    "unavailable": "不可用",
     "error_title": "无法加载数据",
     "retry": "重试",
     "reload": "重新加载",
@@ -34,7 +35,7 @@
     "version": "v{{no}}",
     "baseline_version": "基线 v{{no}}",
     "requirement_id": "需求 ID",
-    "requirement_placeholder": "输入需求 ID",
+    "requirement_placeholder": "按名称或标识搜索，或粘贴完整 ID",
     "open_requirement": "打开需求",
     "open_baseline": "打开基线",
     "open_change": "打开变更",
@@ -50,7 +51,7 @@
     "one_per_line": "每行一项",
     "read_only": "只读",
     "no_requirement_selected": "打开一个需求后可查看此视图",
-    "requirement_required": "请先输入需求 ID",
+    "requirement_required": "请先选择需求",
     "confirmed": "确认时间",
     "discard_title": "放弃未保存的修改？",
     "discard_description": "表单中有未保存的修改，关闭后这些内容将丢失。",
@@ -414,5 +415,12 @@
     "change_closed": "变更请求已关闭",
     "transitioned": "需求状态已更新",
     "latest_loaded": "已加载最新版本，请核对更新后的内容后重试。"
+  },
+  "rolesEditor": {
+    "role": "角色",
+    "users": "人员",
+    "usersPlaceholder": "选择人员",
+    "addRole": "添加角色",
+    "removeRole": "移除角色"
   }
 }

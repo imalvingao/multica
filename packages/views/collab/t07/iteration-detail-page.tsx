@@ -48,6 +48,7 @@ import { FormErrorsSummary, FormField } from "./components/form";
 import { RequirementIdsEditor } from "./components/requirement-ids-editor";
 import { ScopeSelector } from "./components/scope-selector";
 import { TransitionPanel } from "./components/transition-panel";
+import { EntityRefLabel, pickerScopeFromCollab } from "../pickers";
 
 function iterationTargetLabel(t: ReturnType<typeof useT<"collab_t07">>["t"], to: IterationStatus): string {
   switch (to) {
@@ -129,6 +130,7 @@ export function IterationDetailPage({
 
   const iteration = query.data?.data;
   if (!iteration) return null;
+  const pickerScope = pickerScopeFromCollab(iteration.scope);
   const allowedActions = query.data?.allowed_actions ?? [];
   const canUpdate = allowedActions.includes("update");
   const canTransition = allowedActions.includes("transition");
@@ -175,8 +177,13 @@ export function IterationDetailPage({
               ) : (
                 <ul className="flex flex-col gap-1">
                   {iteration.requirement_ids.map((reqId) => (
-                    <li key={reqId} className="font-mono text-caption break-all" data-testid={`iteration-requirement-${reqId}`}>
-                      {reqId}
+                    <li key={reqId} className="text-caption break-all" data-testid={`iteration-requirement-${reqId}`}>
+                      <EntityRefLabel
+                        kind="requirement"
+                        id={reqId}
+                        scope={pickerScope}
+                        workspaceId={iteration.scope.workspace_id ?? undefined}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -383,6 +390,7 @@ function IterationEditForm({ iteration, tenantId }: { iteration: Iteration; tena
         onChange={setRequirementIds}
         errors={errors}
         disabled={update.isPending}
+        scope={scopeDraftToScope(draft)}
       />
       <p className="text-caption text-muted-foreground">{t(($) => $.iterations.requirements_filter_hint)}</p>
       <div className="grid gap-4 md:grid-cols-2">

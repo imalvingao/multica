@@ -124,7 +124,7 @@
       "cancelled": "Cancelled"
     },
     "goal_hint": "Optional. Up to 2,000 characters.",
-    "requirements_hint": "Enter requirement IDs in order. Saving replaces the whole list, and removing every row clears it.",
+    "requirements_hint": "Search and select requirements in order. Saving replaces the whole list, and removing every selected requirement clears it.",
     "requirements_filter_hint": "Only requirements you can read are displayed. Replacing the list is rejected when hidden associations exist.",
     "requirements_empty": "No readable related requirements.",
     "requirements_add": "Add requirement",
@@ -142,7 +142,7 @@
     "parent_hidden": "Parent reference is hidden or unavailable.",
     "parent_unresolved": "Parent reference is not listed in this scope.",
     "must_merge_hint": "Patch and temporary versions must merge by default; major versions do not.",
-    "content_hint": "Each content item is a kind and ID pair. Duplicate pairs are not allowed.",
+    "content_hint": "Each content item selects a kind and a searchable reference. Duplicate pairs are not allowed.",
     "content_empty": "No readable content references.",
     "content_add": "Add reference",
     "content_remove": "Remove reference",
@@ -218,7 +218,8 @@
       "cancelled": "Cancelled"
     },
     "name_hint": "Optional. Up to 200 characters.",
-    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist.",
+    "content_fix_unavailable": "Fix references have no trustworthy source yet; existing references are kept as unavailable."
   },
   "execution": {
     "master_readonly_badge": "Demand master (read only)",
@@ -377,12 +378,12 @@
     "invalid_time": "Enter a valid date and time.",
     "not_after_start": "The end must be after the start.",
     "invalid_kind": "Select a valid kind.",
-    "invalid_uuid": "Enter a valid ID.",
+    "invalid_uuid": "Select a valid item.",
     "parent_required": "Select a parent version.",
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Remove duplicate requirements."
   },
   "storyType": {
     "user_story": "User story",
@@ -532,21 +533,21 @@
     "descriptionPlaceholder": "What problem does this story solve?",
     "type": "Type",
     "epic": "Epic",
-    "epicPlaceholder": "Epic UUID",
+    "epicPlaceholder": "Select an epic",
     "ownerKind": "Owner type",
     "ownerId": "Owner",
-    "ownerIdPlaceholder": "User or agent UUID",
+    "ownerIdPlaceholder": "Select an owner",
     "state": "State",
     "statePlaceholder": "State key",
     "solutionRefs": "Solution references",
-    "solutionRefsHint": "One solution version UUID per line.",
+    "solutionRefsHint": "Select one or more solution versions for the epic.",
     "criteria": "Acceptance criteria",
     "criteriaHint": "One criterion per line.",
     "custom": "Custom fields (JSON)",
     "customHint": "Optional JSON object of custom field values.",
     "required": "Title and epic are required.",
     "invalidCustom": "Custom fields must be a JSON object.",
-    "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
+    "solutionRefsPlaceholder": "Select solution versions",
     "customPlaceholder": "{\"priority\": \"high\"}",
     "requiredEdit": "Title is required.",
     "invalidProgress": "Progress must be a whole number from 0 to 100.",
@@ -555,19 +556,19 @@
   },
   "linkForm": {
     "title": "Edit delivery links",
-    "desc": "Link a main issue, iteration, or release by UUID. Clear a field to remove that link.",
+    "desc": "Link a main issue, iteration, or release. Clear a field to remove that link.",
     "issue": "Main issue",
-    "issuePlaceholder": "Issue UUID",
+    "issuePlaceholder": "Select an issue",
     "iteration": "Iteration",
-    "iterationPlaceholder": "Iteration UUID",
+    "iterationPlaceholder": "Select an iteration",
     "release": "Release",
-    "releasePlaceholder": "Release UUID",
+    "releasePlaceholder": "Select a release",
     "primary": "Set as primary link",
     "required": "Change at least one link, or enter a main issue to set it as primary."
   },
   "dispatchForm": {
     "title": "Dispatch story",
-    "desc": "Assign the story and set a stage. Optionally link a main issue or sub-issues by UUID.",
+    "desc": "Assign the story and set a stage. Optionally link a main issue or sub-issues.",
     "assignee": "Assignee",
     "assigneeType": "Assignee type",
     "assigneeId": "Assignee ID",
@@ -575,10 +576,10 @@
     "stagePlaceholder": "Stage key",
     "required": "Assignee and stage are required.",
     "mainIssue": "Main issue",
-    "mainIssuePlaceholder": "Issue UUID (optional)",
+    "mainIssuePlaceholder": "Select an issue (optional)",
     "subIssues": "Sub-issues",
-    "subIssuesPlaceholder": "One issue UUID per line",
-    "subIssuesHint": "One issue UUID per line. New issues are linked as non-primary sub-issues."
+    "subIssuesPlaceholder": "Select sub-issues",
+    "subIssuesHint": "Select sub-issues. New issues are linked as non-primary sub-issues."
   },
   "toast": {
     "created": "Story created",

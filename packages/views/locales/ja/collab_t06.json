@@ -32,11 +32,11 @@
     "title": "フィルター",
     "entityType": "エンティティ種別",
     "entityId": "エンティティ ID",
-    "entityIdPlaceholder": "安定 ID（UUID）",
+    "entityIdPlaceholder": "名前で検索、または完全な ID を貼り付け",
     "source": "ソース",
     "actorType": "実行者種別",
     "actorId": "実行者 ID",
-    "actorIdPlaceholder": "ユーザーまたは Agent の UUID",
+    "actorIdPlaceholder": "名前または ID で検索、または完全な ID を貼り付け",
     "eventType": "イベント種別",
     "since": "開始日",
     "until": "終了日",
@@ -44,7 +44,7 @@
     "failuresOnly": "失敗のみ",
     "clear": "フィルターをクリア",
     "taskId": "タスク ID",
-    "taskIdPlaceholder": "タスク UUID",
+    "taskIdPlaceholder": "名前または ID で検索、または完全な ID を貼り付け",
     "asOf": "基準日時",
     "load": "コンテキストを読み込む",
     "asOfPlaceholder": "YYYY-MM-DD または RFC3339 タイムスタンプ",
@@ -76,8 +76,8 @@
     "exportTruncatedTitle": "エクスポートが切り捨てられました",
     "exportTruncated": "エクスポートが 2,000 行の上限に達しました。フィルターを絞って残りのレコードをエクスポートしてください。",
     "exportBlockedTitle": "エクスポートできません",
-    "exportBlockedEntity": "エクスポートする前に、エンティティ種別と有効な UUID のエンティティ ID を両方入力するか、エンティティフィルターをクリアしてください。",
-    "exportBlockedActor": "エクスポートする前に、アクター ID に有効な UUID を入力するか、アクター ID をクリアしてください。",
+    "exportBlockedEntity": "エクスポートする前に、エンティティ種別と有効なエンティティを選択するか、エンティティフィルターをクリアしてください。",
+    "exportBlockedActor": "エクスポートする前に、有効なアクターを選択するか、アクター ID をクリアしてください。",
     "exportBlockedEmptyIntersection": "選択したイベント種別は失敗イベントではないため、両方のフィルターを満たすイベントはありません。エクスポートするにはフィルターを 1 つクリアしてください。"
   },
   "detail": {
@@ -276,7 +276,7 @@
       "action": "アクション",
       "actorType": "実行者種別",
       "actorId": "実行者 ID",
-      "actorIdPlaceholder": "ユーザーまたは Agent の UUID",
+      "actorIdPlaceholder": "名前または ID で検索、または完全な ID を貼り付け",
       "result": "結果",
       "from": "開始日",
       "to": "終了日"
@@ -343,8 +343,8 @@
       "validTo": "有効終了",
       "fields": "詳細"
     },
-    "promptTitle": "タスク ID を入力",
-    "promptDescription": "タスク ID を入力すると、権限で事前にフィルターされたタスクのコンテキストパックを読み込みます。過去の日付または時刻を指定できます。"
+    "promptTitle": "タスクを選択",
+    "promptDescription": "タスクの権限で事前に絞り込まれたコンテキストパックを読み込みます。過去の日付やタイムスタンプを指定できます。"
   },
   "status": {
     "pending": "保留中",

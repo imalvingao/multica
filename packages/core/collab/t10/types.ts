@@ -97,6 +97,8 @@ export interface ListRequirementsParams {
   view?: CollabView;
   state?: string;
   type?: string;
+  /** Optional search text; empty lists every candidate in scope. */
+  q?: string;
   cursor?: string | null;
   limit?: number;
   handoverPending?: boolean;

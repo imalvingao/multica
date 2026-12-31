@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "@multica/ui/icons";
@@ -16,7 +16,6 @@ import {
 } from "@multica/ui/components/ui/dialog";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
-import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { memberListOptions } from "@multica/core/workspace/queries";
 import {
@@ -24,7 +23,17 @@ import {
   useCollabMutations,
   type Epic,
 } from "@multica/core/collab/t08";
+import type { PickerLoadInput, PickerOption, PickerPage } from "@multica/core/collab/pickers";
 import { useT } from "../../../i18n";
+import {
+  EntityPicker,
+  multiValue,
+  pickedId,
+  pickedIds,
+  pickerScopeFromIds,
+  singleValue,
+} from "../../pickers";
+import { pickerSourceFingerprint } from "../../pickers/fingerprint";
 import {
   isCompleteCollabWriteScope,
   useCollabClient,
@@ -34,8 +43,31 @@ import {
 import { useCollabErrorMessage } from "../errors";
 import { CollabNotice } from "./collab-ui";
 
-const SELECT_CLASS =
-  "h-8 w-full rounded-md border border-input bg-background px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
+function cursorOffset(cursor: string | null | undefined): number {
+  if (!cursor) return 0;
+  const value = Number.parseInt(cursor, 10);
+  return Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function localPage(
+  items: PickerOption[],
+  input: PickerLoadInput,
+): PickerPage {
+  const limit = input.limit ?? 20;
+  const offset = cursorOffset(input.cursor);
+  const page = items.slice(offset, offset + limit);
+  const next = offset + limit < items.length ? String(offset + limit) : null;
+  return { items: page, nextCursor: next };
+}
+
+function matchesQuery(option: PickerOption, q: string): boolean {
+  if (!q) return true;
+  return (
+    option.label.toLowerCase().includes(q) ||
+    option.id.toLowerCase().includes(q) ||
+    (option.hint ?? "").toLowerCase().includes(q)
+  );
+}
 
 export function CreateEpicDialog({
   open,
@@ -57,6 +89,11 @@ export function CreateEpicDialog({
     isCompleteCollabWriteScope(writeScope, writeScopeState.workspaceId);
   const errorMessage = useCollabErrorMessage();
   const { createEpic } = useCollabMutations(client, scope);
+  const pickerScope = pickerScopeFromIds(
+    scope.tenant_id,
+    scope.workspace_id,
+    scope.project_id,
+  );
 
   const baselinesQuery = useQuery({
     ...baselineListOptions(client, scope),
@@ -78,7 +115,51 @@ export function CreateEpicDialog({
     (b) => b.confirmed || b.state === "confirmed",
   );
   const members = membersQuery.data ?? [];
-  const useManualBaseline = baselinesQuery.isError || confirmedBaselines.length === 0;
+  const baselineUnavailable = baselinesQuery.isError || confirmedBaselines.length === 0;
+
+  const baselineOptions: PickerOption[] = confirmedBaselines.map((b) => ({
+    kind: "baseline",
+    id: b.id,
+    label: [b.no, b.requirementTitle ?? b.requirementId ?? b.id]
+      .filter(Boolean)
+      .join(" · "),
+    hint: b.no ?? undefined,
+  }));
+  const memberOptions: PickerOption[] = members.map((m) => ({
+    kind: "user",
+    id: m.user_id,
+    label: m.name || m.email || m.user_id,
+    hint: m.email || undefined,
+  }));
+
+  const loadBaselines = useCallback(
+    async (input: PickerLoadInput): Promise<PickerPage> => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      return localPage(baselineOptions.filter((option) => matchesQuery(option, q)), input);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [confirmedBaselines, baselinesQuery.dataUpdatedAt],
+  );
+  const resolveBaseline = useCallback(
+    async (id: string): Promise<PickerOption | null> =>
+      baselineOptions.find((option) => option.id === id) ?? null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [confirmedBaselines, baselinesQuery.dataUpdatedAt],
+  );
+  const loadMembers = useCallback(
+    async (input: PickerLoadInput): Promise<PickerPage> => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      return localPage(memberOptions.filter((option) => matchesQuery(option, q)), input);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [members, membersQuery.dataUpdatedAt],
+  );
+  const resolveMember = useCallback(
+    async (id: string): Promise<PickerOption | null> =>
+      memberOptions.find((option) => option.id === id) ?? null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [members, membersQuery.dataUpdatedAt],
+  );
 
   const reset = () => {
     setTitle("");
@@ -92,12 +173,6 @@ export function CreateEpicDialog({
     if (submitting) return;
     if (!next) reset();
     onOpenChange(next);
-  };
-
-  const toggleFollower = (userId: string) => {
-    setFollowers((prev) =>
-      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId],
-    );
   };
 
   const submit = async () => {
@@ -163,96 +238,89 @@ export function CreateEpicDialog({
             <Label htmlFor="collab-create-baseline">
               {t(($) => $.create.baseline_label)}
             </Label>
-            {baselinesQuery.isLoading ? (
+            {baselinesQuery.isError ? (
+              <div className="flex flex-col gap-1.5">
+                <p className="text-caption text-warning">
+                  {t(($) => $.create.baseline_load_error)}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void baselinesQuery.refetch()}
+                  disabled={baselinesQuery.isFetching}
+                >
+                  {t(($) => $.page.retry)}
+                </Button>
+              </div>
+            ) : baselinesQuery.isLoading ? (
               <p className="text-caption text-muted-foreground">
                 {t(($) => $.common.loading)}
               </p>
-            ) : useManualBaseline ? (
-              <>
-                {baselinesQuery.isError ? (
-                  <p className="text-caption text-warning">
-                    {t(($) => $.create.baseline_load_error)}
-                  </p>
-                ) : (
-                  <p className="text-caption text-warning">
-                    {t(($) => $.create.baseline_required)}
-                  </p>
-                )}
-                <Input
-                  id="collab-create-baseline"
-                  value={baselineId}
-                  placeholder={t(($) => $.create.baseline_placeholder)}
-                  onChange={(e) => setBaselineId(e.target.value)}
-                  disabled={submitting}
-                  autoComplete="off"
-                />
-                <p className="text-caption text-muted-foreground">
-                  {t(($) => $.create.baseline_manual_hint)}
-                </p>
-              </>
-            ) : (
-              <select
+            ) : confirmedBaselines.length === 0 ? (
+              <p className="text-caption text-warning">
+                {t(($) => $.create.baseline_required)}
+              </p>
+            ) : null}
+            {!baselineUnavailable && !baselinesQuery.isLoading ? (
+              <EntityPicker
                 id="collab-create-baseline"
-                className={SELECT_CLASS}
-                value={baselineId}
-                onChange={(e) => setBaselineId(e.target.value)}
+                kind="baseline"
+                scope={pickerScope}
+                filters={{ state: "confirmed" }}
+                value={singleValue("baseline", baselineId)}
+                onChange={(next) => setBaselineId(pickedId(next))}
+                load={loadBaselines}
+                resolve={resolveBaseline}
+                cacheKey={pickerSourceFingerprint("baselines", baselineOptions)}
+                placeholder={t(($) => $.create.baseline_placeholder)}
+                aria-label={t(($) => $.create.baseline_label)}
                 disabled={submitting}
-              >
-                <option value="">{t(($) => $.create.baseline_placeholder)}</option>
-                {confirmedBaselines.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {[b.no, b.requirementTitle ?? b.requirementId ?? b.id]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </option>
-                ))}
-              </select>
-            )}
+                clearable={false}
+              />
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="collab-create-owner">
               {t(($) => $.create.owner_label)}
             </Label>
-            <select
+            <EntityPicker
               id="collab-create-owner"
-              className={SELECT_CLASS}
-              value={ownerId}
-              onChange={(e) => setOwnerId(e.target.value)}
+              kind="user"
+              scope={pickerScope}
+              workspaceId={wsId}
+              value={singleValue("user", ownerId)}
+              onChange={(next) => setOwnerId(pickedId(next))}
+              load={loadMembers}
+              resolve={resolveMember}
+              cacheKey={pickerSourceFingerprint("members", memberOptions)}
+              placeholder={t(($) => $.create.owner_none)}
+              aria-label={t(($) => $.create.owner_label)}
               disabled={submitting}
-            >
-              <option value="">{t(($) => $.create.owner_none)}</option>
-              {members.map((m) => (
-                <option key={m.user_id} value={m.user_id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
+            />
           </div>
 
-          {members.length > 0 ? (
-            <fieldset className="flex flex-col gap-1.5">
-              <legend className="text-body font-medium">
-                {t(($) => $.create.followers_label)}
-              </legend>
-              <div className="flex max-h-28 flex-col gap-1 overflow-y-auto rounded-md border border-border p-2">
-                {members.map((m) => (
-                  <label
-                    key={m.user_id}
-                    className="flex cursor-pointer items-center gap-2 text-body"
-                  >
-                    <Checkbox
-                      checked={followers.includes(m.user_id)}
-                      onCheckedChange={() => toggleFollower(m.user_id)}
-                      disabled={submitting}
-                      aria-label={m.name}
-                    />
-                    <span className="truncate">{m.name}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          ) : null}
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="collab-create-followers">
+              {t(($) => $.create.followers_label)}
+            </Label>
+            <EntityPicker
+              id="collab-create-followers"
+              kind="user"
+              scope={pickerScope}
+              workspaceId={wsId}
+              multiple
+              value={multiValue("user", followers)}
+              onChange={(next) => setFollowers(pickedIds(next))}
+              load={loadMembers}
+              resolve={resolveMember}
+              cacheKey={pickerSourceFingerprint("members", memberOptions)}
+              placeholder={t(($) => $.create.owner_none)}
+              aria-label={t(($) => $.create.followers_label)}
+              disabled={submitting}
+            />
+          </div>
 
           {error ? (
             <Alert variant="destructive">

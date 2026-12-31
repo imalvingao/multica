@@ -637,6 +637,8 @@ export interface StoryListParams extends CollabScopeQuery {
   state?: string;
   iteration_id?: string;
   release_id?: string;
+  /** Optional search text; empty lists every candidate in scope. */
+  q?: string;
 }
 
 export interface StoryScopeInput {

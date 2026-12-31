@@ -7,7 +7,6 @@ import { AlertCircle, ArrowLeft, Plus, RefreshCw, Trash2 } from "@multica/ui/ico
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
-import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
 import { useWorkspacePaths } from "@multica/core/paths";
 import {
@@ -27,6 +26,7 @@ import {
 } from "@multica/core/collab/t04/schema";
 import { AppLink } from "../../navigation";
 import { useT } from "../../i18n";
+import { OpenCombobox } from "../pickers";
 import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import { useCollabViewContext } from "./context";
 import {
@@ -40,6 +40,7 @@ import {
   CollabScopeBadge,
   CollabSourceBadge,
   CollabValidation,
+  useCollabRoleSuggestions,
 } from "./shared";
 
 interface RoleDraft {
@@ -167,6 +168,21 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
   const [resolveFieldError, setResolveFieldError] = React.useState<string | null>(null);
   const [resolveError, setResolveError] = React.useState<unknown>(null);
   const [resolveResult, setResolveResult] = React.useState<CollabResolveResult | null>(null);
+
+  const roleSuggestions = useCollabRoleSuggestions(
+    ctx,
+    requirement?.scope,
+    [
+      resolveRoleInput,
+      ...(requirement?.roles ?? []).map((entry) => entry.role),
+      ...rows.map((row) => row.role),
+    ],
+    Boolean(requirement),
+  );
+  const stageSuggestions = React.useMemo(
+    () => (stage.trim() ? [stage.trim()] : []),
+    [stage],
+  );
 
   React.useEffect(() => {
     setDraft(null);
@@ -435,13 +451,18 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
                       <Label htmlFor={`collab-req-role-${row.key}`}>
                         {t(($) => $.requirement.roleLabel)}
                       </Label>
-                      <Input
+                      <OpenCombobox
                         id={`collab-req-role-${row.key}`}
                         aria-label={t(($) => $.requirement.roleLabel)}
                         placeholder={t(($) => $.requirement.rolePlaceholder)}
                         value={row.role}
-                        onChange={(event) => updateRow(row.key, { role: event.target.value })}
+                        options={roleSuggestions}
                         disabled={saveNominations.isPending}
+                        onChange={(next) =>
+                          updateRow(row.key, {
+                            role: typeof next === "string" ? next : next[0] ?? "",
+                          })
+                        }
                       />
                     </div>
                     {row.mode ? (
@@ -471,17 +492,14 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label>{t(($) => $.requirement.peopleLabel)}</Label>
-                    {ctx.peopleLoading ? (
-                      <CollabLoading />
-                    ) : (
-                      <CollabPersonMultiPicker
-                        people={ctx.people}
-                        selected={row.users}
-                        onChange={(next) => updateRow(row.key, { users: next })}
-                        disabled={saveNominations.isPending}
-                        ariaLabelPrefix={rowLabel}
-                      />
-                    )}
+                    <CollabPersonMultiPicker
+                      selected={row.users}
+                      onChange={(next) => updateRow(row.key, { users: next })}
+                      disabled={saveNominations.isPending}
+                      ariaLabelPrefix={rowLabel}
+                      tenantId={ctx.tenantId}
+                      workspaceId={ctx.workspaceId}
+                    />
                   </div>
                 </div>
               );
@@ -542,26 +560,28 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="collab-req-resolve-stage">{t(($) => $.requirement.stageLabel)}</Label>
-            <Input
+            <OpenCombobox
               id="collab-req-resolve-stage"
               aria-label={t(($) => $.requirement.stageLabel)}
               placeholder={t(($) => $.requirement.stagePlaceholder)}
               value={stage}
-              onChange={(event) => {
-                setStage(event.target.value);
+              options={stageSuggestions}
+              onChange={(next) => {
+                setStage(typeof next === "string" ? next : next[0] ?? "");
                 setResolveFieldError(null);
               }}
             />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="collab-req-resolve-role">{t(($) => $.requirement.resolveRole)}</Label>
-            <Input
+            <OpenCombobox
               id="collab-req-resolve-role"
               aria-label={t(($) => $.requirement.resolveRole)}
               placeholder={t(($) => $.requirement.rolePlaceholder)}
               value={resolveRoleInput}
-              onChange={(event) => {
-                setResolveRoleInput(event.target.value);
+              options={roleSuggestions}
+              onChange={(next) => {
+                setResolveRoleInput(typeof next === "string" ? next : next[0] ?? "");
                 setResolveFieldError(null);
               }}
             />
@@ -574,10 +594,11 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
             {t(($) => $.requirement.executorsHint)}
           </p>
           <CollabPersonMultiPicker
-            people={ctx.people}
             selected={executors}
             onChange={setExecutors}
             ariaLabelPrefix={t(($) => $.requirement.executorsLabel)}
+            tenantId={ctx.tenantId}
+            workspaceId={ctx.workspaceId}
           />
         </div>
 

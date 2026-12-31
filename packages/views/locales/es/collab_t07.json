@@ -124,7 +124,7 @@
       "cancelled": "Cancelled"
     },
     "goal_hint": "Optional. Up to 2,000 characters.",
-    "requirements_hint": "Enter requirement IDs in order. Saving replaces the whole list, and removing every row clears it.",
+    "requirements_hint": "Busca y selecciona requisitos en orden. Guardar reemplaza toda la lista y quitar todos los requisitos seleccionados la borra.",
     "requirements_filter_hint": "Only requirements you can read are displayed. Replacing the list is rejected when hidden associations exist.",
     "requirements_empty": "No readable related requirements.",
     "requirements_add": "Add requirement",
@@ -142,7 +142,7 @@
     "parent_hidden": "Parent reference is hidden or unavailable.",
     "parent_unresolved": "Parent reference is not listed in this scope.",
     "must_merge_hint": "Patch and temporary versions must merge by default; major versions do not.",
-    "content_hint": "Each content item is a kind and ID pair. Duplicate pairs are not allowed.",
+    "content_hint": "Cada elemento de contenido elige un tipo y una referencia buscable. No se permiten pares duplicados.",
     "content_empty": "No readable content references.",
     "content_add": "Add reference",
     "content_remove": "Remove reference",
@@ -218,7 +218,8 @@
       "cancelled": "Cancelled"
     },
     "name_hint": "Optional. Up to 200 characters.",
-    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist.",
+    "content_fix_unavailable": "Las referencias de corrección aún no tienen una fuente fiable; las referencias existentes se conservan como no disponibles."
   },
   "execution": {
     "master_readonly_badge": "Maestro de requisitos (solo lectura)",
@@ -377,12 +378,12 @@
     "invalid_time": "Enter a valid date and time.",
     "not_after_start": "The end must be after the start.",
     "invalid_kind": "Select a valid kind.",
-    "invalid_uuid": "Enter a valid ID.",
+    "invalid_uuid": "Selecciona un elemento válido.",
     "parent_required": "Select a parent version.",
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Quita los requisitos duplicados."
   },
   "storyType": {
     "user_story": "Historia de usuario",
@@ -532,21 +533,21 @@
     "descriptionPlaceholder": "¿Qué problema resuelve esta historia?",
     "type": "Tipo",
     "epic": "Épica",
-    "epicPlaceholder": "UUID de la épica",
+    "epicPlaceholder": "Selecciona una épica",
     "ownerKind": "Tipo de responsable",
     "ownerId": "Responsable",
-    "ownerIdPlaceholder": "UUID de persona o agente",
+    "ownerIdPlaceholder": "Selecciona un responsable",
     "state": "Estado",
     "statePlaceholder": "Clave de estado",
     "solutionRefs": "Referencias de solución",
-    "solutionRefsHint": "Un UUID de versión de solución por línea.",
+    "solutionRefsHint": "Selecciona una o más versiones de solución de la épica.",
     "criteria": "Criterios de aceptación",
     "criteriaHint": "Un criterio por línea.",
     "custom": "Campos personalizados (JSON)",
     "customHint": "Objeto JSON opcional con valores de campos personalizados.",
     "required": "El título y la épica son obligatorios.",
     "invalidCustom": "Los campos personalizados deben ser un objeto JSON.",
-    "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
+    "solutionRefsPlaceholder": "Selecciona versiones de solución",
     "customPlaceholder": "{\"priority\": \"high\"}",
     "requiredEdit": "El título es obligatorio.",
     "invalidProgress": "El progreso debe ser un número entero entre 0 y 100.",
@@ -555,19 +556,19 @@
   },
   "linkForm": {
     "title": "Editar vínculos de entrega",
-    "desc": "Vincula un issue principal, una iteración o una versión por UUID. Vacía un campo para quitar ese vínculo.",
+    "desc": "Vincula un issue principal, una iteración o una versión. Vacía un campo para quitar esa vinculación.",
     "issue": "Issue principal",
-    "issuePlaceholder": "UUID del issue",
+    "issuePlaceholder": "Selecciona un issue",
     "iteration": "Iteración",
-    "iterationPlaceholder": "UUID de iteración",
+    "iterationPlaceholder": "Selecciona una iteración",
     "release": "Versión",
-    "releasePlaceholder": "UUID de versión",
+    "releasePlaceholder": "Selecciona una versión",
     "primary": "Establecer como vínculo principal",
     "required": "Cambia al menos un vínculo o introduce un issue principal para marcarlo como primario."
   },
   "dispatchForm": {
     "title": "Asignar historia",
-    "desc": "Asigna la historia y define una etapa. Opcionalmente vincula un issue principal o sub-issues por UUID.",
+    "desc": "Asigna el relato y define una etapa. Opcionalmente vincula un issue principal o subissues.",
     "assignee": "Asignado",
     "assigneeType": "Tipo de asignado",
     "assigneeId": "ID del asignado",
@@ -575,10 +576,10 @@
     "stagePlaceholder": "Clave de etapa",
     "required": "El asignado y la etapa son obligatorios.",
     "mainIssue": "Issue principal",
-    "mainIssuePlaceholder": "UUID del issue (opcional)",
+    "mainIssuePlaceholder": "Selecciona un issue (opcional)",
     "subIssues": "Sub-issues",
-    "subIssuesPlaceholder": "Un UUID de issue por línea",
-    "subIssuesHint": "Un UUID de issue por línea. Los issues nuevos se vinculan como sub-issues no principales."
+    "subIssuesPlaceholder": "Selecciona subissues",
+    "subIssuesHint": "Selecciona subissues. Los issues nuevos se vinculan como subissues no principales."
   },
   "toast": {
     "created": "Historia creada",

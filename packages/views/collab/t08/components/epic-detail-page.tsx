@@ -15,6 +15,7 @@ import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { memberListOptions } from "@multica/core/workspace/queries";
 import {
+  baselineListOptions,
   epicDetailOptions,
   epicSolutionsOptions,
   epicStoriesOptions,
@@ -47,6 +48,7 @@ function StorySolutionRefs({
   solutionById: Map<string, SolutionVersion>;
 }) {
   const { t } = useT("collab_t08");
+  const { t: tCollab } = useT("collab");
   if (story.solutionRefs.length === 0) {
     return (
       <span className="text-caption text-muted-foreground">
@@ -68,7 +70,7 @@ function StorySolutionRefs({
           >
             {sol
               ? `${sol.type === "product" ? t(($) => $.solutions.product) : t(($) => $.solutions.tech)} ${sol.no}`
-              : ref}
+              : `${tCollab(($) => $.pickers.unavailable)} · ${ref.slice(0, 8)}`}
             {stale ? ` (${t(($) => $.stories.ref_stale)})` : ""}
           </Badge>
         );
@@ -79,6 +81,7 @@ function StorySolutionRefs({
 
 export function EpicDetailPage({ epicId }: { epicId: string }) {
   const { t } = useT("collab_t08");
+  const { t: tCollab } = useT("collab");
   const wsId = useWorkspaceId();
   const p = useWorkspacePaths();
   const client = useCollabClient();
@@ -90,6 +93,7 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
   const epicQuery = useQuery(epicDetailOptions(client, scope, epicId));
   const storiesQuery = useQuery(epicStoriesOptions(client, scope, epicId));
   const solutionsQuery = useQuery(epicSolutionsOptions(client, scope, epicId));
+  const baselinesQuery = useQuery(baselineListOptions(client, scope));
   const membersQuery = useQuery(memberListOptions(wsId));
 
   const [tab, setTab] = useState("overview");
@@ -168,6 +172,15 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
 
   const epic = epicQuery.data;
   if (!epic) return null;
+  const baselineNo = epic.baselineId
+    ? baselinesQuery.data?.items.find((item) => item.id === epic.baselineId)?.no ?? null
+    : null;
+  const baselineText = epic.baselineId
+    ? baselineNo ??
+      (baselinesQuery.isLoading
+        ? epic.baselineId.slice(0, 8)
+        : `${tCollab(($) => $.pickers.unavailable)} · ${epic.baselineId.slice(0, 8)}`)
+    : null;
 
   const epicState = effectiveEpicState(epic);
   const epicArchived = epicState === "archived";
@@ -271,7 +284,7 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                         {t(($) => $.epic.baseline)}
                       </span>
                       <span className="break-all text-foreground">
-                        {epic.baselineId}
+                        {baselineText}
                       </span>
                     </div>
                   ) : null}

@@ -46,6 +46,9 @@ import {
   hasAction,
   validateAttachment,
 } from "@multica/core/collab/t10/validation";
+import { projectListOptions } from "@multica/core/projects/queries";
+import { myTenantsOptions } from "@multica/core/tenant/queries";
+import { workspaceListOptions } from "@multica/core/workspace/queries";
 import { useT } from "../../i18n";
 import {
   CollabEmpty,
@@ -75,6 +78,84 @@ import { CollabTransitionDialog } from "./transition-dialog";
 import { SubjectHandoverPanel } from "../../handovers/subject-handover-panel";
 import { useRequirementDraftGuard } from "../requirement-draft-guard";
 
+function ScopePathText({
+  scope,
+  loadingText,
+  unavailableText,
+}: {
+  scope: CollabScope;
+  loadingText: string;
+  unavailableText: string;
+}) {
+  const tenantId = scope.tenant_id?.trim() ?? "";
+  const workspaceId = scope.workspace_id?.trim() ?? "";
+  const projectId = scope.project_id?.trim() ?? "";
+  const tenantsQuery = useQuery({
+    ...myTenantsOptions(),
+    enabled: !!tenantId,
+  });
+  const workspacesQuery = useQuery({
+    ...workspaceListOptions(),
+    enabled: !!workspaceId,
+  });
+  const projectsQuery = useQuery({
+    ...projectListOptions(workspaceId),
+    enabled: !!projectId && !!workspaceId,
+  });
+
+  const segments: { key: string; id: string; name: string; loading: boolean }[] = [];
+  const tenant = (tenantsQuery.data ?? []).find(
+    (item) => item.id === tenantId && item.name.trim(),
+  );
+  segments.push({
+    key: "tenant",
+    id: tenantId,
+    name: tenant?.name.trim() ?? "",
+    loading: tenantsQuery.isLoading,
+  });
+  if (workspaceId) {
+    const workspace = (workspacesQuery.data ?? []).find(
+      (item) =>
+        item.id === workspaceId &&
+        item.name.trim() &&
+        (!item.tenant_id || !tenantId || item.tenant_id === tenantId),
+    );
+    segments.push({
+      key: "workspace",
+      id: workspaceId,
+      name: workspace?.name.trim() ?? "",
+      loading: workspacesQuery.isLoading,
+    });
+  }
+  if (projectId) {
+    const project = (projectsQuery.data ?? []).find(
+      (item) =>
+        item.id === projectId &&
+        item.title.trim() &&
+        (!workspaceId || item.workspace_id === workspaceId),
+    );
+    segments.push({
+      key: "project",
+      id: projectId,
+      name: project?.title.trim() ?? "",
+      loading: !!workspaceId && projectsQuery.isLoading,
+    });
+  }
+
+  return (
+    <span className="text-caption text-muted-foreground">
+      {segments.map((segment, index) => (
+        <React.Fragment key={segment.key}>
+          {index > 0 ? " / " : null}
+          <span title={segment.id} data-scope-id={segment.id}>
+            {segment.name || (segment.loading ? loadingText : unavailableText)}
+          </span>
+        </React.Fragment>
+      ))}
+    </span>
+  );
+}
+
 export interface CollabRequirementDetailPageProps {
   requirementId: string;
   initialScope?: CollabScope;
@@ -102,6 +183,7 @@ export function CollabRequirementDetailPage({
   onTransitioned,
 }: CollabRequirementDetailPageProps) {
   const { t } = useT("collab_t10");
+  const { t: tCollab } = useT("collab");
   const label = useCollabLabel();
   const validationText = useCollabValidationText();
 
@@ -501,15 +583,11 @@ export function CollabRequirementDetailPage({
             </dt>
             <dd className="flex flex-wrap items-center gap-1.5 text-body">
               <ScopeBadge scope={requirement.scope} />
-              <span className="text-caption text-muted-foreground">
-                {requirement.scope.tenant_id}
-                {requirement.scope.workspace_id
-                  ? ` / ${requirement.scope.workspace_id}`
-                  : ""}
-                {requirement.scope.project_id
-                  ? ` / ${requirement.scope.project_id}`
-                  : ""}
-              </span>
+              <ScopePathText
+                scope={requirement.scope}
+                loadingText={t(($) => $.common.loading)}
+                unavailableText={tCollab(($) => $.pickers.unavailable)}
+              />
             </dd>
           </div>
           <div className="flex flex-col gap-1">

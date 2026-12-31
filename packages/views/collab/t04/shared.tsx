@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, Loader2 } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
-import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import {
   Empty,
   EmptyContent,
@@ -13,14 +13,6 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@multica/ui/components/ui/empty";
-import { Label } from "@multica/ui/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@multica/ui/components/ui/select";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { cn } from "@multica/ui/lib/utils";
 import { ApiError } from "@multica/core/api/errors";
@@ -31,14 +23,15 @@ import {
 } from "@multica/core/collab/t04/errors";
 import {
   COLLAB_BINDING_MODES,
-  COLLAB_SCOPE_KINDS,
   normalizeBindingMode,
   scopeLabelKey,
   type CollabScope,
   type CollabScopeKind,
 } from "@multica/core/collab/t04/schema";
+import { bindingListQueryOptions } from "@multica/core/collab/t04/queries";
 import { useT } from "../../i18n";
-import type { CollabPerson, CollabProjectOption } from "./context";
+import { EntityPicker, ScopePicker } from "../pickers";
+import type { CollabViewContext } from "./context";
 
 type LooseI18n = {
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -274,209 +267,185 @@ export function CollabSourceBadge({ source }: { source: string | null | undefine
 
 export interface ScopeChoice {
   kind: CollabScopeKind;
+  workspaceId?: string | null;
   projectId: string | null;
 }
 
 export function defaultScopeChoice(kind: CollabScopeKind = "workspace"): ScopeChoice {
-  return { kind, projectId: null };
+  return { kind, workspaceId: null, projectId: null };
+}
+
+/** Map a t04 collab scope to the shared picker scope shape. */
+export function toCollabPickerScope(scope: CollabScope | null | undefined) {
+  if (!scope || !scope.tenant_id) return null;
+  const kind: "tenant" | "workspace" | "project" =
+    scope.kind === "project" ? "project" : scope.kind === "workspace" ? "workspace" : "tenant";
+  return {
+    kind,
+    tenantId: scope.tenant_id,
+    workspaceId: scope.workspace_id ?? "",
+    projectId: scope.project_id ?? "",
+  };
+}
+
+/**
+ * Role suggestions for the free-text role combobox: roles from bindings that
+ * are visible in the active scope plus any roles already present on the form
+ * or record. Historical custom roles remain selectable.
+ */
+export function useCollabRoleSuggestions(
+  ctx: Pick<CollabViewContext, "queryContext" | "tenantId">,
+  scope: CollabScope | null | undefined,
+  extra: Array<string | null | undefined> = [],
+  enabled = true,
+): string[] {
+  const bindingsQuery = useQuery({
+    ...bindingListQueryOptions(
+      ctx.queryContext,
+      scope ? { scope } : undefined,
+      enabled && Boolean(ctx.tenantId) && Boolean(scope),
+    ),
+  });
+  return React.useMemo(() => {
+    const seen = new Set<string>();
+    const roles: string[] = [];
+    const add = (raw: string | null | undefined) => {
+      const value = (raw ?? "").trim();
+      if (!value || seen.has(value)) return;
+      seen.add(value);
+      roles.push(value);
+    };
+    for (const binding of bindingsQuery.data?.items ?? []) add(binding.role);
+    for (const role of extra) add(role);
+    return roles;
+  }, [bindingsQuery.data, extra]);
 }
 
 export function CollabScopeSelect({
   value,
   onChange,
-  projects,
+  tenantId,
+  workspaceId,
   idPrefix,
   disabled,
 }: {
   value: ScopeChoice;
   onChange: (next: ScopeChoice) => void;
-  projects: CollabProjectOption[];
+  tenantId: string | null;
+  workspaceId?: string | null;
   idPrefix: string;
   disabled?: boolean;
 }) {
   const { t } = useT("collab_t04");
-  const kindItems = COLLAB_SCOPE_KINDS.map((kind) => ({
-    value: kind,
-    label: t(($) => $.scope[kind]),
-  }));
-  const projectItems = projects.map((project) => ({
-    value: project.id,
-    label: project.title,
-  }));
-  const hint =
-    value.kind === "tenant"
-      ? t(($) => $.scope.tenantHint)
-      : value.kind === "workspace"
-        ? t(($) => $.scope.workspaceHint)
-        : t(($) => $.scope.projectHint);
+  const pickerValue = {
+    kind: value.kind,
+    tenantId: tenantId ?? "",
+    workspaceId: value.workspaceId || workspaceId || "",
+    projectId: value.kind === "project" ? value.projectId ?? "" : "",
+  };
   return (
-    <div className="flex flex-col gap-2">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${idPrefix}-kind`}>{t(($) => $.scope.kindLabel)}</Label>
-          <Select
-            items={kindItems}
-            value={value.kind}
-            onValueChange={(next) => {
-              const kind = String(next ?? "workspace") as CollabScopeKind;
-              if (!COLLAB_SCOPE_KINDS.includes(kind)) return;
-              onChange({ kind, projectId: kind === value.kind ? value.projectId : null });
-            }}
-            disabled={disabled}
-          >
-            <SelectTrigger
-              id={`${idPrefix}-kind`}
-              aria-label={t(($) => $.scope.kindLabel)}
-              className="w-full"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {kindItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        {value.kind === "project" ? (
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor={`${idPrefix}-project`}>{t(($) => $.scope.projectLabel)}</Label>
-            <Select
-              items={projectItems}
-              value={value.projectId ?? ""}
-              onValueChange={(next) => {
-                const projectId = String(next ?? "");
-                onChange({ kind: "project", projectId: projectId || null });
-              }}
-              disabled={disabled}
-            >
-              <SelectTrigger
-                id={`${idPrefix}-project`}
-                aria-label={t(($) => $.scope.projectLabel)}
-                className="w-full"
-              >
-                <SelectValue placeholder={t(($) => $.scope.projectPlaceholder)} />
-              </SelectTrigger>
-              <SelectContent>
-                {projectItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        ) : null}
-      </div>
-      <p className="text-caption text-muted-foreground">{hint}</p>
-    </div>
+    <ScopePicker
+      idPrefix={idPrefix}
+      kindLabel={t(($) => $.scope.kindLabel)}
+      value={pickerValue}
+      disabled={disabled || !tenantId}
+      onChange={(next) => {
+        const kind = next.kind as CollabScopeKind;
+        onChange({
+          kind,
+          workspaceId: next.workspaceId || null,
+          projectId: kind === "project" ? next.projectId || null : null,
+        });
+      }}
+    />
   );
 }
 
 export function CollabSinglePersonSelect({
   value,
   onChange,
-  people,
   label,
   id,
   disabled,
+  tenantId,
+  workspaceId,
+  excludeIds,
 }: {
   value: string;
   onChange: (next: string) => void;
-  people: CollabPerson[];
   label: string;
   id: string;
   disabled?: boolean;
+  tenantId?: string | null;
+  workspaceId?: string | null;
+  excludeIds?: string[];
 }) {
   const { t } = useT("collab_t04");
-  const items = people.map((person) => ({
-    value: person.id,
-    label: person.name || person.email || person.id,
-  }));
-  if (people.length === 0) {
-    return (
-      <p className="text-caption text-muted-foreground">{t(($) => $.orgDetail.noPeople)}</p>
-    );
-  }
+  const scope = tenantId
+    ? {
+        kind: workspaceId ? ("workspace" as const) : ("tenant" as const),
+        tenantId,
+        workspaceId: workspaceId ?? "",
+      }
+    : null;
   return (
-    <Select
-      items={items}
-      value={value}
-      onValueChange={(next) => onChange(String(next ?? ""))}
+    <EntityPicker
+      id={id}
+      idPrefix={id}
+      kind="user"
+      scope={scope}
+      workspaceId={workspaceId}
+      filters={excludeIds && excludeIds.length > 0 ? { excludeIds } : undefined}
+      value={value ? { kind: "user", id: value } : null}
+      onChange={(next) => {
+        const picked = Array.isArray(next) ? next[0] : next;
+        onChange(picked?.id ?? "");
+      }}
       disabled={disabled}
-    >
-      <SelectTrigger id={id} aria-label={label} className="w-full">
-        <SelectValue placeholder={t(($) => $.orgDetail.selectPerson)} />
-      </SelectTrigger>
-      <SelectContent>
-        {items.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+      aria-label={label}
+      placeholder={t(($) => $.orgDetail.selectPerson)}
+    />
   );
 }
 
 export function CollabPersonMultiPicker({
-  people,
   selected,
   onChange,
   disabled,
   ariaLabelPrefix,
+  tenantId,
+  workspaceId,
 }: {
-  people: CollabPerson[];
   selected: string[];
   onChange: (next: string[]) => void;
   disabled?: boolean;
   ariaLabelPrefix?: string;
+  tenantId?: string | null;
+  workspaceId?: string | null;
 }) {
   const { t } = useT("collab_t04");
-  if (people.length === 0) {
-    return (
-      <p className="text-caption text-muted-foreground">{t(($) => $.orgDetail.noPeople)}</p>
-    );
-  }
+  const scope = tenantId
+    ? {
+        kind: workspaceId ? ("workspace" as const) : ("tenant" as const),
+        tenantId,
+        workspaceId: workspaceId ?? "",
+      }
+    : null;
   return (
-    <div className="flex max-h-48 flex-col gap-2 overflow-y-auto rounded-input border border-input p-2">
-      {people.map((person) => {
-        const checked = selected.includes(person.id);
-        return (
-          <div
-            key={person.id}
-            className="flex items-center gap-2 rounded-sm px-1 py-0.5 text-body"
-          >
-            <Checkbox
-              checked={checked}
-              onCheckedChange={(next) => {
-                if (next === true) {
-                  if (!selected.includes(person.id)) onChange([...selected, person.id]);
-                } else {
-                  onChange(selected.filter((id) => id !== person.id));
-                }
-              }}
-              disabled={disabled}
-              aria-label={
-                ariaLabelPrefix
-                  ? `${ariaLabelPrefix}: ${person.name || person.email || person.id}`
-                  : person.name || person.email || person.id
-              }
-            />
-            <span className="min-w-0 select-none">
-              <span className="block truncate">{person.name || person.email || person.id}</span>
-              {person.email ? (
-                <span className="block truncate text-caption text-muted-foreground">
-                  {person.email}
-                </span>
-              ) : null}
-            </span>
-          </div>
-        );
-      })}
-    </div>
+    <EntityPicker
+      kind="user"
+      multiple
+      scope={scope}
+      workspaceId={workspaceId}
+      value={selected.map((id) => ({ kind: "user", id }))}
+      onChange={(next) => {
+        const list = Array.isArray(next) ? next : next ? [next] : [];
+        onChange(list.map((item) => item.id));
+      }}
+      disabled={disabled}
+      aria-label={ariaLabelPrefix ?? t(($) => $.requirement.peopleLabel)}
+      placeholder={t(($) => $.orgDetail.selectPerson)}
+    />
   );
 }
 

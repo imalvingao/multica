@@ -86,6 +86,7 @@ function renderDetail(
   };
 }
 
+const PROJECT_ID = "66666666-6666-4666-8666-666666666666";
 const DETAIL_PATH = `/api/collab/v1/requirements/${TEST_IDS.requirement}`;
 const TEMPLATE_PATH = `/api/collab/v1/templates/${TEST_IDS.template}`;
 const NOTES_PATH = `${DETAIL_PATH}/notes`;
@@ -93,6 +94,29 @@ const REVIEWS_PATH = `${DETAIL_PATH}/reviews`;
 const TRANSITION_PATH = `${DETAIL_PATH}/transition`;
 const ATTACHMENTS_PATH = "/api/collab/v1/attachments";
 const EVENTS_PATH = "/api/collab/v1/events";
+
+const MEMBERS = [
+  {
+    id: "m-owner",
+    workspace_id: TEST_IDS.workspace,
+    user_id: TEST_IDS.owner,
+    role: "member",
+    name: "Owner One",
+    email: "owner@example.com",
+    avatar_url: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "m-reviewer",
+    workspace_id: TEST_IDS.workspace,
+    user_id: TEST_IDS.reviewer,
+    role: "member",
+    name: "Reviewer Two",
+    email: "reviewer@example.com",
+    avatar_url: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+];
 
 interface DetailServerState {
   requirement?: Record<string, unknown>;
@@ -124,6 +148,44 @@ function installDetailServer(state: DetailServerState = {}) {
     const override = state.onRequest?.(request);
     if (override) return override;
     const { pathname } = request.url;
+    if (request.method === "GET" && pathname === "/api/tenants") {
+      return {
+        body: {
+          items: [
+            {
+              id: TEST_IDS.tenant,
+              name: "Acme Tenant",
+              status: "active",
+              role: "admin",
+              workspace_ids: [TEST_IDS.workspace],
+              pending: false,
+            },
+          ],
+        },
+      };
+    }
+    if (request.method === "GET" && pathname === "/api/projects") {
+      return {
+        body: {
+          projects: [
+            {
+              id: PROJECT_ID,
+              workspace_id: TEST_IDS.workspace,
+              title: "Acme Project",
+              status: "active",
+              priority: "none",
+              description: null,
+              icon: null,
+              lead_type: null,
+              lead_id: null,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+          total: 1,
+        },
+      };
+    }
     if (request.method === "GET" && pathname === "/api/workspaces") {
       return {
         body: [
@@ -143,6 +205,12 @@ function installDetailServer(state: DetailServerState = {}) {
           },
         ],
       };
+    }
+    if (
+      request.method === "GET" &&
+      pathname === `/api/workspaces/${TEST_IDS.workspace}/members`
+    ) {
+      return { body: MEMBERS };
     }
     if (request.method === "GET" && pathname === "/api/collab/v1/templates") {
       return {
@@ -945,6 +1013,16 @@ describe("CollabRequirementDetailPage", () => {
 });
 
 describe("CollabTransitionDialog", () => {
+  async function pickTransitionLevel(
+    user: ReturnType<typeof userEvent.setup>,
+    dialog: HTMLElement,
+    label = "P0",
+  ) {
+    await user.click(within(dialog).getByRole("combobox", { name: "Level" }));
+    const listbox = await screen.findByRole("listbox", { name: "Level" });
+    await user.click(await within(listbox).findByRole("option", { name: label }));
+  }
+
   async function openTransition() {
     const user = userEvent.setup();
     const button = await screen.findByRole("button", { name: "Transition" });
@@ -994,10 +1072,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready for review",
     );
-    await user.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(user, dialog);
     await user.type(
       dialog.querySelector("#collab-transition-field-budget") as HTMLElement,
       "42",
@@ -1050,8 +1125,7 @@ describe("CollabTransitionDialog", () => {
 
     await user.selectOptions(target, "handing_over");
     expect(within(dialog).getByText("Handover receivers")).toBeVisible();
-    const receiverId = within(dialog).getByLabelText("Receiver ID");
-    await user.type(receiverId, "not-a-uuid");
+    const receiverId = within(dialog).getByRole("combobox", { name: "Receiver ID" });
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1059,12 +1133,12 @@ describe("CollabTransitionDialog", () => {
     expect(receiverId).toHaveAttribute("aria-invalid", "true");
     expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
 
-    await user.clear(receiverId);
-    await user.type(receiverId, TEST_IDS.owner);
-    await user.selectOptions(
-      within(dialog).getByLabelText("Receiver type"),
-      "user",
+    await user.click(receiverId);
+    const receiversList = await screen.findByRole("listbox", { name: "Receiver ID" });
+    await user.click(
+      await within(receiversList).findByRole("option", { name: /Owner One/ }),
     );
+    expect(within(dialog).getByLabelText("Receiver type")).toHaveValue("user");
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1148,10 +1222,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await user.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(user, dialog);
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1291,10 +1362,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready after reload",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1313,7 +1381,7 @@ describe("CollabTransitionDialog", () => {
     });
   });
 
-  it("restricts receiver kinds from receiver_scope and rejects out-of-scope receiver IDs", async () => {
+  it("restricts receiver kinds and candidates to receiver_scope user IDs", async () => {
     const template = {
       ...TEST_TEMPLATE,
       fields: TEST_TEMPLATE.fields.map((field) =>
@@ -1351,22 +1419,18 @@ describe("CollabTransitionDialog", () => {
     ]);
     expect(receiverKind).toBeDisabled();
 
-    const receiverId = within(dialog).getByLabelText("Receiver ID") as HTMLInputElement;
-    await actor.type(receiverId, TEST_IDS.owner);
-    await actor.click(
-      within(dialog).getByRole("button", { name: "Confirm transition" }),
-    );
+    const receiverId = within(dialog).getByRole("combobox", { name: "Receiver ID" });
+    await actor.click(receiverId);
+    const receiversList = await screen.findByRole("listbox", { name: "Receiver ID" });
     expect(
-      await within(dialog).findByText(
-        "This receiver is outside the allowed receiver scope for this transition.",
-      ),
+      await within(receiversList).findByRole("option", { name: /Reviewer Two/ }),
     ).toBeVisible();
-    expect(receiverId).toHaveAttribute("aria-invalid", "true");
-    expect(receiverKind).toHaveAttribute("aria-invalid", "true");
-    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
-
-    await actor.clear(receiverId);
-    await actor.type(receiverId, TEST_IDS.reviewer);
+    expect(
+      within(receiversList).queryByRole("option", { name: /Owner One/ }),
+    ).toBeNull();
+    await actor.click(
+      within(receiversList).getByRole("option", { name: /Reviewer Two/ }),
+    );
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1428,10 +1492,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.type(
       dialog.querySelector("#collab-transition-field-budget") as HTMLElement,
       "42",
@@ -1537,10 +1598,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1634,10 +1692,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1658,5 +1713,103 @@ describe("CollabTransitionDialog", () => {
     fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
     expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
     expect(screen.getByRole("dialog")).toBeVisible();
+  });
+});
+
+
+describe("CollabRequirementDetailPage scope names", () => {
+  it("shows names resolved from the visible directory instead of raw scope ids", async () => {
+    server = installDetailServer({
+      requirement: {
+        scope: {
+          kind: "project",
+          tenant_id: TEST_IDS.tenant,
+          workspace_id: TEST_IDS.workspace,
+          project_id: PROJECT_ID,
+        },
+      },
+    });
+    renderDetail();
+    await screen.findByText("Collaboration workbench");
+    const tenantName = await screen.findByText("Acme Tenant");
+    const scopeValue = tenantName.closest("dd")!;
+    await waitFor(() =>
+      expect(scopeValue).toHaveTextContent("Acme Tenant / Acme / Acme Project"),
+    );
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.tenant);
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.workspace);
+    expect(scopeValue).not.toHaveTextContent(PROJECT_ID);
+  });
+
+  it("shows unavailable for scope levels missing from the visible directory while keeping original ids", async () => {
+    server = installDetailServer({
+      requirement: {
+        scope: {
+          kind: "project",
+          tenant_id: TEST_IDS.tenant,
+          workspace_id: TEST_IDS.workspace,
+          project_id: PROJECT_ID,
+        },
+      },
+      onRequest: (request) => {
+        if (request.method === "GET" && request.url.pathname === "/api/projects") {
+          return { body: { projects: [], total: 0 } };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+    await screen.findByText("Collaboration workbench");
+    const tenantName = await screen.findByText("Acme Tenant");
+    const scopeValue = tenantName.closest("dd")!;
+    await waitFor(() =>
+      expect(scopeValue).toHaveTextContent("Acme Tenant / Acme / Unavailable"),
+    );
+    const missing = within(scopeValue).getByText("Unavailable");
+    expect(missing).toHaveAttribute("title", PROJECT_ID);
+    expect(scopeValue).not.toHaveTextContent(PROJECT_ID);
+  });
+
+  it("shows unavailable for every scope level when the directory is not readable", async () => {
+    server = installDetailServer({
+      requirement: {
+        scope: {
+          kind: "project",
+          tenant_id: TEST_IDS.tenant,
+          workspace_id: TEST_IDS.workspace,
+          project_id: PROJECT_ID,
+        },
+      },
+      onRequest: (request) => {
+        if (
+          request.method === "GET" &&
+          (request.url.pathname === "/api/tenants" ||
+            request.url.pathname === "/api/workspaces" ||
+            request.url.pathname === "/api/projects")
+        ) {
+          return {
+            status: 403,
+            body: { code: "DENIED", message: "hidden" },
+          };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+    await screen.findByText("Collaboration workbench");
+    await waitFor(() => {
+      const labels = screen.getAllByText("Unavailable");
+      expect(labels).toHaveLength(3);
+    });
+    const labels = screen.getAllByText("Unavailable");
+    expect(labels.map((item) => item.getAttribute("title"))).toEqual([
+      TEST_IDS.tenant,
+      TEST_IDS.workspace,
+      PROJECT_ID,
+    ]);
+    const scopeValue = labels[0]!.closest("dd")!;
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.tenant);
+    expect(scopeValue).not.toHaveTextContent(TEST_IDS.workspace);
+    expect(scopeValue).not.toHaveTextContent(PROJECT_ID);
   });
 });

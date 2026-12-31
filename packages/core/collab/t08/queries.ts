@@ -29,10 +29,15 @@ export function collabKeys(scopeKey: string) {
   };
 }
 
-export function epicListOptions(client: CollabClient, scope: CollabScopeQuery) {
+export function epicListOptions(
+  client: CollabClient,
+  scope: CollabScopeQuery,
+  q?: string | null,
+) {
+  const search = q?.trim() || undefined;
   return queryOptions({
-    queryKey: collabKeys(collabScopeKey(scope)).epics(),
-    queryFn: () => client.listEpics(scope),
+    queryKey: [...collabKeys(collabScopeKey(scope)).epics(), search ?? ""] as const,
+    queryFn: () => client.listEpics(search ? { ...scope, q: search } : scope),
   });
 }
 

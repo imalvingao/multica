@@ -29,6 +29,7 @@ import {
   type CreateSolutionInput,
   type Epic,
   type ListSolutionsParams,
+  type ListStoriesParams,
   type SolutionVersion,
   type StorySummary,
   type UpdateEpicInput,
@@ -146,6 +147,7 @@ export class CollabClient {
     const query = collabQuery({
       scope_kind: params?.scope_kind ?? "workspace",
       ...this.scopeQuery(params),
+      q: params?.q?.trim() ? params.q.trim() : undefined,
       cursor: params?.cursor,
       limit: params?.limit,
     });
@@ -222,6 +224,7 @@ export class CollabClient {
       ...this.scopeQuery(params),
       epic: params.epic,
       type: params.type,
+      q: params.q?.trim() ? params.q.trim() : undefined,
       cursor: params.cursor,
       limit: params.limit,
     });
@@ -298,11 +301,17 @@ export class CollabClient {
 
   // ---------------------------------------------------------------- Stories
 
-  async listStories(params?: CollabScopeQuery & { epic?: string | null }): Promise<CollabList<StorySummary>> {
+  async listStories(params?: ListStoriesParams): Promise<CollabList<StorySummary>> {
     const query = collabQuery({
       scope_kind: params?.scope_kind ?? "workspace",
       ...this.scopeQuery(params),
       epic: params?.epic,
+      type: params?.type,
+      owner: params?.owner,
+      state: params?.state,
+      iteration_id: params?.iteration_id,
+      release_id: params?.release_id,
+      q: params?.q?.trim() ? params.q.trim() : undefined,
       cursor: params?.cursor,
       limit: params?.limit,
     });
@@ -320,6 +329,7 @@ export class CollabClient {
     const query = collabQuery({
       scope_kind: params?.scope_kind ?? "workspace",
       ...this.scopeQuery(params),
+      q: params?.q?.trim() ? params.q.trim() : undefined,
       cursor: params?.cursor,
       limit: params?.limit,
     });

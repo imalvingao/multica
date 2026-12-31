@@ -124,7 +124,7 @@
       "cancelled": "Cancelled"
     },
     "goal_hint": "Optional. Up to 2,000 characters.",
-    "requirements_hint": "Enter requirement IDs in order. Saving replaces the whole list, and removing every row clears it.",
+    "requirements_hint": "按順序搜尋並選擇需求。儲存時整組替換，移除所有已選需求即清空關聯。",
     "requirements_filter_hint": "Only requirements you can read are displayed. Replacing the list is rejected when hidden associations exist.",
     "requirements_empty": "No readable related requirements.",
     "requirements_add": "Add requirement",
@@ -142,7 +142,7 @@
     "parent_hidden": "Parent reference is hidden or unavailable.",
     "parent_unresolved": "Parent reference is not listed in this scope.",
     "must_merge_hint": "Patch and temporary versions must merge by default; major versions do not.",
-    "content_hint": "Each content item is a kind and ID pair. Duplicate pairs are not allowed.",
+    "content_hint": "每條內容選擇一種類型並檢索關聯對象，不允許重複。",
     "content_empty": "No readable content references.",
     "content_add": "Add reference",
     "content_remove": "Remove reference",
@@ -218,7 +218,8 @@
       "cancelled": "Cancelled"
     },
     "name_hint": "Optional. Up to 200 characters.",
-    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist.",
+    "content_fix_unavailable": "修復引用暫無可靠來源，既有引用將保留為不可用。"
   },
   "execution": {
     "master_readonly_badge": "需求主資料（唯讀）",
@@ -377,12 +378,12 @@
     "invalid_time": "Enter a valid date and time.",
     "not_after_start": "The end must be after the start.",
     "invalid_kind": "Select a valid kind.",
-    "invalid_uuid": "Enter a valid ID.",
+    "invalid_uuid": "請選擇有效項目。",
     "parent_required": "Select a parent version.",
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "請移除重複的需求。"
   },
   "storyType": {
     "user_story": "使用者故事",
@@ -532,21 +533,21 @@
     "descriptionPlaceholder": "這個故事要解決什麼問題？",
     "type": "類型",
     "epic": "史詩",
-    "epicPlaceholder": "史詩 UUID",
+    "epicPlaceholder": "選擇史詩",
     "ownerKind": "負責人類型",
     "ownerId": "負責人",
-    "ownerIdPlaceholder": "使用者或智慧體 UUID",
+    "ownerIdPlaceholder": "選擇負責人",
     "state": "狀態",
     "statePlaceholder": "狀態代碼",
     "solutionRefs": "方案版本參照",
-    "solutionRefsHint": "每行填寫一個解決方案版本 UUID。",
+    "solutionRefsHint": "選擇該史詩下的一個或多個方案版本。",
     "criteria": "驗收標準",
     "criteriaHint": "每行一條驗收標準。",
     "custom": "自訂欄位（JSON）",
     "customHint": "選用的自訂欄位 JSON 物件。",
     "required": "標題和史詩為必填欄位。",
     "invalidCustom": "自訂欄位必須是 JSON 物件。",
-    "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
+    "solutionRefsPlaceholder": "選擇方案版本",
     "customPlaceholder": "{\"priority\": \"high\"}",
     "requiredEdit": "標題為必填項。",
     "invalidProgress": "進度必須是 0 到 100 的整數。",
@@ -555,19 +556,19 @@
   },
   "linkForm": {
     "title": "編輯交付關聯",
-    "desc": "依 UUID 關聯主 issue、迭代或版本。清空欄位可移除對應關聯。",
+    "desc": "關聯主 issue、迭代或版本。清空欄位可移除對應關聯。",
     "issue": "主 issue",
-    "issuePlaceholder": "Issue UUID",
+    "issuePlaceholder": "選擇 Issue",
     "iteration": "迭代",
-    "iterationPlaceholder": "迭代 UUID",
+    "iterationPlaceholder": "選擇迭代",
     "release": "發布",
-    "releasePlaceholder": "版本 UUID",
+    "releasePlaceholder": "選擇發布",
     "primary": "設為主要關聯",
     "required": "請至少修改一項關聯；填寫主 issue 時可標記為主關聯。"
   },
   "dispatchForm": {
     "title": "分派故事",
-    "desc": "為故事指派負責人並設定階段，也可依 UUID 關聯主 issue 或子 issue。",
+    "desc": "為故事指派負責人並設定階段，也可選擇性地關聯主 issue 或子 issue。",
     "assignee": "負責人",
     "assigneeType": "負責人類型",
     "assigneeId": "負責人 ID",
@@ -575,10 +576,10 @@
     "stagePlaceholder": "階段代碼",
     "required": "負責人和階段為必填欄位。",
     "mainIssue": "主 issue",
-    "mainIssuePlaceholder": "Issue UUID（選填）",
+    "mainIssuePlaceholder": "選擇 Issue（可選）",
     "subIssues": "子 issue",
-    "subIssuesPlaceholder": "每行一個 issue UUID",
-    "subIssuesHint": "每行填寫一個 issue UUID，新關聯的 issue 作為非主子 issue。"
+    "subIssuesPlaceholder": "選擇子 Issue",
+    "subIssuesHint": "選擇子 Issue。新增 issue 會作為非主要子 issue 關聯。"
   },
   "toast": {
     "created": "故事已建立",

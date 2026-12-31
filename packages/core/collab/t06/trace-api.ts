@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { api } from "../../api";
 import { parseWithFallback } from "../../api/schema";
 import {
@@ -81,6 +83,63 @@ export interface CollabContextQuery extends CollabListScope {
   asOf?: string;
 }
 
+export interface CollabOptionsScope extends CollabListScope {
+  q?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface CollabEventOptionsQuery extends CollabOptionsScope {
+  field: "entity" | "actor";
+  entityType?: string;
+  actorType?: string;
+}
+
+export interface CollabAuditOptionsQuery extends CollabOptionsScope {
+  field: "actor";
+  actorType?: string;
+}
+
+export interface CollabContextOptionsQuery extends CollabOptionsScope {
+  asOf?: string;
+}
+
+export interface CollabPickerOptionDto {
+  kind: string;
+  id: string;
+  label: string;
+  hint?: string;
+}
+
+export interface CollabOptionsPage {
+  items: CollabPickerOptionDto[];
+  nextCursor: string | null;
+  traceId: string | null;
+}
+
+const EMPTY_OPTIONS_PAGE: CollabOptionsPage = Object.freeze({
+  items: [],
+  nextCursor: null,
+  traceId: null,
+});
+
+const CollabPickerOptionSchema = z.object({
+  kind: z.string().default(""),
+  id: z.string(),
+  label: z.string().default(""),
+  hint: z.string().optional(),
+});
+
+const CollabOptionsEnvelopeSchema = z.object({
+  items: z.array(CollabPickerOptionSchema).default([]),
+  next_cursor: z
+    .preprocess((value) => (typeof value === "string" && value.trim() ? value : null), z.string().nullable())
+    .default(null),
+  trace_id: z
+    .preprocess((value) => (typeof value === "string" && value.trim() ? value : null), z.string().nullable())
+    .default(null),
+});
+
 function withQuery(path: string, params: URLSearchParams): string {
   const query = params.toString();
   return query ? `${path}?${query}` : path;
@@ -157,6 +216,39 @@ export function buildContextParams(query: CollabContextQuery = {}): URLSearchPar
   appendScope(params, query);
   appendOptional(params, "task_id", query.taskId);
   appendOptional(params, "as_of", query.asOf);
+  return params;
+}
+
+export function buildEventOptionsParams(query: CollabEventOptionsQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  appendScope(params, query);
+  params.set("field", query.field);
+  appendOptional(params, "entity_type", query.entityType);
+  appendOptional(params, "actor_type", query.actorType);
+  appendOptional(params, "q", query.q);
+  appendOptional(params, "cursor", query.cursor);
+  appendOptional(params, "limit", query.limit);
+  return params;
+}
+
+export function buildAuditOptionsParams(query: CollabAuditOptionsQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  appendScope(params, query);
+  params.set("field", "actor");
+  appendOptional(params, "actor_type", query.actorType);
+  appendOptional(params, "q", query.q);
+  appendOptional(params, "cursor", query.cursor);
+  appendOptional(params, "limit", query.limit);
+  return params;
+}
+
+export function buildContextOptionsParams(query: CollabContextOptionsQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  appendScope(params, query);
+  appendOptional(params, "as_of", query.asOf);
+  appendOptional(params, "q", query.q);
+  appendOptional(params, "cursor", query.cursor);
+  appendOptional(params, "limit", query.limit);
   return params;
 }
 
@@ -240,6 +332,39 @@ export const collabApi = {
       truncated: headers.get("x-export-truncated")?.trim().toLowerCase() === "true",
       traceId: headers.get("x-trace-id"),
     };
+  },
+
+  async listEventOptions(
+    query: CollabEventOptionsQuery,
+    options?: CollabRequestOptions,
+  ): Promise<CollabOptionsPage> {
+    const path = withQuery(`${COLLAB_API_BASE}/events/options`, buildEventOptionsParams(query));
+    const raw = await api.request(path, options?.signal ? { signal: options.signal } : undefined);
+    return parseWithFallback(raw, CollabOptionsEnvelopeSchema, EMPTY_OPTIONS_PAGE, {
+      endpoint: "GET /api/collab/v1/events/options",
+    });
+  },
+
+  async listAuditOptions(
+    query: CollabAuditOptionsQuery,
+    options?: CollabRequestOptions,
+  ): Promise<CollabOptionsPage> {
+    const path = withQuery(`${COLLAB_API_BASE}/audit/options`, buildAuditOptionsParams(query));
+    const raw = await api.request(path, options?.signal ? { signal: options.signal } : undefined);
+    return parseWithFallback(raw, CollabOptionsEnvelopeSchema, EMPTY_OPTIONS_PAGE, {
+      endpoint: "GET /api/collab/v1/audit/options",
+    });
+  },
+
+  async listContextOptions(
+    query: CollabContextOptionsQuery,
+    options?: CollabRequestOptions,
+  ): Promise<CollabOptionsPage> {
+    const path = withQuery(`${COLLAB_API_BASE}/context/options`, buildContextOptionsParams(query));
+    const raw = await api.request(path, options?.signal ? { signal: options.signal } : undefined);
+    return parseWithFallback(raw, CollabOptionsEnvelopeSchema, EMPTY_OPTIONS_PAGE, {
+      endpoint: "GET /api/collab/v1/context/options",
+    });
   },
 
   async getContext(query: CollabContextQuery = {}, options?: CollabRequestOptions): Promise<CollabContextPack> {

@@ -7,7 +7,6 @@ import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/a
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
-import { Textarea } from "@multica/ui/components/ui/textarea";
 import { collabErrorInfo } from "@multica/core/collab/t10/errors";
 import { useCreateRequirement } from "@multica/core/collab/t10/mutations";
 import {
@@ -32,6 +31,12 @@ import {
 } from "@multica/core/collab/t10/validation";
 import { useT } from "../../i18n";
 import {
+  EntityPicker,
+  OpenCombobox,
+  TypedField,
+  coerceTypedFieldValue,
+} from "../pickers";
+import {
   CollabEmpty,
   CollabErrorNotice,
   CollabLink,
@@ -41,7 +46,6 @@ import {
   CollabShell,
   FieldError,
   InlineSpinner,
-  NativeSelect,
   RequirementStateBadge,
   ScopeFields,
   useCollabErrorKey,
@@ -90,18 +94,13 @@ function AutoScopedCreatePage({
   return <CollabRequirementCreateBody initialScope={scope} onCreated={onCreated} />;
 }
 
-function isSelectField(type: string): boolean {
-  return (
-    type === "select" ||
-    type === "enum" ||
-    type === "radio" ||
-    type === "single_select"
-  );
-}
-
-function isTextareaField(type: string): boolean {
-  return type === "textarea" || type === "long_text" || type === "text_long";
-}
+const PRIORITY_SUGGESTIONS = [
+  { value: "urgent", label: "Urgent" },
+  { value: "high", label: "High" },
+  { value: "medium", label: "Medium" },
+  { value: "low", label: "Low" },
+  { value: "none", label: "None" },
+];
 
 export function CollabRequirementCreateBody({
   initialScope,
@@ -123,8 +122,8 @@ export function CollabRequirementCreateBody({
   const [title, setTitle] = React.useState("");
   const [owner, setOwner] = React.useState("");
   const [priority, setPriority] = React.useState("");
-  const [values, setValues] = React.useState<Record<string, string>>({});
-  const [roleValues, setRoleValues] = React.useState<Record<string, string>>({});
+  const [values, setValues] = React.useState<Record<string, unknown>>({});
+  const [roleValues, setRoleValues] = React.useState<Record<string, string[]>>({});
   const [issues, setIssues] = React.useState<ValidationIssueMap>({});
   const [serverFieldErrors, setServerFieldErrors] = React.useState<Record<string, string>>({});
   const [submitError, setSubmitError] = React.useState<unknown>(null);
@@ -132,6 +131,15 @@ export function CollabRequirementCreateBody({
 
   const ctx = useCollabScopeContext(scope);
   const scopeValid = isScopeValid(scope);
+  const pickerScope = React.useMemo(
+    () => ({
+      kind: scope.kind,
+      tenantId: scope.tenant_id,
+      workspaceId: scope.workspace_id ?? "",
+      projectId: scope.project_id ?? "",
+    }),
+    [scope],
+  );
 
   const templatesQuery = useQuery({
     ...collabTemplatesOptions({ scope, ctx }),
@@ -173,8 +181,14 @@ export function CollabRequirementCreateBody({
       priority.trim() !== "" ||
       type.trim() !== "" ||
       templateId !== "" ||
-      Object.values(values).some((value) => value.trim() !== "") ||
-      Object.values(roleValues).some((value) => value.trim() !== ""));
+      Object.values(values).some(
+        (value) =>
+          value !== undefined &&
+          value !== null &&
+          value !== "" &&
+          (!Array.isArray(value) || value.length > 0),
+      ) ||
+      Object.values(roleValues).some((value) => value.length > 0));
 
   React.useEffect(() => {
     if (!dirty) return;
@@ -221,13 +235,8 @@ export function CollabRequirementCreateBody({
   function buildValues(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const field of template?.fields ?? []) {
-      const raw = values[field.key];
-      if (raw === undefined || raw.trim() === "") continue;
-      const trimmed = raw.trim();
-      out[field.key] =
-        field.type === "number" && Number.isFinite(Number(trimmed))
-          ? Number(trimmed)
-          : trimmed;
+      const coerced = coerceTypedFieldValue(field.type, values[field.key]);
+      if (coerced.include) out[field.key] = coerced.value;
     }
     return out;
   }
@@ -235,12 +244,7 @@ export function CollabRequirementCreateBody({
   function buildRoles(): RoleAssignmentInput[] {
     const out: RoleAssignmentInput[] = [];
     for (const role of template?.roles ?? []) {
-      const raw = (roleValues[role.role] ?? "").trim();
-      if (!raw) continue;
-      const users = raw
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean);
+      const users = (roleValues[role.role] ?? []).map((id) => id.trim()).filter(Boolean);
       if (users.length > 0) out.push({ role: role.role, users });
     }
     return out;
@@ -423,22 +427,27 @@ export function CollabRequirementCreateBody({
                       *
                     </span>
                   </Label>
-                  <NativeSelect
+                  <EntityPicker
                     id="collab-create-template"
-                    value={templateId}
+                    idPrefix="collab-create-template-picker"
+                    kind="template"
+                    scope={pickerScope}
+                    workspaceId={scope.workspace_id ?? null}
+                    filters={{ view: "effective" }}
+                    value={
+                      templateId ? { kind: "template", id: templateId } : null
+                    }
                     disabled={pending}
+                    required
+                    aria-label={t(($) => $.create.template)}
                     aria-invalid={issues.template ? true : undefined}
-                    onChange={(event) => selectTemplate(event.target.value)}
-                  >
-                    <option value="">
-                      {t(($) => $.create.templatePlaceholder)}
-                    </option>
-                    {templates.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name || item.type || item.id}
-                      </option>
-                    ))}
-                  </NativeSelect>
+                    placeholder={t(($) => $.create.templatePlaceholder)}
+                    onChange={(next) => {
+                      const id = Array.isArray(next) ? next[0]?.id : next?.id;
+                      selectTemplate(id ?? "");
+                      clearField("template");
+                    }}
+                  />
                   <FieldError message={errorFor("template")} />
                   {template?.description ? (
                     <p className="text-caption text-muted-foreground">
@@ -488,8 +497,11 @@ export function CollabRequirementCreateBody({
                         id="collab-create-type"
                         value={type}
                         disabled={pending}
+                        readOnly={!!template?.type}
+                        aria-readonly={template?.type ? true : undefined}
                         aria-invalid={errorFor("type") ? true : undefined}
                         onChange={(event) => {
+                          if (template?.type) return;
                           setType(event.target.value);
                           clearField("type");
                         }}
@@ -500,13 +512,16 @@ export function CollabRequirementCreateBody({
                       <Label htmlFor="collab-create-priority">
                         {t(($) => $.create.priorityField)}
                       </Label>
-                      <Input
+                      <OpenCombobox
                         id="collab-create-priority"
+                        idPrefix="collab-create-priority-picker"
                         value={priority}
+                        options={PRIORITY_SUGGESTIONS}
                         disabled={pending}
+                        aria-label={t(($) => $.create.priorityField)}
                         aria-invalid={errorFor("priority") ? true : undefined}
-                        onChange={(event) => {
-                          setPriority(event.target.value);
+                        onChange={(next) => {
+                          setPriority(typeof next === "string" ? next : next[0] ?? "");
                           clearField("priority");
                         }}
                       />
@@ -516,13 +531,20 @@ export function CollabRequirementCreateBody({
                       <Label htmlFor="collab-create-owner">
                         {t(($) => $.create.ownerField)}
                       </Label>
-                      <Input
+                      <EntityPicker
                         id="collab-create-owner"
-                        value={owner}
+                        idPrefix="collab-create-owner-picker"
+                        kind="user"
+                        scope={pickerScope}
+                        workspaceId={scope.workspace_id ?? null}
+                        value={owner ? { kind: "user", id: owner } : null}
                         disabled={pending}
+                        clearable
+                        aria-label={t(($) => $.create.ownerField)}
                         aria-invalid={errorFor("owner") ? true : undefined}
-                        onChange={(event) => {
-                          setOwner(event.target.value);
+                        onChange={(next) => {
+                          const id = Array.isArray(next) ? next[0]?.id : next?.id;
+                          setOwner(id ?? "");
                           clearField("owner");
                         }}
                       />
@@ -536,79 +558,25 @@ export function CollabRequirementCreateBody({
                     <div className="grid gap-3 md:grid-cols-2">
                       {template!.fields.map((field: TemplateField) => {
                         const fieldKey = `fields.${field.key}`;
-                        const inputId = `collab-create-field-${field.key}`;
-                        const value = values[field.key] ?? "";
-                        const error = errorFor(fieldKey);
                         return (
-                          <div
+                          <TypedField
                             key={field.key}
-                            className={
-                              isTextareaField(field.type)
-                                ? "flex flex-col gap-1.5 md:col-span-2"
-                                : "flex flex-col gap-1.5"
-                            }
-                          >
-                            <Label htmlFor={inputId}>
-                              {field.label || field.key}
-                              {field.required ? (
-                                <span aria-hidden="true" className="text-destructive">
-                                  *
-                                </span>
-                              ) : null}
-                            </Label>
-                            {isSelectField(field.type) && field.options.length > 0 ? (
-                              <NativeSelect
-                                id={inputId}
-                                value={value}
-                                disabled={pending}
-                                aria-invalid={error ? true : undefined}
-                                onChange={(event) => {
-                                  setValues((current) => ({
-                                    ...current,
-                                    [field.key]: event.target.value,
-                                  }));
-                                  clearField(fieldKey);
-                                }}
-                              >
-                                <option value="">{t(($) => $.common.selectPlaceholder)}</option>
-                                {field.options.map((option) => (
-                                  <option key={option.value} value={option.value}>
-                                    {option.label || option.value}
-                                  </option>
-                                ))}
-                              </NativeSelect>
-                            ) : isTextareaField(field.type) ? (
-                              <Textarea
-                                id={inputId}
-                                value={value}
-                                disabled={pending}
-                                aria-invalid={error ? true : undefined}
-                                onChange={(event) => {
-                                  setValues((current) => ({
-                                    ...current,
-                                    [field.key]: event.target.value,
-                                  }));
-                                  clearField(fieldKey);
-                                }}
-                              />
-                            ) : (
-                              <Input
-                                id={inputId}
-                                value={value}
-                                disabled={pending}
-                                inputMode={field.type === "number" ? "decimal" : undefined}
-                                aria-invalid={error ? true : undefined}
-                                onChange={(event) => {
-                                  setValues((current) => ({
-                                    ...current,
-                                    [field.key]: event.target.value,
-                                  }));
-                                  clearField(fieldKey);
-                                }}
-                              />
-                            )}
-                            <FieldError message={error} />
-                          </div>
+                            id={`collab-create-field-${field.key}`}
+                            idPrefix={`collab-create-field-${field.key}`}
+                            field={field}
+                            value={values[field.key] ?? ""}
+                            disabled={pending}
+                            scope={pickerScope}
+                            workspaceId={scope.workspace_id ?? null}
+                            error={errorFor(fieldKey)}
+                            onChange={(value) => {
+                              setValues((current) => ({
+                                ...current,
+                                [field.key]: value,
+                              }));
+                              clearField(fieldKey);
+                            }}
+                          />
                         );
                       })}
                     </div>
@@ -635,16 +603,29 @@ export function CollabRequirementCreateBody({
                                 </span>
                               ) : null}
                             </Label>
-                            <Input
+                            <EntityPicker
                               id={inputId}
-                              value={roleValues[role.role] ?? ""}
+                              idPrefix={`collab-create-role-${role.role}-picker`}
+                              kind="user"
+                              multiple
+                              scope={pickerScope}
+                              workspaceId={scope.workspace_id ?? null}
+                              value={(roleValues[role.role] ?? []).map((id) => ({
+                                kind: "user",
+                                id,
+                              }))}
                               disabled={pending}
-                              placeholder={t(($) => $.create.assigneePlaceholder)}
+                              clearable
+                              required={role.required}
+                              aria-label={role.label || role.role}
                               aria-invalid={error ? true : undefined}
-                              onChange={(event) => {
+                              onChange={(next) => {
+                                const ids = (Array.isArray(next) ? next : next ? [next] : []).map(
+                                  (item) => item.id,
+                                );
                                 setRoleValues((current) => ({
                                   ...current,
-                                  [role.role]: event.target.value,
+                                  [role.role]: ids,
                                 }));
                                 clearField(roleKey);
                               }}

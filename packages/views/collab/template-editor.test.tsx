@@ -2,6 +2,7 @@ import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   validateTemplateConfig,
   type CollabTemplateConfig,
@@ -29,6 +30,47 @@ import {
   makeFeatureRecord,
 } from "./test-fixtures";
 
+const pickerFixtures = vi.hoisted(() => ({
+  options: [
+    {
+      kind: "user",
+      id: "00000000-0000-4000-8000-000000000001",
+      label: "QA User",
+      hint: "qa@example.test",
+    },
+    {
+      kind: "user",
+      id: "00000000-0000-4000-8000-000000000002",
+      label: "Owner User",
+      hint: "owner@example.test",
+    },
+  ] as Array<{ kind: string; id: string; label: string; hint?: string }>,
+}));
+
+vi.mock("@multica/core/collab/pickers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/collab/pickers")>();
+  const find = (kind: string, id: string) =>
+    pickerFixtures.options.find(
+      (item) => item.kind === kind && item.id.toLowerCase() === id.toLowerCase(),
+    ) ?? null;
+  return {
+    ...actual,
+    loadPickerPage: async (kind: string, input: { q?: string | null }) => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const items = pickerFixtures.options.filter(
+        (item) =>
+          item.kind === kind &&
+          (!q ||
+            item.label.toLowerCase().includes(q) ||
+            item.id.toLowerCase().includes(q) ||
+            (item.hint ?? "").toLowerCase().includes(q)),
+      );
+      return { items, nextCursor: null };
+    },
+    resolvePickerOption: async (kind: string, id: string) => find(kind, id),
+  };
+});
+
 function Harness({
   initial,
   readOnly,
@@ -49,6 +91,10 @@ function Harness({
   onNewVersion?: () => void;
 }) {
   const [editor, setEditor] = React.useState(initial);
+  const qc = React.useMemo(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    [],
+  );
   const resolvedReadOnly = readOnly ?? !isEditorRecordEditable(initial);
   const issues = validateTemplateConfig(editor.draft);
   const dirty = isEditorDirty(editor);
@@ -59,7 +105,7 @@ function Harness({
     editor.mode === "new" || editor.mode === "override" || editor.mode === "version";
   const canSubmit = canUpdate && issues.length === 0 && (dirty || startsNewDraft);
   return (
-    <>
+    <QueryClientProvider client={qc}>
       <TemplateEditor
         editor={editor}
         scope={editor.draft.scope}
@@ -81,13 +127,32 @@ function Harness({
         onNewVersion={onNewVersion}
       />
       <pre data-testid="draft">{JSON.stringify(editor.draft)}</pre>
-    </>
+    </QueryClientProvider>
   );
 }
 
 function draft(): CollabTemplateConfig {
   const node = screen.getByTestId("draft");
   return JSON.parse(node.textContent ?? "{}") as CollabTemplateConfig;
+}
+
+async function addComboValue(
+  user: ReturnType<typeof userEvent.setup>,
+  combobox: HTMLElement,
+  value: string,
+) {
+  await user.type(combobox, value);
+  await user.keyboard("{Enter}");
+  await user.keyboard("{Escape}");
+}
+
+async function chooseUser(
+  user: ReturnType<typeof userEvent.setup>,
+  picker: HTMLElement,
+  name: RegExp | string = /QA User/,
+) {
+  await user.click(picker);
+  await user.click(await screen.findByRole("option", { name }));
 }
 
 function renderEditor(
@@ -475,7 +540,8 @@ describe("TemplateEditor states and transition matrix tabs", () => {
     expect(screen.getAllByRole("combobox", { name: "To state" })[0]).toHaveTextContent("Clarifying");
     expect(screen.getAllByRole("switch", { name: "Comment required" })[0]).toBeChecked();
     expect(screen.getAllByRole("switch", { name: "Handover required" })[0]).toBeChecked();
-    expect(screen.getAllByLabelText("Receiver roles")[0]).toHaveValue("pm");
+    expect(screen.getAllByLabelText("Receiver roles")[0]).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Remove pm" })).toBeInTheDocument();
     const receiverKinds = screen.getByRole("group", { name: "Receiver kinds" });
     expect(within(receiverKinds).getByRole("checkbox", { name: "User" })).toBeChecked();
     expect(within(receiverKinds).getByRole("checkbox", { name: "Agent" })).not.toBeChecked();
@@ -483,12 +549,14 @@ describe("TemplateEditor states and transition matrix tabs", () => {
     fireEvent.change(screen.getAllByLabelText("Transition label")[0]!, {
       target: { value: "Clarify request" },
     });
-    fireEvent.change(screen.getAllByLabelText("Receiver roles")[0]!, {
-      target: { value: "qa, tech_lead" },
-    });
-    fireEvent.change(screen.getAllByLabelText("Receiver user IDs")[0]!, {
-      target: { value: QA_USER_ID },
-    });
+    await user.click(screen.getByRole("button", { name: "Remove pm" }));
+    const receiverRoles = screen.getAllByLabelText("Receiver roles")[0]!;
+    await addComboValue(user, receiverRoles, "qa");
+    await addComboValue(user, receiverRoles, "tech_lead");
+    await chooseUser(
+      user,
+      screen.getByRole("combobox", { name: "Receiver user IDs" }),
+    );
     await user.click(within(receiverKinds).getByRole("checkbox", { name: "Agent" }));
     await user.click(within(receiverKinds).getByRole("checkbox", { name: "User" }));
     expect(draft().edges[0]).toMatchObject({
@@ -557,9 +625,12 @@ describe("TemplateEditor states and transition matrix tabs", () => {
 
   it("adds transitions with validation errors and validates receiver scope values", async () => {
     const user = userEvent.setup();
-    renderEditor(ownDraftEditor());
+    const initial = ownDraftEditor();
+    initial.draft.edges[0]!.receiver_scope!.user_ids = ["u-1"];
+    renderEditor(initial);
     await user.click(screen.getByRole("tab", { name: /Transitions/ }));
     await screen.findByText("Transition matrix");
+    expect(screen.getByText(/must be a canonical UUID/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Add transition" }));
     expect(screen.getByText("Choose a from state.")).toBeInTheDocument();
@@ -568,18 +639,28 @@ describe("TemplateEditor states and transition matrix tabs", () => {
     await user.click(screen.getByRole("button", { name: "Remove transition 10 → 10" }));
     await waitFor(() => expect(screen.queryByText("Choose a from state.")).toBeNull());
 
-    // Clear receiver scope kinds on the handover edge and set an invalid role/id.
+    // Clear receiver scope kinds on the handover edge and set an invalid role,
+    // then replace a legacy invalid user id through the scoped user picker.
     const receiverKinds = screen.getByRole("group", { name: "Receiver kinds" });
     await user.click(within(receiverKinds).getByRole("checkbox", { name: "User" }));
     expect(screen.getByText(/needs at least one receiver kind/)).toBeInTheDocument();
-    fireEvent.change(screen.getAllByLabelText("Receiver roles")[0]!, {
-      target: { value: "Bad Role" },
-    });
-    fireEvent.change(screen.getAllByLabelText("Receiver user IDs")[0]!, {
-      target: { value: "u-1" },
-    });
+    await addComboValue(
+      user,
+      screen.getAllByLabelText("Receiver roles")[0]!,
+      "Bad Role",
+    );
     expect(screen.getByText(/is invalid\./)).toBeInTheDocument();
-    expect(screen.getByText(/must be a canonical UUID/)).toBeInTheDocument();
+    await user.click(
+      await screen.findByRole("button", { name: "Remove Unavailable" }),
+    );
+    await chooseUser(
+      user,
+      screen.getByRole("combobox", { name: "Receiver user IDs" }),
+    );
+    expect(draft().edges[0]!.receiver_scope?.user_ids).toEqual([QA_USER_ID]);
+    await waitFor(() =>
+      expect(screen.queryByText(/must be a canonical UUID/)).toBeNull(),
+    );
   }, 20000);
 });
 
@@ -605,19 +686,21 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     expect(screen.getByText("Field customer needs at least one option.")).toBeInTheDocument();
 
     const options = screen.getAllByLabelText("Options")[1]!;
-    fireEvent.change(options, { target: { value: "gold\nsilver" } });
+    await addComboValue(user, options, "gold");
+    await addComboValue(user, options, "silver");
     await user.click(screen.getAllByRole("switch", { name: "Default value" })[1]!);
     expect(draft().fields[1]!.default).toBe("gold");
     await user.click(screen.getAllByRole("combobox", { name: "Default value" })[1]!);
     await user.click(await screen.findByRole("option", { name: "silver" }));
     expect(draft().fields[1]!.default).toBe("silver");
 
-    fireEvent.change(options, { target: { value: "gold" } });
+    await user.click(screen.getByRole("button", { name: "Remove silver" }));
+    expect(draft().fields[1]!.options).toEqual(["gold"]);
     expect(
       screen.getByText("Default value for customer must be one of its configured options."),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
-    fireEvent.change(options, { target: { value: "gold\nsilver" } });
+    await addComboValue(user, options, "silver");
     await user.click(screen.getAllByRole("switch", { name: "Required" })[1]!);
     expect(draft().fields[1]).toMatchObject({
       key: "customer",
@@ -694,14 +777,48 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     expect(draft().fields[4]!.default).toBe("2026-02-28");
     // user
     await user.click(screen.getAllByRole("switch", { name: "Default value" })[6]!);
-    const userInput = screen.getAllByRole("textbox", { name: "Default value" })[1]!;
-    fireEvent.change(userInput, { target: { value: "nope" } });
+    const defaultComboboxes = screen.getAllByRole("combobox", { name: "Default value" });
+    const reviewerPicker = defaultComboboxes[defaultComboboxes.length - 1]!;
+    await chooseUser(user, reviewerPicker, /QA User/);
+    await waitFor(() =>
+      expect(within(reviewerPicker).getByText("QA User")).toBeInTheDocument(),
+    );
+    expect(draft().fields[5]!.default).toBe(QA_USER_ID);
+    expect(validateTemplateConfig(draft())).toEqual([]);
+  });
+
+  it("flags a stored invalid user default and lets the picker replace it", async () => {
+    const user = userEvent.setup();
+    const config = makeFeatureConfig(WORKSPACE_SCOPE);
+    config.fields = [
+      {
+        key: "reviewer",
+        label: "Reviewer",
+        type: "user",
+        required: false,
+        options: [],
+        default: "nope",
+      },
+    ];
+    const record = makeFeatureRecord("tpl-invalid-user", WORKSPACE_SCOPE, {
+      state: "draft",
+    });
+    record.fields = config.fields;
+    renderEditor(editorFromOwn(record, WORKSPACE_SCOPE));
+    await user.click(screen.getByRole("tab", { name: /Fields & required/ }));
+    await screen.findByRole("heading", { name: "Fields & required" });
     expect(
       screen.getByText("Default value for reviewer must be a valid user value."),
     ).toBeInTheDocument();
-    fireEvent.change(userInput, { target: { value: QA_USER_ID } });
-    expect(draft().fields[5]!.default).toBe(QA_USER_ID);
-    expect(validateTemplateConfig(draft())).toEqual([]);
+
+    const picker = screen.getByRole("combobox", { name: "Default value" });
+    await chooseUser(user, picker, /QA User/);
+    expect(draft().fields[0]!.default).toBe(QA_USER_ID);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Default value for reviewer must be a valid user value."),
+      ).toBeNull(),
+    );
   });
 
   it("configures stage gates independently from states", async () => {
@@ -711,7 +828,9 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     expect(await screen.findByRole("heading", { name: "Stage gates" })).toBeInTheDocument();
     expect(screen.getAllByLabelText("Stage identifier")[0]).toHaveValue("to_baseline_confirm");
     expect(screen.getAllByLabelText("Gate name")[0]).toHaveValue("Baseline check");
-    expect(screen.getAllByLabelText("Check roles")[0]).toHaveValue("pm, architect");
+    expect(screen.getAllByLabelText("Check roles")[0]).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Remove pm" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove architect" })).toBeInTheDocument();
     expect(screen.getAllByRole("switch", { name: "Enabled" })[0]).toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "Add stage gate" }));
@@ -734,9 +853,9 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     fireEvent.change(screen.getAllByLabelText("Gate name")[1]!, {
       target: { value: "Design gate" },
     });
-    fireEvent.change(screen.getAllByLabelText("Check roles")[1]!, {
-      target: { value: "tech_lead, qa" },
-    });
+    const gateRoles = screen.getAllByLabelText("Check roles")[1]!;
+    await addComboValue(user, gateRoles, "tech_lead");
+    await addComboValue(user, gateRoles, "qa");
     await user.click(screen.getAllByRole("combobox", { name: "Countersign mode" })[1]!);
     await user.click(await screen.findByRole("option", { name: "Any one approves" }));
     await user.click(screen.getAllByRole("combobox", { name: "Return target" })[1]!);
@@ -775,7 +894,11 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     await user.click(screen.getByRole("tab", { name: "Acceptances" }));
     expect(await screen.findByText("Acceptance stages")).toBeInTheDocument();
     expect(screen.getAllByLabelText("Acceptance key")[0]).toHaveValue("qa");
-    expect(screen.getAllByLabelText("Named verifiers")[0]).toHaveValue(QA_USER_ID);
+    const existingVerifiers = screen.getAllByLabelText("Named verifiers")[0]!;
+    await waitFor(() =>
+      expect(within(existingVerifiers).getByText("QA User")).toBeInTheDocument(),
+    );
+    expect(existingVerifiers).not.toHaveTextContent(QA_USER_ID);
     expect(screen.getAllByRole("combobox", { name: "Return target" })[0]).toHaveTextContent(
       "to_baseline_confirm",
     );
@@ -796,16 +919,16 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     expect(
       screen.getByText(/User final confirmation is a separate record that can be created or confirmed only after/),
     ).toBeInTheDocument();
-    fireEvent.change(screen.getAllByLabelText("Verification roles")[1]!, {
-      target: { value: "user" },
-    });
-    fireEvent.change(screen.getAllByLabelText("Named verifiers")[1]!, {
-      target: { value: "u-owner" },
-    });
-    expect(screen.getByText(/has invalid named verifier u-owner/)).toBeInTheDocument();
-    fireEvent.change(screen.getAllByLabelText("Named verifiers")[1]!, {
-      target: { value: QA_USER_ID },
-    });
+    await addComboValue(
+      user,
+      screen.getAllByLabelText("Verification roles")[1]!,
+      "user",
+    );
+    await chooseUser(
+      user,
+      screen.getAllByRole("combobox", { name: "Named verifiers" })[1]!,
+      /QA User/,
+    );
     expect(screen.getAllByText(/needs acceptance criteria/).length).toBeGreaterThan(0);
     fireEvent.change(screen.getAllByLabelText("Acceptance criteria")[1]!, {
       target: { value: "Owner confirms delivery" },

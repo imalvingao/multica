@@ -13,7 +13,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@multica/ui/components/ui/dialog";
-import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
 import {
   Select,
@@ -47,8 +46,10 @@ import {
   type CollabBinding,
   type CollabScope,
 } from "@multica/core/collab/t04/schema";
+import type { PickerLoadInput, PickerOption } from "@multica/core/collab/pickers";
 import { AppLink } from "../../navigation";
 import { useT } from "../../i18n";
+import { EntityPicker, OpenCombobox } from "../pickers";
 import { useCollabViewContext } from "./context";
 import {
   CollabCancelButton,
@@ -63,6 +64,8 @@ import {
   CollabScopeSelect,
   CollabValidation,
   defaultScopeChoice,
+  toCollabPickerScope,
+  useCollabRoleSuggestions,
   type ScopeChoice,
 } from "./shared";
 
@@ -98,9 +101,14 @@ export function CollabBindingsPage() {
   const [filterChoice, setFilterChoice] = React.useState<ScopeChoice>(() =>
     defaultScopeChoice("workspace"),
   );
-  const filterScope = ctx.buildScope(filterChoice.kind, filterChoice.projectId);
+  const filterScope = ctx.buildScope(
+    filterChoice.kind,
+    filterChoice.projectId,
+    filterChoice.workspaceId,
+  );
   const filterWaitingForWorkspace =
-    !ctx.tenantId || (filterChoice.kind !== "tenant" && !ctx.workspaceId);
+    !ctx.tenantId ||
+    (filterChoice.kind !== "tenant" && !(filterChoice.workspaceId || ctx.workspaceId));
   const filterMissingProject =
     filterChoice.kind === "project" && Boolean(ctx.workspaceId) && !filterChoice.projectId;
 
@@ -129,7 +137,11 @@ export function CollabBindingsPage() {
   const [createRoleError, setCreateRoleError] = React.useState<string | null>(null);
   const [createError, setCreateError] = React.useState<unknown>(null);
 
-  const createScope = ctx.buildScope(createScopeChoice.kind, createScopeChoice.projectId);
+  const createScope = ctx.buildScope(
+    createScopeChoice.kind,
+    createScopeChoice.projectId,
+    createScopeChoice.workspaceId,
+  );
   const createCoveringScopes = React.useMemo(
     () => coveringScopesFor(createScope),
     [createScope],
@@ -157,6 +169,36 @@ export function CollabBindingsPage() {
     }
     return options;
   }, [createOrgQueries]);
+
+  const loadOrgPicker = React.useCallback(
+    async (input: PickerLoadInput) => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const items: PickerOption[] = createOrgOptions
+        .filter(
+          (org) =>
+            !q ||
+            (org.name || org.id).toLowerCase().includes(q) ||
+            org.id.toLowerCase().includes(q),
+        )
+        .map((org) => ({
+          kind: "org",
+          id: org.id,
+          label: org.name || org.id,
+          hint: org.id.slice(0, 8),
+        }));
+      return { items, nextCursor: null };
+    },
+    [createOrgOptions],
+  );
+  const resolveOrgPicker = React.useCallback(
+    async (id: string) => {
+      const found = createOrgOptions.find((org) => org.id === id);
+      return found
+        ? { kind: "org", id: found.id, label: found.name || found.id, hint: found.id.slice(0, 8) }
+        : null;
+    },
+    [createOrgOptions],
+  );
 
   // T-04a BindingView has no org_name; resolve names from organization records.
   const missingOrgIds = React.useMemo(
@@ -204,13 +246,29 @@ export function CollabBindingsPage() {
     label: t(($) => $.mode[mode]),
   }));
 
-  const orgItems = createOrgOptions.map((org) => ({
-    value: org.id,
-    label: org.name || org.id,
-  }));
+  const createRoleSuggestions = useCollabRoleSuggestions(
+    ctx,
+    createScope,
+    [createRole, editRole, ...bindings.map((binding) => binding.role)],
+    createOpen,
+  );
+  const editRoleSuggestions = useCollabRoleSuggestions(
+    ctx,
+    editTarget?.scope,
+    [createRole, editRole, ...bindings.map((binding) => binding.role)],
+    Boolean(editTarget),
+  );
+  const roleSuggestions = React.useMemo(
+    () => Array.from(new Set([...createRoleSuggestions, ...editRoleSuggestions])),
+    [createRoleSuggestions, editRoleSuggestions],
+  );
 
   const openCreate = () => {
-    setCreateScopeChoice({ kind: filterChoice.kind, projectId: filterChoice.projectId });
+    setCreateScopeChoice({
+      kind: filterChoice.kind,
+      workspaceId: filterChoice.workspaceId ?? null,
+      projectId: filterChoice.projectId,
+    });
     setCreateOrg("");
     setCreateRole("");
     setCreateMode("all");
@@ -334,7 +392,8 @@ export function CollabBindingsPage() {
         <CollabScopeSelect
           value={filterChoice}
           onChange={setFilterChoice}
-          projects={ctx.projects}
+          tenantId={ctx.tenantId}
+          workspaceId={ctx.workspaceId}
           idPrefix="collab-bindings-filter"
           disabled={!ctx.tenantId}
         />
@@ -438,36 +497,32 @@ export function CollabBindingsPage() {
                 setCreateScopeError(null);
                 setCreateOrgError(null);
               }}
-              projects={ctx.projects}
+              tenantId={ctx.tenantId}
+              workspaceId={ctx.workspaceId}
               idPrefix="collab-binding-create-scope"
             />
             <CollabValidation message={createScopeError} />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-binding-create-org">{t(($) => $.bindings.orgLabel)}</Label>
-              <Select
-                items={orgItems}
-                value={createOrg}
-                onValueChange={(next) => {
-                  setCreateOrg(String(next ?? ""));
+              <EntityPicker
+                key={createOrgsLoading ? "org-picker-loading" : "org-picker-ready"}
+                id="collab-binding-create-org"
+                idPrefix="collab-binding-create-org"
+                kind="org"
+                scope={createScope ? toCollabPickerScope(createScope) : null}
+                filters={createScope ? { state: "all" } : undefined}
+                value={createOrg ? { kind: "org", id: createOrg } : null}
+                onChange={(next) => {
+                  const picked = Array.isArray(next) ? next[0] : next;
+                  setCreateOrg(picked?.id ?? "");
                   setCreateOrgError(null);
                 }}
+                load={loadOrgPicker}
+                resolve={resolveOrgPicker}
                 disabled={!createScope || createOrgsLoading || createOrgOptions.length === 0}
-              >
-                <SelectTrigger
-                  id="collab-binding-create-org"
-                  aria-label={t(($) => $.bindings.orgLabel)}
-                  className="w-full"
-                >
-                  <SelectValue placeholder={t(($) => $.bindings.orgPlaceholder)} />
-                </SelectTrigger>
-                <SelectContent>
-                  {orgItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                aria-label={t(($) => $.bindings.orgLabel)}
+                placeholder={t(($) => $.bindings.orgPlaceholder)}
+              />
               {createScope && !createOrgsLoading && !createOrgsError && createOrgOptions.length === 0 ? (
                 <p className="text-caption text-muted-foreground">
                   {t(($) => $.bindings.noOrgs)}
@@ -482,13 +537,14 @@ export function CollabBindingsPage() {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-binding-create-role">{t(($) => $.bindings.roleLabel)}</Label>
-              <Input
+              <OpenCombobox
                 id="collab-binding-create-role"
                 aria-label={t(($) => $.bindings.roleLabel)}
                 placeholder={t(($) => $.bindings.rolePlaceholder)}
                 value={createRole}
-                onChange={(event) => {
-                  setCreateRole(event.target.value);
+                options={roleSuggestions}
+                onChange={(next) => {
+                  setCreateRole(typeof next === "string" ? next : next[0] ?? "");
                   setCreateRoleError(null);
                 }}
               />
@@ -559,13 +615,14 @@ export function CollabBindingsPage() {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-binding-edit-role">{t(($) => $.bindings.roleLabel)}</Label>
-              <Input
+              <OpenCombobox
                 id="collab-binding-edit-role"
                 aria-label={t(($) => $.bindings.roleLabel)}
                 placeholder={t(($) => $.bindings.rolePlaceholder)}
                 value={editRole}
-                onChange={(event) => {
-                  setEditRole(event.target.value);
+                options={roleSuggestions}
+                onChange={(next) => {
+                  setEditRole(typeof next === "string" ? next : next[0] ?? "");
                   setEditRoleError(null);
                 }}
               />

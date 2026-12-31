@@ -336,11 +336,12 @@ describe("CollabRequirementIntegrationPage draft guards", () => {
     await user.click(await screen.findByRole("button", { name: "Add role" }));
     const roleInputs = screen.getAllByLabelText("Role");
     await user.type(roleInputs[roleInputs.length - 1]!, "approver");
+    await user.keyboard("{Enter}");
     clickTab("Details");
     expect(await screen.findByText("Discard unsaved changes and switch?")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Keep editing" }));
     expect(activeTab("Roles")).toHaveAttribute("aria-selected", "true");
-    expect(screen.getAllByLabelText("Role").at(-1)).toHaveValue("approver");
+    expect(screen.getByText("approver")).toBeInTheDocument();
 
     clickTab("Details");
     await user.click(await screen.findByRole("button", { name: "Discard and switch" }));

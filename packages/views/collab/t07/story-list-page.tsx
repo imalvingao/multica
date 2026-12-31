@@ -7,7 +7,6 @@ import { ChevronLeft, ChevronRight, Plus, RefreshCw } from "@multica/ui/icons";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import { Card, CardContent } from "@multica/ui/components/ui/card";
-import { Input } from "@multica/ui/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -39,6 +38,8 @@ import {
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
 import { ActorPicker } from "./actor-picker";
+import { EntityRefLabel, OpenCombobox, pickerScopeFromCollab } from "../pickers";
+import { exactPickerId } from "@multica/core/collab/pickers";
 
 const PAGE_SIZE = 20;
 
@@ -101,6 +102,28 @@ export function StoryListPage() {
   const createStory = useCreateStory(ctx);
 
   const items = stories.data?.items ?? [];
+  const stateSuggestions = React.useMemo(() => {
+    const out = new Set<string>();
+    if (stateDraft.trim()) out.add(stateDraft.trim());
+    if (stateFilter) out.add(stateFilter);
+    for (const item of items) {
+      if (item.state) out.add(item.state);
+    }
+    return [...out];
+  }, [items, stateDraft, stateFilter]);
+  const createScope = React.useMemo(() => {
+    if (!baseCtx.tenantId || !wsId) return null;
+    return {
+      kind: "workspace" as const,
+      tenant_id: baseCtx.tenantId,
+      workspace_id: wsId,
+      project_id: null,
+    };
+  }, [baseCtx.tenantId, wsId]);
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromCollab(createScope),
+    [createScope],
+  );
   const canCreate = stories.isSuccess && !!baseCtx.tenantId && !!wsId;
   const nextCursor = stories.data?.next_cursor ?? null;
   const filtersActive = typeFilter !== "all" || ownerFilter.length > 0 || stateFilter.length > 0;
@@ -213,6 +236,7 @@ export function StoryListPage() {
                   onChange={setOwnerDraft}
                   allowClear
                   placeholder={t(($) => $.filters.ownerPlaceholder)}
+                  aria-label={t(($) => $.filters.owner)}
                 />
               </div>
               <div className="flex flex-col gap-1">
@@ -222,13 +246,18 @@ export function StoryListPage() {
                 >
                   {t(($) => $.filters.state)}
                 </label>
-                <Input
-                  id="collab-story-state-filter"
-                  className="w-40"
-                  value={stateDraft}
-                  onChange={(event) => setStateDraft(event.target.value)}
-                  placeholder={t(($) => $.filters.statePlaceholder)}
-                />
+                <div className="w-44">
+                  <OpenCombobox
+                    id="collab-story-state-filter"
+                    value={stateDraft}
+                    onChange={(next) =>
+                      setStateDraft(Array.isArray(next) ? next[0] ?? "" : next)
+                    }
+                    options={stateSuggestions}
+                    placeholder={t(($) => $.filters.statePlaceholder)}
+                    aria-label={t(($) => $.filters.state)}
+                  />
+                </div>
               </div>
               <Button
                 type="submit"
@@ -323,8 +352,20 @@ export function StoryListPage() {
                   <TableCell className="max-w-48 overflow-hidden">
                     <OwnerLabel owner={storyOwner(story)} />
                   </TableCell>
-                  <TableCell className="max-w-48 truncate font-mono text-caption">
-                    {story.epic || story.epic_id || "—"}
+                  <TableCell className="max-w-48 truncate text-caption">
+                    {(() => {
+                      const epicId =
+                        exactPickerId(story.epic_id) ?? exactPickerId(story.epic);
+                      if (!epicId) return story.epic || story.epic_id || "—";
+                      return (
+                        <EntityRefLabel
+                          kind="epic"
+                          id={epicId}
+                          scope={pickerScope}
+                          workspaceId={wsId}
+                        />
+                      );
+                    })()}
                   </TableCell>
                   <TableCell className="text-caption">{story.progress}%</TableCell>
                   <TableCell className="text-caption text-muted-foreground">
@@ -379,6 +420,7 @@ export function StoryListPage() {
         pending={createStory.isPending}
         error={createError}
         onSubmit={handleCreateSubmit}
+        scope={createScope}
       />
     </>
   );

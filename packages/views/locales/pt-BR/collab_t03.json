@@ -10,6 +10,7 @@
   },
   "common": {
     "loading": "Loading",
+    "unavailable": "Indisponível",
     "error_title": "Could not load data",
     "retry": "Retry",
     "reload": "Reload",
@@ -34,7 +35,7 @@
     "version": "v{{no}}",
     "baseline_version": "Baseline v{{no}}",
     "requirement_id": "Requirement ID",
-    "requirement_placeholder": "Enter a requirement ID",
+    "requirement_placeholder": "Pesquise por nome ou código, ou cole um ID completo",
     "open_requirement": "Open requirement",
     "open_baseline": "Open baseline",
     "open_change": "Open change",
@@ -50,7 +51,7 @@
     "one_per_line": "One item per line",
     "read_only": "Read-only",
     "no_requirement_selected": "Open a requirement to see this view",
-    "requirement_required": "Enter a requirement ID first",
+    "requirement_required": "Selecione um requisito primeiro",
     "confirmed": "Confirmed",
     "discard_title": "Discard unsaved changes?",
     "discard_description": "The form has unsaved changes. Closing now will lose them.",
@@ -414,5 +415,12 @@
     "change_closed": "Change request closed",
     "transitioned": "Requirement state updated",
     "latest_loaded": "Latest version loaded. Review the updated values and try again."
+  },
+  "rolesEditor": {
+    "role": "Papel",
+    "users": "Pessoas",
+    "usersPlaceholder": "Selecionar pessoas",
+    "addRole": "Adicionar papel",
+    "removeRole": "Remover papel"
   }
 }

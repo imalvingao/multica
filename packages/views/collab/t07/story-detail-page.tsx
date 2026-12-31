@@ -16,10 +16,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@multica/ui/components/ui/dialog";
-import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
-import { Textarea } from "@multica/ui/components/ui/textarea";
 import { collabStoryOptions } from "@multica/core/collab/t07/queries";
+import type { PickerScope } from "@multica/core/collab/pickers";
 import {
   useArchiveStory,
   useDispatchStory,
@@ -57,6 +56,17 @@ import {
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
 import { ActorPicker } from "./actor-picker";
+import {
+  EntityPicker,
+  EntityRefLabel,
+  OpenCombobox,
+  multiValue,
+  pickedId,
+  pickedIds,
+  pickerScopeFromCollab,
+  singleValue,
+} from "../pickers";
+import { exactPickerId } from "@multica/core/collab/pickers";
 
 function isExternalUrl(value: string | null | undefined): boolean {
   return !!value && /^https?:\/\//i.test(value.trim());
@@ -237,6 +247,19 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
     }),
     [baseCtx.tenantId, wsId],
   );
+  const formScope = React.useMemo(
+    () =>
+      baseCtx.tenantId
+        ? {
+            kind: wsId ? ("workspace" as const) : ("tenant" as const),
+            tenant_id: baseCtx.tenantId,
+            workspace_id: wsId || null,
+            project_id: null,
+          }
+        : null,
+    [baseCtx.tenantId, wsId],
+  );
+  const pickerScope = React.useMemo(() => pickerScopeFromCollab(formScope), [formScope]);
   const { push } = useNavigation();
   const detail = useQuery(collabStoryOptions(ctx, storyId));
   const updateStory = useUpdateStory(ctx, storyId);
@@ -489,7 +512,21 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.epic)}</dt>
-                  <dd className="truncate font-mono text-caption">{story.epic || story.epic_id || "—"}</dd>
+                  <dd className="truncate text-caption">
+                    {(() => {
+                      const epicId =
+                        exactPickerId(story.epic_id) ?? exactPickerId(story.epic);
+                      if (!epicId) return story.epic || story.epic_id || "—";
+                      return (
+                        <EntityRefLabel
+                          kind="epic"
+                          id={epicId}
+                          scope={pickerScope}
+                          workspaceId={wsId}
+                        />
+                      );
+                    })()}
+                  </dd>
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.state)}</dt>
@@ -519,8 +556,22 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.baseline)}</dt>
-                  <dd className="truncate font-mono text-caption">
-                    {trace?.baseline_id || story.baseline_id || "—"}
+                  <dd className="truncate text-caption">
+                    {(() => {
+                      const baselineId =
+                        trace?.baseline_id || story.baseline_id || "";
+                      if (!baselineId) return "—";
+                      const resolved = exactPickerId(baselineId);
+                      if (!resolved) return baselineId;
+                      return (
+                        <EntityRefLabel
+                          kind="baseline"
+                          id={resolved}
+                          scope={pickerScope}
+                          workspaceId={wsId}
+                        />
+                      );
+                    })()}
                   </dd>
                 </div>
                 {story.stale && story.stale_reason ? (
@@ -549,7 +600,14 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                       key={`${ref}-${index}`}
                       className="flex flex-wrap items-center gap-2 rounded-card border border-border p-2"
                     >
-                      <span className="break-all font-mono text-caption">{ref}</span>
+                      <EntityRefLabel
+                        kind="solution"
+                        id={ref}
+                        scope={pickerScope}
+                        workspaceId={wsId}
+                        filters={story.epic_id ? { epicId: story.epic_id } : undefined}
+                        className="break-all text-caption"
+                      />
                       {story.stale ? (
                         <Badge variant="warning">{t(($) => $.reference.stale)}</Badge>
                       ) : null}
@@ -773,10 +831,13 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
           void detail.refetch();
         }}
         onSubmit={handleEditSubmit}
+        scope={formScope}
       />
 
       <LinkStoryDialog
         story={story}
+        workspaceId={wsId}
+        scope={pickerScope}
         mainIssue={mainIssue}
         iterationLink={iterationLink}
         releaseLink={releaseLink}
@@ -808,6 +869,8 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
 
       <DispatchStoryDialog
         story={story}
+        workspaceId={wsId}
+        scope={pickerScope}
         mainIssue={mainIssue}
         subIssues={subIssues}
         open={dispatchOpen}
@@ -867,6 +930,8 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
 
 function LinkStoryDialog({
   story,
+  workspaceId,
+  scope,
   mainIssue,
   iterationLink,
   releaseLink,
@@ -878,6 +943,8 @@ function LinkStoryDialog({
   onSubmit,
 }: {
   story: Story;
+  workspaceId: string;
+  scope: PickerScope | null;
   mainIssue: StoryLink | null;
   iterationLink: StoryLink | null;
   releaseLink: StoryLink | null;
@@ -951,32 +1018,44 @@ function LinkStoryDialog({
           {formError ? <p className="text-caption text-destructive" role="alert">{formError}</p> : null}
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-issue`}>{t(($) => $.linkForm.issue)}</Label>
-            <Input
+            <EntityPicker
               id={`${fieldId}-issue`}
-              value={issue}
-              onChange={(event) => setIssue(event.target.value)}
+              kind="issue"
+              workspaceId={workspaceId}
+              scope={scope}
+              value={singleValue("issue", issue || null)}
+              onChange={(next) => setIssue(pickedId(next))}
               placeholder={t(($) => $.linkForm.issuePlaceholder)}
               disabled={pending}
+              aria-label={t(($) => $.linkForm.issue)}
             />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-iteration`}>{t(($) => $.linkForm.iteration)}</Label>
-            <Input
+            <EntityPicker
               id={`${fieldId}-iteration`}
-              value={iteration}
-              onChange={(event) => setIteration(event.target.value)}
+              kind="iteration"
+              workspaceId={workspaceId}
+              scope={scope}
+              value={singleValue("iteration", iteration || null)}
+              onChange={(next) => setIteration(pickedId(next))}
               placeholder={t(($) => $.linkForm.iterationPlaceholder)}
               disabled={pending}
+              aria-label={t(($) => $.linkForm.iteration)}
             />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-release`}>{t(($) => $.linkForm.release)}</Label>
-            <Input
+            <EntityPicker
               id={`${fieldId}-release`}
-              value={release}
-              onChange={(event) => setRelease(event.target.value)}
+              kind="release"
+              workspaceId={workspaceId}
+              scope={scope}
+              value={singleValue("release", release || null)}
+              onChange={(next) => setRelease(pickedId(next))}
               placeholder={t(($) => $.linkForm.releasePlaceholder)}
               disabled={pending}
+              aria-label={t(($) => $.linkForm.release)}
             />
           </div>
           <label className="inline-flex w-fit items-center gap-2 text-body">
@@ -1009,6 +1088,8 @@ function LinkStoryDialog({
 
 function DispatchStoryDialog({
   story,
+  workspaceId,
+  scope,
   mainIssue,
   subIssues,
   open,
@@ -1019,6 +1100,8 @@ function DispatchStoryDialog({
   onSubmit,
 }: {
   story: Story;
+  workspaceId: string;
+  scope: PickerScope | null;
   mainIssue: StoryLink | null;
   subIssues: StoryLink[];
   open: boolean;
@@ -1104,37 +1187,57 @@ function DispatchStoryDialog({
               disabled={pending}
               allowClear
               placeholder={t(($) => $.actorPicker.placeholder)}
+              aria-label={t(($) => $.dispatchForm.assignee)}
             />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-stage`}>{t(($) => $.dispatchForm.stage)}</Label>
-            <Input
+            <OpenCombobox
               id={`${fieldId}-stage`}
               value={stage}
-              onChange={(event) => setStage(event.target.value)}
+              onChange={(next) =>
+                setStage(Array.isArray(next) ? next[0] ?? "" : next)
+              }
+              options={stage.trim() ? [stage.trim()] : []}
               placeholder={t(($) => $.dispatchForm.stagePlaceholder)}
               disabled={pending}
+              aria-label={t(($) => $.dispatchForm.stage)}
             />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-issue`}>{t(($) => $.dispatchForm.mainIssue)}</Label>
-            <Input
+            <EntityPicker
               id={`${fieldId}-issue`}
-              value={issue}
-              onChange={(event) => setIssue(event.target.value)}
+              kind="issue"
+              workspaceId={workspaceId}
+              scope={scope}
+              value={singleValue("issue", issue || null)}
+              onChange={(next) => setIssue(pickedId(next))}
               placeholder={t(($) => $.dispatchForm.mainIssuePlaceholder)}
               disabled={pending}
+              clearable={!mainIssue}
+              aria-label={t(($) => $.dispatchForm.mainIssue)}
             />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-sub-issues`}>{t(($) => $.dispatchForm.subIssues)}</Label>
-            <Textarea
+            <EntityPicker
               id={`${fieldId}-sub-issues`}
-              value={subIssueLines}
-              onChange={(event) => setSubIssueLines(event.target.value)}
+              kind="issue"
+              workspaceId={workspaceId}
+              scope={scope}
+              multiple
+              value={multiValue(
+                "issue",
+                subIssueLines
+                  .split(/\r?\n/)
+                  .map((line) => line.trim())
+                  .filter((line) => line.length > 0),
+              )}
+              onChange={(next) => setSubIssueLines(pickedIds(next).join("\n"))}
               placeholder={t(($) => $.dispatchForm.subIssuesPlaceholder)}
               disabled={pending}
-              rows={2}
+              aria-label={t(($) => $.dispatchForm.subIssues)}
             />
             <p className="text-caption text-muted-foreground">
               {t(($) => $.dispatchForm.subIssuesHint)}

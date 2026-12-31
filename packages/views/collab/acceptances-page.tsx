@@ -98,6 +98,17 @@ import {
   useCollabText,
 } from "./helpers";
 import { shortId } from "./gate-helpers";
+import {
+  EntityPicker,
+  OpenCombobox,
+  multiValue,
+  pickedId,
+  pickedIds,
+  pickerScopeFromIds,
+  singleValue,
+} from "./pickers";
+import { pickerSourceFingerprint } from "./pickers/fingerprint";
+import type { PickerLoadInput, PickerOption, PickerPage, PickerScope } from "@multica/core/collab/pickers";
 
 type LooseText = (key: string, options?: Record<string, unknown>) => string;
 type BadgeVariant = NonNullable<BadgeProps["variant"]>;
@@ -187,6 +198,10 @@ export function CollabAcceptancesPage({
     () => scopes.find((item) => item.kind === scopeKind) ?? scopes[0]!,
     [scopes, scopeKind],
   );
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromIds(tenantId, workspaceId, projectId),
+    [tenantId, workspaceId, projectId],
+  );
   const scopeKeyStr = `${scope.kind}:${scope.tenant_id}:${scope.workspace_id ?? ""}:${scope.project_id ?? ""}`;
   const scopeKeyRef = React.useRef(scopeKeyStr);
   scopeKeyRef.current = scopeKeyStr;
@@ -254,7 +269,7 @@ export function CollabAcceptancesPage({
 
   const flowEnabled = !!flowSubjectId && !permissionBlocked;
   const progressTemplatesQuery = useQuery(
-    collabTemplateListOptions(identity, scope, { enabled: flowEnabled }),
+    collabTemplateListOptions(identity, scope, { enabled: flowEnabled || createOpen }),
   );
   const progressGatesQuery = useQuery({
     ...collabGateListOptions(identity, scope, {
@@ -294,9 +309,10 @@ export function CollabAcceptancesPage({
     progressAcceptancesQuery.data,
   ]);
   const progressLoading =
-    progressGatesQuery.isLoading ||
-    progressAcceptancesQuery.isLoading ||
-    progressTemplatesQuery.isLoading;
+    flowEnabled &&
+    (progressGatesQuery.isLoading ||
+      progressAcceptancesQuery.isLoading ||
+      progressTemplatesQuery.isLoading);
   const progressError =
     progressGatesQuery.error ?? progressAcceptancesQuery.error ?? progressTemplatesQuery.error;
 
@@ -427,13 +443,53 @@ export function CollabAcceptancesPage({
     value: item.kind,
     label: text(`scopeLabel.${item.kind}`),
   }));
-  const projectPickerItems = [
-    { value: WORKSPACE_ONLY_PROJECT, label: t(($) => $.projectContextWorkspaceOnly) },
-    ...(projectOptions ?? []).map((project) => ({
-      value: project.id,
-      label: project.label,
-    })),
-  ];
+  const projectPickerOptions = React.useMemo<PickerOption[]>(
+    () =>
+      (projectOptions ?? []).map((project) => ({
+        kind: "project",
+        id: project.id,
+        label: project.label,
+      })),
+    [projectOptions],
+  );
+  const loadProjects = React.useCallback(
+    async (input: PickerLoadInput): Promise<PickerPage> => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const list = projectPickerOptions.filter(
+        (option) =>
+          !q ||
+          option.label.toLowerCase().includes(q) ||
+          option.id.toLowerCase().includes(q),
+      );
+      const limit = input.limit ?? 20;
+      const offset = Math.max(0, Number.parseInt(input.cursor ?? "0", 10) || 0);
+      return {
+        items: list.slice(offset, offset + limit),
+        nextCursor: offset + limit < list.length ? String(offset + limit) : null,
+      };
+    },
+    [projectPickerOptions],
+  );
+  const resolveProject = React.useCallback(
+    async (id: string): Promise<PickerOption | null> =>
+      projectPickerOptions.find((option) => option.id === id) ?? null,
+    [projectPickerOptions],
+  );
+  const roleSuggestions = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const template of progressTemplatesQuery.data ?? []) {
+      for (const acceptance of template.acceptances ?? []) {
+        for (const role of acceptance.roles ?? []) if (role.trim()) set.add(role.trim());
+      }
+      for (const gate of template.gates ?? []) {
+        for (const role of gate.roles ?? []) if (role.trim()) set.add(role.trim());
+      }
+    }
+    for (const record of records) {
+      for (const role of record.roles ?? []) if (role.trim()) set.add(role.trim());
+    }
+    return [...set];
+  }, [progressTemplatesQuery.data, records]);
   const statusItems = [
     { value: "all", label: t(($) => $.acceptances.allStatuses) },
     ...ACCEPTANCE_RESULTS.map((result) => ({
@@ -488,32 +544,22 @@ export function CollabAcceptancesPage({
               <span className="text-caption text-muted-foreground">
                 {t(($) => $.projectContext)}
               </span>
-              <Select
-                items={projectPickerItems}
-                value={selectedProjectId ?? WORKSPACE_ONLY_PROJECT}
-                onValueChange={(value) =>
-                  onProjectChange(
-                    String(value ?? WORKSPACE_ONLY_PROJECT) === WORKSPACE_ONLY_PROJECT
-                      ? null
-                      : String(value),
-                  )
-                }
-              >
-                <SelectTrigger
-                  aria-label={t(($) => $.projectContext)}
-                  className="w-64"
-                  disabled={projectListLoading}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {projectPickerItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <EntityPicker
+                id="acceptance-project-context"
+                kind="project"
+                scope={pickerScope}
+                workspaceId={workspaceId}
+                value={singleValue("project", selectedProjectId)}
+                onChange={(next) => onProjectChange(pickedId(next) || null)}
+                load={loadProjects}
+                resolve={resolveProject}
+                cacheKey={pickerSourceFingerprint(`projects:${projectListLoading ? "loading" : "ready"}`, projectPickerOptions)}
+                placeholder={t(($) => $.projectContextWorkspaceOnly)}
+                aria-label={t(($) => $.projectContext)}
+                disabled={projectListLoading}
+                className="w-64"
+                data-testid="acceptance-project-picker"
+              />
             </div>
           ) : null}
           {scopes.length > 1 ? (
@@ -830,6 +876,8 @@ export function CollabAcceptancesPage({
           </Card>
 
           <FlowProgressCard
+            pickerScope={pickerScope}
+            workspaceId={workspaceId}
             input={flowInput}
             validation={flowValidation}
             loading={progressLoading}
@@ -902,6 +950,9 @@ export function CollabAcceptancesPage({
         key={createOpen ? "open" : "closed"}
         open={createOpen}
         actorKind={actorKind}
+        scope={pickerScope}
+        workspaceId={workspaceId}
+        roleSuggestions={roleSuggestions}
         pending={createMutation.isPending}
         onClose={() => setCreateOpen(false)}
         onSubmit={handleCreate}
@@ -1454,22 +1505,21 @@ interface CreateAcceptanceDraft {
   proof?: AcceptanceProof | null;
 }
 
-function splitList(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 function CreateAcceptanceDialog({
   open,
   actorKind,
+  scope,
+  workspaceId,
+  roleSuggestions,
   pending,
   onClose,
   onSubmit,
 }: {
   open: boolean;
   actorKind: "user" | "agent";
+  scope: PickerScope | null;
+  workspaceId?: string | null;
+  roleSuggestions: string[];
   pending: boolean;
   onClose: () => void;
   onSubmit: (input: CreateAcceptanceDraft) => Promise<void>;
@@ -1482,8 +1532,8 @@ function CreateAcceptanceDialog({
   const [kind, setKind] = React.useState<AcceptanceKind>("stage_acceptance");
   const [name, setName] = React.useState("");
   const [criteria, setCriteria] = React.useState("");
-  const [roles, setRoles] = React.useState("");
-  const [assignees, setAssignees] = React.useState("");
+  const [roles, setRoles] = React.useState<string[]>([]);
+  const [assignees, setAssignees] = React.useState<string[]>([]);
   const [proofType, setProofType] = React.useState<AcceptanceProofType>("link");
   const [proofRef, setProofRef] = React.useState("");
   const [proofNote, setProofNote] = React.useState("");
@@ -1511,8 +1561,8 @@ function CreateAcceptanceDialog({
       setValidation(t(($) => $.acceptances.actions.subjectIdInvalid));
       return;
     }
-    const roleList = splitList(roles);
-    const assigneeList = splitList(assignees);
+    const roleList = roles.map((item) => item.trim()).filter(Boolean);
+    const assigneeList = assignees.map((item) => item.trim()).filter(Boolean);
     if (kind === "stage_acceptance" && roleList.length === 0 && assigneeList.length === 0) {
       setValidation(t(($) => $.acceptances.actions.kindHints.stage_acceptance));
       return;
@@ -1561,11 +1611,15 @@ function CreateAcceptanceDialog({
             <Label htmlFor="acceptance-create-subject">
               {t(($) => $.acceptances.actions.subjectId)}
             </Label>
-            <Input
+            <EntityPicker
               id="acceptance-create-subject"
-              value={subjectId}
+              kind="requirement"
+              scope={scope}
+              workspaceId={workspaceId}
+              value={singleValue("requirement", subjectId)}
+              onChange={(next) => setSubjectId(pickedId(next))}
               placeholder={t(($) => $.acceptances.actions.subjectIdPlaceholder)}
-              onChange={(event) => setSubjectId(event.target.value)}
+              aria-label={t(($) => $.acceptances.actions.subjectId)}
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -1626,10 +1680,15 @@ function CreateAcceptanceDialog({
               <Label htmlFor="acceptance-create-roles">
                 {t(($) => $.acceptances.actions.roles)}
               </Label>
-              <Input
+              <OpenCombobox
                 id="acceptance-create-roles"
+                multiple
                 value={roles}
-                onChange={(event) => setRoles(event.target.value)}
+                onChange={(next) =>
+                  setRoles(Array.isArray(next) ? next : next ? [next] : [])
+                }
+                options={[...new Set([...roleSuggestions, ...roles])]}
+                aria-label={t(($) => $.acceptances.actions.roles)}
               />
             </div>
           </div>
@@ -1637,10 +1696,15 @@ function CreateAcceptanceDialog({
             <Label htmlFor="acceptance-create-assignees">
               {t(($) => $.acceptances.actions.assignees)}
             </Label>
-            <Input
+            <EntityPicker
               id="acceptance-create-assignees"
-              value={assignees}
-              onChange={(event) => setAssignees(event.target.value)}
+              kind="user"
+              multiple
+              scope={scope}
+              workspaceId={workspaceId}
+              value={multiValue("user", assignees)}
+              onChange={(next) => setAssignees(pickedIds(next))}
+              aria-label={t(($) => $.acceptances.actions.assignees)}
             />
             <p className="text-caption text-muted-foreground">
               {t(($) => $.acceptances.actions.assigneesHint)}
@@ -1741,6 +1805,8 @@ function flowStateBadgeVariant(step: FlowProgressStep): NonNullable<BadgeVariant
 }
 
 function FlowProgressCard({
+  pickerScope,
+  workspaceId,
   input,
   validation,
   loading,
@@ -1751,6 +1817,8 @@ function FlowProgressCard({
   onLookup,
   onRetry,
 }: {
+  pickerScope: PickerScope | null;
+  workspaceId?: string | null;
   input: string;
   validation: string | null;
   loading: boolean;
@@ -1783,11 +1851,15 @@ function FlowProgressCard({
             <Label htmlFor="acceptance-flow-subject">
               {t(($) => $.acceptances.flow.subjectLabel)}
             </Label>
-            <Input
+            <EntityPicker
               id="acceptance-flow-subject"
-              value={input}
+              kind="requirement"
+              scope={pickerScope}
+              workspaceId={workspaceId}
+              value={singleValue("requirement", input)}
+              onChange={(next) => onInputChange(pickedId(next))}
               placeholder={t(($) => $.acceptances.actions.subjectIdPlaceholder)}
-              onChange={(event) => onInputChange(event.target.value)}
+              aria-label={t(($) => $.acceptances.flow.subjectLabel)}
             />
           </div>
           <Button onClick={onLookup}>{t(($) => $.acceptances.flow.lookup)}</Button>

@@ -20,8 +20,6 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@multica/ui/components/ui/empty";
-import { Input } from "@multica/ui/components/ui/input";
-import { Label } from "@multica/ui/components/ui/label";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { cn } from "@multica/ui/lib/utils";
 import { ApiError } from "@multica/core/api/errors";
@@ -32,7 +30,7 @@ import {
 } from "@multica/core/collab/t10/errors";
 import type { CollabCacheContext } from "@multica/core/collab/t10/queries";
 import { normalizeScope } from "@multica/core/collab/t10/schema";
-import type { CollabScope, ScopeKind } from "@multica/core/collab/t10/types";
+import type { CollabScope } from "@multica/core/collab/t10/types";
 import {
   VALIDATION_KEYS,
   validateScope,
@@ -48,6 +46,7 @@ import {
 import { useCurrentTenantId, useTenantGeneration } from "@multica/core/tenant/store";
 import { useT } from "../../i18n";
 import { useOptionalNavigation } from "../../navigation";
+import { ScopePicker } from "../pickers";
 
 /**
  * Internal link that uses the injected navigation adapter when present
@@ -412,80 +411,50 @@ export function ScopeFields({
   disabled?: boolean;
   idPrefix?: string;
 }) {
-  const { t } = useT("collab_t10");
-  const label = useCollabLabel();
   const validationText = useCollabValidationText();
-
-  const errors = React.useMemo(() => {
-    const map: Partial<Record<ScopeField, string>> = {};
+  const fieldIssues = React.useMemo(() => {
+    const map: Partial<Record<"tenant" | "workspace" | "project", string>> = {};
     if (issues) {
       for (const field of SCOPE_FIELDS) {
         const reason = issues[`scope.${field}`];
-        if (reason) map[field] = validationText(reason);
+        if (reason) map[field === "tenant_id" ? "tenant" : field === "workspace_id" ? "workspace" : "project"] = validationText(reason);
       }
     }
     return map;
   }, [issues, validationText]);
 
-  const update = (patch: Partial<CollabScope>) => {
-    onChange({ ...value, ...patch });
-  };
-
   return (
-    <div className="grid gap-3 md:grid-cols-2">
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-kind`}>{t(($) => $.scope.kind)}</Label>
-        <NativeSelect
-          id={`${idPrefix}-kind`}
-          value={value.kind}
-          disabled={disabled}
-          onChange={(event) =>
-            update({ kind: event.target.value as ScopeKind })
-          }
-        >
-          <option value="tenant">{label("scope.tenant")}</option>
-          <option value="workspace">{label("scope.workspace")}</option>
-          <option value="project">{label("scope.project")}</option>
-        </NativeSelect>
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-tenant`}>{t(($) => $.scope.tenantId)}</Label>
-        <Input
-          id={`${idPrefix}-tenant`}
-          value={value.tenant_id}
-          disabled={disabled}
-          aria-invalid={errors.tenant_id ? true : undefined}
-          onChange={(event) => update({ tenant_id: event.target.value })}
-        />
-        <FieldError message={errors.tenant_id} />
-      </div>
-      {(value.kind === "workspace" || value.kind === "project") && (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${idPrefix}-workspace`}>{t(($) => $.scope.workspaceId)}</Label>
-          <Input
-            id={`${idPrefix}-workspace`}
-            value={value.workspace_id ?? ""}
-            disabled={disabled}
-            aria-invalid={errors.workspace_id ? true : undefined}
-            onChange={(event) => update({ workspace_id: event.target.value })}
-          />
-          <FieldError message={errors.workspace_id} />
-        </div>
-      )}
-      {value.kind === "project" && (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${idPrefix}-project`}>{t(($) => $.scope.projectId)}</Label>
-          <Input
-            id={`${idPrefix}-project`}
-            value={value.project_id ?? ""}
-            disabled={disabled}
-            aria-invalid={errors.project_id ? true : undefined}
-            onChange={(event) => update({ project_id: event.target.value })}
-          />
-          <FieldError message={errors.project_id} />
-        </div>
-      )}
-    </div>
+    <ScopePicker
+      idPrefix={idPrefix}
+      value={{
+        kind: value.kind,
+        tenantId: value.tenant_id,
+        workspaceId: value.workspace_id ?? "",
+        projectId: value.project_id ?? "",
+      }}
+      disabled={disabled}
+      issues={fieldIssues}
+      onChange={(next) => {
+        if (next.kind === "tenant") {
+          onChange({ kind: "tenant", tenant_id: next.tenantId });
+          return;
+        }
+        if (next.kind === "workspace") {
+          onChange({
+            kind: "workspace",
+            tenant_id: next.tenantId,
+            workspace_id: next.workspaceId || undefined,
+          });
+          return;
+        }
+        onChange({
+          kind: "project",
+          tenant_id: next.tenantId,
+          workspace_id: next.workspaceId || undefined,
+          project_id: next.projectId || undefined,
+        });
+      }}
+    />
   );
 }
 

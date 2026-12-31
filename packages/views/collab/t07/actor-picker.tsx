@@ -2,16 +2,7 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, X as XIcon } from "@multica/ui/icons";
 import { Badge } from "@multica/ui/components/ui/badge";
-import { Button } from "@multica/ui/components/ui/button";
-import { Input } from "@multica/ui/components/ui/input";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@multica/ui/components/ui/popover";
-import { cn } from "@multica/ui/lib/utils";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import {
   agentListOptions,
@@ -19,6 +10,15 @@ import {
 } from "@multica/core/workspace/queries";
 import type { Agent, MemberWithUser } from "@multica/core/types";
 import type { Receiver, ReceiverKind } from "@multica/core/collab/t07/schema";
+import {
+  exactPickerId,
+  loadPickerPage,
+  type PickerLoadInput,
+  type PickerOption,
+  type PickerPage,
+} from "@multica/core/collab/pickers";
+import { EntityPicker } from "../pickers";
+import { pickerSourceFingerprint } from "../pickers/fingerprint";
 import { useT } from "../../i18n";
 
 const EMPTY_MEMBERS: MemberWithUser[] = [];
@@ -129,41 +129,6 @@ export function ActorBadge({ kind }: { kind: ReceiverKind }) {
   );
 }
 
-function ActorPickerOption({
-  option,
-  selected,
-  onSelect,
-}: {
-  option: CollabActorOption;
-  selected: boolean;
-  onSelect: (option: CollabActorOption) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="option"
-      aria-selected={selected}
-      aria-label={option.email ? `${option.name} ${option.email}` : option.name}
-      onClick={() => onSelect(option)}
-      className={cn(
-        "flex w-full items-center gap-2 rounded-menu-item px-2 py-1.5 text-left text-label transition-colors hover:bg-accent",
-        selected && "bg-accent/60 font-medium",
-      )}
-    >
-      <ActorBadge kind={option.kind} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{option.name}</span>
-        {option.email ? (
-          <span className="block truncate text-caption text-muted-foreground">
-            {option.email}
-          </span>
-        ) : null}
-      </span>
-      {selected ? <Check className="size-3.5 shrink-0" /> : null}
-    </button>
-  );
-}
-
 export function ActorPicker({
   id,
   value,
@@ -184,146 +149,121 @@ export function ActorPicker({
   "aria-label"?: string;
 }) {
   const { t } = useT("collab_t07");
-  const { people, agents, resolveActor, isLoading } = useCollabActorDirectory();
-  const [open, setOpen] = React.useState(false);
-  const [filter, setFilter] = React.useState("");
-
-  const selectedId = value?.id ?? "";
-  const resolved = value ? resolveActor(value.kind, value.id) : null;
-  const selectedName = resolved?.name ?? value?.name ?? null;
-
-  const normalized = filter.trim().toLowerCase();
-  const matches = React.useCallback(
-    (option: CollabActorOption) =>
-      !normalized ||
-      option.name.toLowerCase().includes(normalized) ||
-      (option.email ?? "").toLowerCase().includes(normalized) ||
-      option.id.toLowerCase().includes(normalized),
-    [normalized],
+  const workspace = useCurrentWorkspace();
+  const wsId = workspace?.id ?? "";
+  const { people, agents, isLoading } = useCollabActorDirectory();
+  const directory = React.useMemo<CollabActorOption[]>(
+    () => [...people, ...agents],
+    [people, agents],
   );
-  const filteredPeople = people.filter(matches);
-  const filteredAgents = agents.filter(matches);
-  const hasMatches = filteredPeople.length > 0 || filteredAgents.length > 0;
 
-  function commit(option: CollabActorOption) {
-    onChange({
-      kind: option.kind,
-      id: option.id,
-      name: option.name,
-      email: option.email,
-    });
-    setOpen(false);
-    setFilter("");
-  }
+  const toOption = React.useCallback(
+    (actor: CollabActorOption): PickerOption => ({
+      kind: actor.kind,
+      id: actor.id,
+      label: actor.name,
+      ...(actor.email ? { hint: actor.email } : {}),
+    }),
+    [],
+  );
 
-  const trigger = (
-    <button
-      type="button"
-      id={id}
-      role="combobox"
-      aria-label={ariaLabel}
-      aria-expanded={open}
-      aria-haspopup="listbox"
-      disabled={disabled}
-      className={cn(
-        "flex h-[var(--button-height-default)] w-full min-w-0 items-center justify-between gap-2 rounded-input border border-input bg-background px-3 text-left text-body text-foreground transition-colors hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
-      )}
-    >
-      {value?.id ? (
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <ActorBadge kind={value.kind} />
-          {selectedName ? (
-            <span className="min-w-0 truncate">{selectedName}</span>
-          ) : (
-            <span className="min-w-0 break-all font-mono text-caption">{selectedId}</span>
-          )}
-        </span>
-      ) : (
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">
-          {placeholder ?? t(($) => $.actorPicker.placeholder)}
-        </span>
-      )}
-      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-    </button>
+  const load = React.useCallback(
+    async (input: PickerLoadInput): Promise<PickerPage> => {
+      if (input.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const exact = exactPickerId(input.q);
+      const query = (input.q ?? "").trim().toLowerCase();
+      const matched = directory.filter((actor) => {
+        if (exact) return actor.id.toLowerCase() === exact;
+        if (!query) return true;
+        return (
+          actor.name.toLowerCase().includes(query) ||
+          (actor.email ?? "").toLowerCase().includes(query) ||
+          actor.id.toLowerCase().includes(query)
+        );
+      });
+      const offset = Number.parseInt((input.cursor ?? "").replace(/^actor:/, ""), 10) || 0;
+      const limit = input.limit ?? 20;
+      const page = matched.slice(offset, offset + limit);
+      const next = offset + page.length;
+      return {
+        items: page.map(toOption),
+        nextCursor: next < matched.length ? `actor:${next}` : null,
+      };
+    },
+    [directory, toOption],
+  );
+
+  const resolve = React.useCallback(
+    async (
+      selectedId: string,
+      _input: PickerLoadInput,
+      selection: { kind: string },
+    ): Promise<PickerOption | null> => {
+      const wantedKind: ReceiverKind = selection.kind === "agent" ? "agent" : "user";
+      const lower = selectedId.toLowerCase();
+      const local = directory.find(
+        (actor) => actor.id.toLowerCase() === lower && actor.kind === wantedKind,
+      );
+      if (local) return toOption(local);
+      if (!wsId) return null;
+      const order: ReceiverKind[] = [wantedKind, wantedKind === "user" ? "agent" : "user"];
+      for (const kind of order) {
+        try {
+          const page = await loadPickerPage(kind, {
+            workspaceId: wsId,
+            q: selectedId,
+            limit: 50,
+            signal: _input.signal,
+          });
+          const found = page.items.find((item) => item.id.toLowerCase() === lower);
+          if (found) return found;
+        } catch {
+          // Fall through to the next directory; an unresolved id stays visible as unavailable.
+        }
+      }
+      return null;
+    },
+    [directory, toOption, wsId],
   );
 
   return (
-    <div className={cn("flex min-w-0 items-center gap-1", className)}>
-      <Popover
-        open={open}
-        onOpenChange={(next) => {
-          if (disabled) return;
-          setOpen(next);
-          if (!next) setFilter("");
+    <div className={className}>
+      <EntityPicker
+        id={id}
+        kind="user"
+        workspaceId={wsId}
+        value={
+          value?.id
+            ? {
+                kind: value.kind,
+                id: value.id,
+                ...(value.name ? { label: value.name } : {}),
+                ...(value.email ? { hint: value.email } : {}),
+              }
+            : null
+        }
+        onChange={(next) => {
+          if (!next || Array.isArray(next)) {
+            onChange(null);
+            return;
+          }
+          onChange({
+            kind: next.kind === "agent" ? "agent" : "user",
+            id: next.id,
+            name: next.label ?? null,
+            email: next.hint ?? null,
+          });
         }}
-      >
-        <PopoverTrigger render={trigger} />
-        <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] p-1">
-          <Input
-            autoFocus
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder={t(($) => $.actorPicker.searchPlaceholder)}
-            aria-label={t(($) => $.actorPicker.searchPlaceholder)}
-            disabled={disabled}
-          />
-          <div className="max-h-64 overflow-y-auto" role="listbox" aria-label={ariaLabel ?? placeholder ?? t(($) => $.actorPicker.placeholder)}>
-            {isLoading && !hasMatches ? (
-              <p className="px-2 py-3 text-caption text-muted-foreground">
-                {t(($) => $.actorPicker.loading)}
-              </p>
-            ) : !hasMatches ? (
-              <p className="px-2 py-3 text-caption text-muted-foreground">
-                {t(($) => $.actorPicker.empty)}
-              </p>
-            ) : (
-              <>
-                {filteredPeople.length > 0 ? (
-                  <section aria-label={t(($) => $.actorPicker.peopleGroup)}>
-                    <p className="px-2 pb-1 pt-2 text-caption font-medium text-muted-foreground">
-                      {t(($) => $.actorPicker.peopleGroup)}
-                    </p>
-                    {filteredPeople.map((option) => (
-                      <ActorPickerOption
-                        key={`user:${option.id}`}
-                        option={option}
-                        selected={value?.kind === "user" && selectedId === option.id}
-                        onSelect={commit}
-                      />
-                    ))}
-                  </section>
-                ) : null}
-                {filteredAgents.length > 0 ? (
-                  <section aria-label={t(($) => $.actorPicker.agentsGroup)}>
-                    <p className="px-2 pb-1 pt-2 text-caption font-medium text-muted-foreground">
-                      {t(($) => $.actorPicker.agentsGroup)}
-                    </p>
-                    {filteredAgents.map((option) => (
-                      <ActorPickerOption
-                        key={`agent:${option.id}`}
-                        option={option}
-                        selected={value?.kind === "agent" && selectedId === option.id}
-                        onSelect={commit}
-                      />
-                    ))}
-                  </section>
-                ) : null}
-              </>
-            )}
-          </div>
-        </PopoverContent>
-      </Popover>
-      {allowClear && value?.id && !disabled ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t(($) => $.actorPicker.clear)}
-          onClick={() => onChange(null)}
-        >
-          <XIcon />
-        </Button>
-      ) : null}
+        load={load}
+        resolve={resolve}
+        cacheKey={pickerSourceFingerprint(`actors:${isLoading ? "loading" : "ready"}`, directory)}
+        disabled={disabled}
+        clearable={allowClear}
+        placeholder={placeholder ?? t(($) => $.actorPicker.placeholder)}
+        aria-label={ariaLabel ?? placeholder ?? t(($) => $.actorPicker.placeholder)}
+      />
     </div>
   );
 }

@@ -7,13 +7,6 @@ import { Button } from "@multica/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@multica/ui/components/ui/card";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@multica/ui/components/ui/select";
 import { Switch } from "@multica/ui/components/ui/switch";
 import {
   evaluateReleaseMergeGate,
@@ -61,11 +54,14 @@ import { ContentRefsEditor } from "./components/content-refs-editor";
 import { CloseGateNotice, ReleaseExecutionCard } from "./components/execution";
 import { FormErrorsSummary, FormField } from "./components/form";
 import {
-  releaseOptionLabel,
+  loadReleaseParentPage,
   releaseParentText,
   resolveReleaseParent,
+  resolveReleaseParentOption,
 } from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
+import { EntityPicker, EntityRefLabel, pickedId, pickerScopeFromCollab, singleValue } from "../pickers";
+import { pickerSourceFingerprint } from "../pickers/fingerprint";
 import { TransitionPanel } from "./components/transition-panel";
 
 function releaseTargetLabel(t: ReturnType<typeof useT<"collab_t07">>["t"], to: ReleaseStatus): string {
@@ -164,6 +160,7 @@ export function ReleaseDetailPage({
 
   const release = query.data?.data;
   if (!release) return null;
+  const releasePickerScope = pickerScopeFromCollab(release.scope);
   // The server returns allowed_actions on every detail envelope; hide edit and
   // transition surfaces the caller cannot use.
   const allowedActions = query.data?.allowed_actions ?? [];
@@ -281,12 +278,33 @@ export function ReleaseDetailPage({
             <p className="text-body text-muted-foreground">{t(($) => $.releases.content_empty)}</p>
           ) : (
             <ul className="flex flex-col gap-2">
-              {release.content.map((ref) => (
-                <li key={`${ref.kind}:${ref.id}`} className="flex flex-wrap items-center gap-2" data-testid={`release-content-${ref.kind}-${ref.id}`}>
-                  <Badge variant="outline">{contentKindLabel(t, ref.kind)}</Badge>
-                  <span className="font-mono text-caption break-all">{ref.id}</span>
-                </li>
-              ))}
+              {release.content.map((ref) => {
+                const pickerKind =
+                  ref.kind === "fix" ? null : ref.kind;
+                return (
+                  <li key={`${ref.kind}:${ref.id}`} className="flex flex-wrap items-center gap-2" data-testid={`release-content-${ref.kind}-${ref.id}`}>
+                    <Badge variant="outline">{contentKindLabel(t, ref.kind)}</Badge>
+                    {pickerKind ? (
+                      <EntityRefLabel
+                        kind={pickerKind}
+                        id={ref.id}
+                        scope={releasePickerScope}
+                        workspaceId={release.scope.workspace_id ?? undefined}
+                        className="break-all text-caption"
+                      />
+                    ) : (
+                      <>
+                        <span className="font-mono text-caption" title={ref.id}>
+                          {ref.id.slice(0, 8)}
+                        </span>
+                        <span className="text-caption text-muted-foreground">
+                          {t(($) => $.releases.content_fix_unavailable)}
+                        </span>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
           <p
@@ -412,32 +430,7 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
     releaseParentOptionsOptions(ctx.tenantId, targetScope),
   );
   const parentOptions = (parentPage?.items ?? []).filter((item) => item.id !== release.id);
-  const parentItems = [
-    // Contract v0.1.1: an existing parent cannot be detached (PATCH null/"" is
-    // rejected), so the "no parent" option only appears when none is linked.
-    ...(!release.parent
-      ? [
-          {
-            value: "__none__",
-            label:
-              release.kind === "major"
-                ? t(($) => $.releases.parent_none)
-                : t(($) => $.releases.parent_hidden),
-          },
-        ]
-      : []),
-    ...(release.parent && !parentOptions.some((item) => item.id === release.parent)
-      ? [
-          {
-            value: release.parent,
-            label: parentsLoading
-              ? t(($) => $.common.loading)
-              : t(($) => $.releases.parent_unresolved),
-          },
-        ]
-      : []),
-    ...parentOptions.map((item) => ({ value: item.id, label: releaseOptionLabel(item) })),
-  ];
+  const pickerScope = pickerScopeFromCollab(targetScope);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -506,30 +499,29 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
           error={errors.parent}
           hint={t(($) => $.releases.parent_hint)}
         >
-          <Select
-            items={parentItems}
-            value={parent || "__none__"}
-            onValueChange={(value) => {
-              const next = String(value ?? "__none__");
-              setParent(next === "__none__" ? "" : next);
-            }}
-          >
-            <SelectTrigger
-              id="release-edit-parent"
-              className="w-full"
-              aria-label={t(($) => $.releases.fields.parent)}
-              data-testid="release-edit-parent-select"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {parentItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <EntityPicker
+            id="release-edit-parent"
+            kind="release"
+            scope={pickerScope}
+            filters={{ excludeIds: [release.id] }}
+            value={singleValue("release", parent)}
+            onChange={(next) => setParent(pickedId(next))}
+            load={(input) =>
+              parentsLoading && !(input.q ?? "").trim()
+                ? Promise.resolve({ items: [], nextCursor: null })
+                : loadReleaseParentPage(parentOptions, input)
+            }
+            resolve={(id) => resolveReleaseParentOption(parentOptions, pickerScope, id)}
+            cacheKey={pickerSourceFingerprint(`parents:${parentsLoading ? "loading" : "ready"}`, parentOptions)}
+            clearable={!release.parent}
+            placeholder={
+              release.kind === "major"
+                ? t(($) => $.releases.parent_none)
+                : t(($) => $.releases.parent_hidden)
+            }
+            aria-label={t(($) => $.releases.fields.parent)}
+            data-testid="release-edit-parent-select"
+          />
         </FormField>
 
         <FormField id="release-edit-main" label={t(($) => $.releases.fields.main)} error={errors.main}>
@@ -568,6 +560,7 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
         onChange={setContent}
         errors={errors}
         disabled={update.isPending}
+        scope={targetScope}
       />
       <p className="text-caption text-muted-foreground">{t(($) => $.releases.references_filter_hint)}</p>
 

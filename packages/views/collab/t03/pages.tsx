@@ -7,13 +7,6 @@ import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@multica/ui/components/ui/select";
-import {
   applyDeltaToSnapshot,
   canAct,
   collabBaselineOptions,
@@ -28,6 +21,7 @@ import {
 } from "@multica/core/collab/t03";
 import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { EntityPicker, pickedId, pickerScopeFromIds } from "../pickers";
 import {
   useCollabClient,
   useCollabPaths,
@@ -158,6 +152,49 @@ export function RequirementWorkbenchPage({ requirementId }: { requirementId: str
   return <RequirementWorkbench requirementId={requirementId} />;
 }
 
+function RequirementAssociation({
+  requirementId,
+  title,
+  className = "underline underline-offset-4",
+}: {
+  requirementId: string;
+  title?: string | null;
+  className?: string;
+}) {
+  const { t } = useT("collab_t03");
+  const client = useCollabClient();
+  const ctx = useCollabQueryContext();
+  const wsPaths = useCollabPaths();
+  const knownTitle = title?.trim() ?? "";
+  const requirementQuery = useQuery({
+    ...collabRequirementOptions(client, ctx, requirementId),
+    enabled: !!requirementId && !knownTitle,
+  });
+  const resolved = knownTitle || requirementQuery.data?.title?.trim() || "";
+  const label =
+    resolved ||
+    (requirementQuery.isLoading
+      ? t(($) => $.common.loading)
+      : t(($) => $.common.unavailable));
+  if (wsPaths) {
+    return (
+      <AppLink
+        href={wsPaths.collabRequirement(requirementId)}
+        className={className}
+        title={requirementId}
+        data-requirement-id={requirementId}
+      >
+        {label}
+      </AppLink>
+    );
+  }
+  return (
+    <span title={requirementId} data-requirement-id={requirementId}>
+      {label}
+    </span>
+  );
+}
+
 function RequirementFilterBanner({
   requirementId,
   clearHref,
@@ -170,23 +207,12 @@ function RequirementFilterBanner({
   return (
     <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
       <span>{t(($) => $.common.filter_by_requirement)}</span>
-      {wsPaths ? (
-        <>
-          <AppLink
-            href={wsPaths.collabRequirement(requirementId)}
-            className="underline underline-offset-4"
-          >
-            {requirementId}
-          </AppLink>
-          {clearHref ? (
-            <AppLink href={clearHref} className="underline underline-offset-4">
-              {t(($) => $.common.clear_filter)}
-            </AppLink>
-          ) : null}
-        </>
-      ) : (
-        <span>{requirementId}</span>
-      )}
+      <RequirementAssociation requirementId={requirementId} />
+      {wsPaths && clearHref ? (
+        <AppLink href={clearHref} className="underline underline-offset-4">
+          {t(($) => $.common.clear_filter)}
+        </AppLink>
+      ) : null}
     </div>
   );
 }
@@ -412,16 +438,10 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
               : baseline.title || t(($) => $.baselines.draft_unversioned)}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
-            {wsPaths ? (
-              <AppLink
-                href={wsPaths.collabRequirement(baseline.requirement_id)}
-                className="underline underline-offset-4"
-              >
-                {baseline.requirement_title || baseline.requirement_id}
-              </AppLink>
-            ) : (
-              <span>{baseline.requirement_title || baseline.requirement_id}</span>
-            )}
+            <RequirementAssociation
+              requirementId={baseline.requirement_id}
+              title={baseline.requirement_title}
+            />
             {wsPaths ? (
               <AppLink
                 href={wsPaths.collabBaselines(baseline.requirement_id)}
@@ -533,12 +553,6 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
   );
 }
 
-function baselineOptionLabel(baseline: Baseline): string {
-  return baseline.requirement_title
-    ? `${baseline.requirement_title} · v${baseline.no}`
-    : `v${baseline.no} (${baseline.requirement_id})`;
-}
-
 export function BaselineComparePage({
   fromId,
   toId,
@@ -570,9 +584,36 @@ export function BaselineComparePage({
   );
 
   const baselines = listQuery.data ?? [];
+  const pickerScope = useMemo(
+    () => pickerScopeFromIds(ctx.scope.tenant_id, ctx.workspaceId, ctx.scope.project_id),
+    [ctx.scope.tenant_id, ctx.scope.project_id, ctx.workspaceId],
+  );
+  const requirementFilter = fromBaseline?.requirement_id ?? toBaseline?.requirement_id;
+  const baselineFilters = useMemo(
+    () => (requirementFilter ? { requirementId: requirementFilter } : undefined),
+    [requirementFilter],
+  );
 
   const update = (nextFrom: string, nextTo: string) => {
     if (wsPaths) replace(wsPaths.collabBaselineCompare(nextFrom || undefined, nextTo || undefined));
+  };
+
+  const updateFrom = (nextFrom: string) => {
+    let nextTo = to;
+    const picked = baselines.find((baseline) => baseline.id === nextFrom);
+    if (picked && toBaseline && toBaseline.requirement_id !== picked.requirement_id) {
+      nextTo = "";
+    }
+    update(nextFrom, nextTo);
+  };
+
+  const updateTo = (nextTo: string) => {
+    let nextFrom = from;
+    const picked = baselines.find((baseline) => baseline.id === nextTo);
+    if (picked && fromBaseline && fromBaseline.requirement_id !== picked.requirement_id) {
+      nextFrom = "";
+    }
+    update(nextFrom, nextTo);
   };
 
   const comparison =
@@ -592,25 +633,18 @@ export function BaselineComparePage({
           <label className="text-caption font-medium" htmlFor="collab-compare-from">
             {t(($) => $.compare.from)}
           </label>
-          <Select
-            items={baselines.map((baseline) => ({
-              value: baseline.id,
-              label: baselineOptionLabel(baseline),
-            }))}
-            value={from}
-            onValueChange={(value) => update(String(value ?? ""), to)}
-          >
-            <SelectTrigger id="collab-compare-from">
-              <SelectValue placeholder={t(($) => $.compare.select_from)} />
-            </SelectTrigger>
-            <SelectContent>
-              {baselines.map((baseline) => (
-                <SelectItem key={baseline.id} value={baseline.id}>
-                  {baselineOptionLabel(baseline)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <EntityPicker
+            id="collab-compare-from"
+            idPrefix="collab-compare-from"
+            kind="baseline"
+            scope={pickerScope}
+            workspaceId={ctx.workspaceId}
+            filters={baselineFilters}
+            value={from ? { kind: "baseline", id: from } : null}
+            onChange={(next) => updateFrom(pickedId(next))}
+            aria-label={t(($) => $.compare.from)}
+            placeholder={t(($) => $.compare.select_from)}
+          />
         </div>
         <Button
           type="button"
@@ -626,25 +660,18 @@ export function BaselineComparePage({
           <label className="text-caption font-medium" htmlFor="collab-compare-to">
             {t(($) => $.compare.to)}
           </label>
-          <Select
-            items={baselines.map((baseline) => ({
-              value: baseline.id,
-              label: baselineOptionLabel(baseline),
-            }))}
-            value={to}
-            onValueChange={(value) => update(from, String(value ?? ""))}
-          >
-            <SelectTrigger id="collab-compare-to">
-              <SelectValue placeholder={t(($) => $.compare.select_to)} />
-            </SelectTrigger>
-            <SelectContent>
-              {baselines.map((baseline) => (
-                <SelectItem key={baseline.id} value={baseline.id}>
-                  {baselineOptionLabel(baseline)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <EntityPicker
+            id="collab-compare-to"
+            idPrefix="collab-compare-to"
+            kind="baseline"
+            scope={pickerScope}
+            workspaceId={ctx.workspaceId}
+            filters={baselineFilters}
+            value={to ? { kind: "baseline", id: to } : null}
+            onChange={(next) => updateTo(pickedId(next))}
+            aria-label={t(($) => $.compare.to)}
+            placeholder={t(($) => $.compare.select_to)}
+          />
         </div>
       </section>
 
@@ -779,7 +806,7 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
   const sourceBaseline = sourceQuery.data;
   const requirementQuery = useQuery({
     ...collabRequirementOptions(client, ctx, change?.requirement_id ?? ""),
-    enabled: !!change?.requirement_id && !change?.scope,
+    enabled: !!change?.requirement_id,
   });
   const listScope = change?.scope ?? sourceBaseline?.scope ?? requirementQuery.data?.scope;
   const versionsQuery = useQuery({
@@ -840,16 +867,10 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
             <ChangeStatusBadge status={change.state} />
           </div>
           <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
-            {wsPaths ? (
-              <AppLink
-                href={wsPaths.collabRequirement(change.requirement_id)}
-                className="underline underline-offset-4"
-              >
-                {change.requirement_id}
-              </AppLink>
-            ) : (
-              <span>{change.requirement_id}</span>
-            )}
+            <RequirementAssociation
+              requirementId={change.requirement_id}
+              title={requirementQuery.data?.title}
+            />
             {wsPaths ? (
               <AppLink
                 href={wsPaths.collabChanges(change.requirement_id)}

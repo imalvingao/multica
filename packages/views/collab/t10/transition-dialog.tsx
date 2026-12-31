@@ -11,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@multica/ui/components/ui/dialog";
-import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { AlertCircle, Plus, Trash2 } from "@multica/ui/icons";
@@ -41,6 +40,7 @@ import {
   isCollabConflict,
 } from "@multica/core/collab/t10/errors";
 import { useT } from "../../i18n";
+import { EntityPicker, TypedField, coerceTypedFieldValue } from "../pickers";
 import {
   CollabErrorNotice,
   FieldError,
@@ -61,15 +61,6 @@ export interface CollabTransitionDialogProps {
   onTransitioned?: (envelope: RequirementEnvelope) => void;
   /** Re-fetch the latest requirement detail. Rejecting blocks stale submission. */
   onReload?: () => Promise<void>;
-}
-
-function isSelectField(type: string): boolean {
-  return (
-    type === "select" ||
-    type === "enum" ||
-    type === "radio" ||
-    type === "single_select"
-  );
 }
 
 export function CollabTransitionDialog({
@@ -93,7 +84,7 @@ export function CollabTransitionDialog({
   const [receivers, setReceivers] = React.useState<Receiver[]>([
     { kind: "user", id: "" },
   ]);
-  const [values, setValues] = React.useState<Record<string, string>>({});
+  const [values, setValues] = React.useState<Record<string, unknown>>({});
   const [issues, setIssues] = React.useState<ValidationIssueMap>({});
   const [submitError, setSubmitError] = React.useState<unknown>(null);
   const [conflict, setConflict] = React.useState(false);
@@ -138,9 +129,47 @@ export function CollabTransitionDialog({
     setSubmitError(null);
   }, [open, target, targetAllowed, conflict]);
 
-  const allowedKinds = allowedReceiverKinds(edge);
+  const baseAllowedKinds = allowedReceiverKinds(edge);
+  const receiverRestriction = React.useMemo(() => {
+    const scope = edge?.receiver_scope;
+    if (!scope) return null;
+    const allowedRoles = scope.roles ?? [];
+    const explicit = scope.user_ids ?? [];
+    if (allowedRoles.length === 0 && explicit.length === 0) return null;
+    let ids: Set<string> | null = null;
+    if (allowedRoles.length > 0) {
+      const roleSet = new Set(allowedRoles);
+      ids = new Set<string>();
+      for (const assignment of requirement?.roles ?? []) {
+        if (!roleSet.has(assignment.role)) continue;
+        if (assignment.user) ids.add(assignment.user);
+        for (const user of assignment.users ?? []) ids.add(user);
+      }
+    }
+    if (explicit.length > 0) {
+      const explicitSet = new Set(explicit);
+      ids = ids
+        ? new Set([...ids].filter((id) => explicitSet.has(id)))
+        : explicitSet;
+    }
+    return ids;
+  }, [edge, requirement?.roles]);
+  // Any role/user restriction narrows receivers to users; agents are excluded.
+  const allowedKinds = receiverRestriction
+    ? baseAllowedKinds.filter((kind) => kind === "user")
+    : baseAllowedKinds;
   const allowedKindsKey = allowedKinds.join(",");
   const defaultReceiverKind: Receiver["kind"] = allowedKinds[0] ?? "user";
+
+  const pickerScope = React.useMemo(
+    () => ({
+      kind: requirement?.scope.kind ?? "workspace",
+      tenantId: requirement?.scope.tenant_id ?? "",
+      workspaceId: requirement?.scope.workspace_id ?? "",
+      projectId: requirement?.scope.project_id ?? "",
+    }),
+    [requirement?.scope],
+  );
 
   // Keep existing receiver rows inside the current edge's allowed kinds.
   React.useEffect(() => {
@@ -187,10 +216,28 @@ export function CollabTransitionDialog({
   const disabled =
     pending || reloading || staleBlocked || locked || !permitted || !template;
 
+  function dedupeReceiverRows(list: Receiver[]): Receiver[] {
+    const seen = new Set<string>();
+    const out: Receiver[] = [];
+    for (const receiver of list) {
+      const id = (receiver.id ?? "").trim();
+      const key = id ? `${receiver.kind}:${id}` : "";
+      if (key) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      out.push(id === receiver.id ? receiver : { ...receiver, id });
+    }
+    return out.length > 0 ? out : [{ kind: defaultReceiverKind, id: "" }];
+  }
+
   function updateReceiver(index: number, patch: Partial<Receiver>) {
-    setReceivers((current) =>
-      current.map((receiver, i) => (i === index ? { ...receiver, ...patch } : receiver)),
-    );
+    setReceivers((current) => {
+      const next = current.map((receiver, i) =>
+        i === index ? { ...receiver, ...patch } : receiver,
+      );
+      return patch.id !== undefined ? dedupeReceiverRows(next) : next;
+    });
   }
 
   function addReceiver() {
@@ -226,11 +273,9 @@ export function CollabTransitionDialog({
   function buildValues(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const key of fieldKeys) {
-      const raw = values[key];
-      if (raw === undefined || raw.trim() === "") continue;
       const field = template?.fields.find((item) => item.key === key);
-      out[key] =
-        field?.type === "number" && Number.isFinite(Number(raw)) ? Number(raw) : raw.trim();
+      const coerced = coerceTypedFieldValue(field?.type ?? "text", values[key]);
+      if (coerced.include) out[key] = coerced.value;
     }
     return out;
   }
@@ -418,14 +463,32 @@ export function CollabTransitionDialog({
                           </option>
                         ))}
                       </NativeSelect>
-                      <Input
-                        aria-label={t(($) => $.transition.receiverId)}
-                        value={receiver.id}
-                        disabled={disabled}
-                        aria-invalid={issues.receivers ? true : undefined}
-                        onChange={(event) =>
-                          updateReceiver(index, { id: event.target.value })
+                      <EntityPicker
+                        id={`collab-transition-receiver-${index}`}
+                        idPrefix={`collab-transition-receiver-${index}-picker`}
+                        kind={receiver.kind === "agent" ? "agent" : "user"}
+                        scope={pickerScope}
+                        workspaceId={requirement.scope.workspace_id ?? null}
+                        filters={
+                          receiver.kind === "agent"
+                            ? undefined
+                            : receiverRestriction
+                              ? { ids: [...receiverRestriction] }
+                              : undefined
                         }
+                        value={
+                          receiver.id
+                            ? { kind: receiver.kind, id: receiver.id }
+                            : null
+                        }
+                        disabled={disabled}
+                        clearable
+                        aria-label={t(($) => $.transition.receiverId)}
+                        aria-invalid={issues.receivers ? true : undefined}
+                        onChange={(next) => {
+                          const id = Array.isArray(next) ? next[0]?.id : next?.id;
+                          updateReceiver(index, { id: id ?? "" });
+                        }}
                       />
                       {receivers.length > 1 ? (
                         <Button
@@ -452,50 +515,29 @@ export function CollabTransitionDialog({
                 const inputId = `collab-transition-field-${key}`;
                 const error = issues[`fields.${key}`];
                 return (
-                  <div key={key} className="flex flex-col gap-1.5">
-                    <Label htmlFor={inputId}>
-                      {field?.label ?? key}
-                      <span aria-hidden="true" className="text-destructive">
-                        *
-                      </span>
-                    </Label>
-                    {field && isSelectField(field.type) && field.options.length > 0 ? (
-                      <NativeSelect
-                        id={inputId}
-                        value={values[key] ?? ""}
-                        disabled={disabled}
-                        aria-invalid={error ? true : undefined}
-                        onChange={(event) =>
-                          setValues((current) => ({
-                            ...current,
-                            [key]: event.target.value,
-                          }))
-                        }
-                      >
-                        <option value="">{t(($) => $.common.selectPlaceholder)}</option>
-                        {field.options.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label || option.value}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                    ) : (
-                      <Input
-                        id={inputId}
-                        value={values[key] ?? ""}
-                        disabled={disabled}
-                        inputMode={field?.type === "number" ? "decimal" : undefined}
-                        aria-invalid={error ? true : undefined}
-                        onChange={(event) =>
-                          setValues((current) => ({
-                            ...current,
-                            [key]: event.target.value,
-                          }))
-                        }
-                      />
-                    )}
-                    <FieldError message={error ? validationText(error) : null} />
-                  </div>
+                  <TypedField
+                    key={key}
+                    id={inputId}
+                    idPrefix={inputId}
+                    field={{
+                      key,
+                      label: field?.label ?? key,
+                      type: field?.type ?? "text",
+                      required: true,
+                      options: field?.options ?? [],
+                    }}
+                    value={values[key] ?? ""}
+                    disabled={disabled}
+                    scope={pickerScope}
+                    workspaceId={requirement.scope.workspace_id ?? null}
+                    error={error ? validationText(error) : null}
+                    onChange={(value) =>
+                      setValues((current) => ({
+                        ...current,
+                        [key]: value,
+                      }))
+                    }
+                  />
                 );
               })}
             </>

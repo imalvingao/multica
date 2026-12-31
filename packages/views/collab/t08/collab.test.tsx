@@ -195,6 +195,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function chooseBaseline(
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: ReturnType<typeof within>,
+) {
+  await user.click(dialog.getByLabelText("Requirement baseline"));
+  await user.click(await screen.findByRole("option", { name: /BL-001/ }));
+}
+
 describe("EpicsPage", () => {
   it("shows the empty state and creates an epic from a confirmed baseline", async () => {
     const user = userEvent.setup();
@@ -213,13 +221,7 @@ describe("EpicsPage", () => {
     expect(sim.requests.some((r) => r.method === "POST" && r.path === "/epics")).toBe(false);
 
     await user.type(within(dialog).getByLabelText("Title"), "支付重构史诗");
-    await waitFor(() =>
-      expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
-    );
-    await user.selectOptions(
-      within(dialog).getByLabelText("Requirement baseline"),
-      CONFIRMED_BASELINE,
-    );
+    await chooseBaseline(user, within(dialog));
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Epic created"));
@@ -227,9 +229,41 @@ describe("EpicsPage", () => {
     expect(within(list).getByText("支付重构史诗")).toBeInTheDocument();
     expect(within(list).getByText("Draft")).toBeInTheDocument();
     expect(within(list).getByText(/史诗与方案版本管理/)).toBeInTheDocument();
-    expect(within(list).getByText(new RegExp(`Baseline: ${CONFIRMED_BASELINE}`))).toBeInTheDocument();
+    expect(await within(list).findByText("Baseline: BL-001")).toBeInTheDocument();
     const write = sim.requests.find((r) => r.method === "POST" && r.path === "/epics");
     expect(write?.headers["idempotency-key"]).toBeTruthy();
+  });
+
+  it("refreshes owner candidates when the visible member directory swaps entries without changing its size", async () => {
+    const user = userEvent.setup();
+    setRole("member");
+    const { client } = setupSim();
+    const view = renderPage(<EpicsPage />, client);
+    expect(await screen.findByText("No epics yet")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByLabelText("Owner"));
+    expect(await screen.findByRole("option", { name: /Ada Lovelace/ })).toBeVisible();
+
+    mocks.members = [
+      {
+        id: "m-2",
+        workspace_id: WS,
+        user_id: "user-2",
+        role: "member",
+        created_at: "2026-01-01T00:00:00Z",
+        name: "Grace Hopper",
+        email: "grace@example.com",
+        avatar_url: null,
+      },
+    ];
+    await act(async () => {
+      await view.qc.invalidateQueries({ queryKey: ["members", WS] });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Grace Hopper/ })).toBeVisible(),
+    );
+    expect(screen.queryByRole("option", { name: /Ada Lovelace/ })).toBeNull();
   });
 
   it("filters epics by code, title or requirement and shows the no-match state", async () => {
@@ -326,7 +360,7 @@ describe("EpicDetailPage", () => {
     );
     expect(screen.getByText("史诗与方案版本管理")).toBeInTheDocument();
     expect(screen.getByText("Baseline")).toBeInTheDocument();
-    expect(screen.getByText(CONFIRMED_BASELINE)).toBeInTheDocument();
+    expect(await screen.findByText("BL-001")).toBeInTheDocument();
     expect(screen.getByText("User story")).toBeInTheDocument();
     expect(screen.getByText("用户可查看历史方案")).toBeInTheDocument();
     expect(screen.getByText("Enabler story")).toBeInTheDocument();
@@ -654,13 +688,7 @@ describe("Collab write scope gates", () => {
       await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
       const dialog = await screen.findByRole("dialog");
       await user.type(within(dialog).getByLabelText("Title"), "恢复后史诗");
-      await waitFor(() =>
-        expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
-      );
-      await user.selectOptions(
-        within(dialog).getByLabelText("Requirement baseline"),
-        CONFIRMED_BASELINE,
-      );
+      await chooseBaseline(user, within(dialog));
       await user.click(within(dialog).getByRole("button", { name: "Create" }));
       await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Epic created"));
       const write = sim.requests.find((r) => r.method === "POST" && r.path === "/epics");
@@ -678,13 +706,7 @@ describe("Collab write scope gates", () => {
     await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText("Title"), "范围检查");
-    await waitFor(() =>
-      expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
-    );
-    await user.selectOptions(
-      within(dialog).getByLabelText("Requirement baseline"),
-      CONFIRMED_BASELINE,
-    );
+    await chooseBaseline(user, within(dialog));
 
     mocks.workspace = { id: WS, tenant_id: null };
     rerenderPage(<EpicsPage />);
@@ -733,7 +755,7 @@ describe("Collab write scope gates", () => {
       await user.click(within(dialog).getByRole("button", { name: "Upload" }));
       await waitFor(
         () => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"),
-        { timeout: 3000 },
+        { timeout: 5000 },
       );
 
       const uploadRequest = sim.requests.find(
@@ -789,7 +811,7 @@ describe("Collab write scope gates", () => {
     await user.click(within(dialog).getByRole("button", { name: "Upload" }));
     await waitFor(
       () => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"),
-      { timeout: 3000 },
+      { timeout: 5000 },
     );
     const uploadRequest = sim.requests.find(
       (r) => r.method === "POST" && r.path === "/attachments",
@@ -815,7 +837,7 @@ describe("Collab archived epic and permission edges", () => {
 
     expect(await screen.findByRole("heading", { name: "结算史诗" })).toBeInTheDocument();
     expect(screen.getByText("Archived")).toBeInTheDocument();
-    expect(screen.getByText(CONFIRMED_BASELINE)).toBeInTheDocument();
+    expect(await screen.findByText("BL-001")).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Solution versions" }));
     const upload = await screen.findByRole("button", { name: "Upload version" });
     expect(upload).toBeDisabled();
@@ -1060,6 +1082,7 @@ describe("Collab delayed upload context revalidation (C02-M)", () => {
     await user.click(screen.getByRole("button", { name: "Upload version" }));
     const dialog = await screen.findByRole("dialog");
     await fillAndSubmitUpload(user, dialog, "切换工作区");
+    await waitFor(() => expect(uploadCalls()).toBe(1), { timeout: 5000 });
     await uploadStarted;
     expect(uploadCalls()).toBe(1);
 
@@ -1095,6 +1118,7 @@ describe("Collab delayed upload context revalidation (C02-M)", () => {
     const { rerenderPage } = renderPage(<UploadSolutionDialog {...dialogProps} />, client);
     const dialog = await screen.findByRole("dialog");
     await fillAndSubmitUpload(user, dialog, "租户变更");
+    await waitFor(() => expect(uploadCalls()).toBe(1), { timeout: 5000 });
     await uploadStarted;
     expect(uploadCalls()).toBe(1);
 
@@ -1128,6 +1152,7 @@ describe("Collab delayed upload context revalidation (C02-M)", () => {
     await user.click(screen.getByRole("button", { name: "Upload version" }));
     const dialog = await screen.findByRole("dialog");
     await fillAndSubmitUpload(user, dialog, "父史诗归档");
+    await waitFor(() => expect(uploadCalls()).toBe(1), { timeout: 5000 });
     await uploadStarted;
     expect(uploadCalls()).toBe(1);
 
@@ -1166,12 +1191,13 @@ describe("Collab delayed upload context revalidation (C02-M)", () => {
     );
     const dialog = await screen.findByRole("dialog");
     await fillAndSubmitUpload(user, dialog, "上下文稳定");
+    await waitFor(() => expect(uploadCalls()).toBe(1), { timeout: 5000 });
     await uploadStarted;
     releaseUpload();
 
     await waitFor(
       () => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"),
-      { timeout: 3000 },
+      { timeout: 5000 },
     );
     expect(uploadCalls()).toBe(1);
     expect(

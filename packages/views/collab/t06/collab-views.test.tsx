@@ -38,6 +38,49 @@ const api = vi.hoisted(() => ({
 
 const saveBlobMock = vi.hoisted(() => vi.fn((_blob: Blob, _filename: string) => true));
 
+const pickerFixtures = vi.hoisted(() => ({
+  options: [
+    {
+      kind: "requirement",
+      id: "11111111-1111-4111-8111-111111111111",
+      label: "Checkout requirement",
+    },
+    { kind: "agent", id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", label: "Agent Runner" },
+    {
+      kind: "context_task",
+      id: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      label: "Context task",
+    },
+    {
+      kind: "context_task",
+      id: "11111111-1111-4111-8111-111111111111",
+      label: "Context task alt",
+    },
+  ] as Array<{ kind: string; id: string; label: string }>,
+}));
+
+vi.mock("@multica/core/collab/pickers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/collab/pickers")>();
+  return {
+    ...actual,
+    loadPickerPage: async (kind: string, input: { q?: string | null }) => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const items = pickerFixtures.options.filter(
+        (item) =>
+          item.kind === kind &&
+          (!q ||
+            item.label.toLowerCase().includes(q) ||
+            item.id.toLowerCase().includes(q)),
+      );
+      return { items, nextCursor: null };
+    },
+    resolvePickerOption: async (kind: string, id: string) =>
+      pickerFixtures.options.find(
+        (item) => item.kind === kind && item.id.toLowerCase() === id.toLowerCase(),
+      ) ?? null,
+  };
+});
+
 vi.mock("@multica/core/collab/t06/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@multica/core/collab/t06/api")>();
   return { ...actual, collabApi: api };
@@ -55,6 +98,15 @@ import { CollabHistoryView } from "./history-view";
 const WS = CONTRACT_WORKSPACE_ID;
 const PROJECT = CONTRACT_PROJECT_ID;
 const TENANT = CONTRACT_TENANT_ID;
+
+async function pickEntity(
+  user: ReturnType<typeof userEvent.setup>,
+  trigger: HTMLElement,
+  optionName: RegExp | string,
+) {
+  await user.click(trigger);
+  await user.click(await screen.findByRole("option", { name: optionName }));
+}
 
 function renderView(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -342,13 +394,12 @@ describe("T-13-C01@13b-M timeline view: shared immutable history, actors, refs a
 
 describe("T-13-C02@13b-M change history filters, audit query and CSV export", () => {
   it("filters timeline events by entity and date range, and clears filters", async () => {
+    const user = userEvent.setup();
     renderView(<CollabHistoryView workspaceId={WS} projectId={PROJECT} />);
     await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(7));
 
     await chooseOption("Entity type", "Requirement");
-    fireEvent.change(screen.getByLabelText("Entity ID"), {
-      target: { value: CONTRACT_REQUIREMENT_ID },
-    });
+    await pickEntity(user, screen.getByLabelText("Entity ID"), /Checkout requirement/);
     await waitFor(() =>
       expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(4),
     );
@@ -377,6 +428,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
   });
 
   it("filters timeline events by source, actor type, actor id, event type and failures-only", async () => {
+    const user = userEvent.setup();
     renderView(<CollabHistoryView workspaceId={WS} />);
     await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(7));
 
@@ -386,7 +438,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     await chooseOption("Actor type", "Agent");
     await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2));
 
-    fireEvent.change(screen.getByLabelText("Actor ID"), { target: { value: CONTRACT_AGENT_ID } });
+    await pickEntity(user, screen.getByLabelText("Actor ID"), /Agent Runner/);
     await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2));
 
     await chooseOption("Event type", "Merge status changed");
@@ -455,7 +507,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
 
     const blocked = screen.getByTestId("collab-export-blocked");
     expect(blocked).toHaveTextContent("Export blocked");
-    expect(blocked).toHaveTextContent(/valid UUID entity ID/);
+    expect(blocked).toHaveTextContent(/Select an entity type and a valid entity/);
     const exportButton = screen.getByRole("button", { name: "Export CSV" });
     expect(exportButton).toBeDisabled();
     fireEvent.click(exportButton);
@@ -674,7 +726,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     expect(screen.getByText("sync.retry")).toBeInTheDocument();
 
     await chooseOption("Category", "Collaboration");
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "sync" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Action" }), { target: { value: "sync" } });
     fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2027-01-05" } });
     fireEvent.change(screen.getByLabelText("To date"), { target: { value: "2027-01-05" } });
     await waitFor(() =>
@@ -721,7 +773,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     });
 
     // Local filtering mirrors the server's case-sensitive prefix match.
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "SYNC." } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Action" }), { target: { value: "SYNC." } });
     await waitFor(() =>
       expect(screen.getByText("No audit records match these filters")).toBeInTheDocument(),
     );
@@ -843,18 +895,21 @@ describe("T-13-C03@13b-M task context pack and permission-prefiltered display", 
   });
 
   it("prompts for a task id and loads context when the task id and as-of date are submitted", async () => {
+    const user = userEvent.setup();
     api.getContext.mockResolvedValueOnce({
       ...CONTRACT_CONTEXT_SAMPLE,
       task_id: "11111111-1111-4111-8111-111111111111",
       valid_at: "2027-01-01T00:00:00Z",
     });
     renderView(<CollabContextView workspaceId={WS} projectId={PROJECT} />);
-    expect(await screen.findByText("Enter a task ID")).toBeInTheDocument();
+    expect(await screen.findByText("Select a task")).toBeInTheDocument();
     expect(api.getContext).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("Task ID"), {
-      target: { value: "11111111-1111-4111-8111-111111111111" },
-    });
+    await pickEntity(
+      user,
+      screen.getByLabelText("Task ID"),
+      /Context task alt/,
+    );
     fireEvent.change(screen.getByLabelText("Valid at"), { target: { value: "2027-01-01" } });
     fireEvent.click(screen.getByRole("button", { name: "Load context" }));
 

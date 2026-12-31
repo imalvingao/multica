@@ -138,6 +138,7 @@ export function IterationCreatePage({
               onChange={setRequirementIds}
               errors={errors}
               disabled={create.isPending}
+              scope={scope}
             />
 
             <div className="grid gap-4 md:grid-cols-2">

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertCircle, Plus, RefreshCw, Sparkles } from "@multica/ui/icons";
+import { AlertCircle, Plus, RefreshCw, Search, Sparkles } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
@@ -92,6 +92,14 @@ import {
   type CollabEditorModel,
 } from "./helpers";
 import { TemplateEditor } from "./template-editor";
+import {
+  EntityPicker,
+  pickedId,
+  pickerScopeFromIds,
+  singleValue,
+} from "./pickers";
+import { pickerSourceFingerprint } from "./pickers/fingerprint";
+import type { PickerLoadInput, PickerOption, PickerPage } from "@multica/core/collab/pickers";
 
 export interface CollabTemplatesPageProps {
   tenantId: string;
@@ -198,6 +206,10 @@ export function CollabTemplatesPage({
     () => scopes.find((item) => item.kind === scopeKind) ?? scopes[0]!,
     [scopes, scopeKind],
   );
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromIds(tenantId, workspaceId, projectId),
+    [tenantId, workspaceId, projectId],
+  );
   const scopeKeyStr = `${scope.kind}:${scope.tenant_id}:${scope.workspace_id ?? ""}:${scope.project_id ?? ""}`;
   const scopeKeyRef = React.useRef(scopeKeyStr);
   scopeKeyRef.current = scopeKeyStr;
@@ -231,10 +243,30 @@ export function CollabTemplatesPage({
   );
   const effectiveRecords = React.useMemo(() => effectiveQuery.data ?? [], [effectiveQuery.data]);
   const versionRecords = React.useMemo(() => versionsQuery.data ?? [], [versionsQuery.data]);
+  const [listSearch, setListSearch] = React.useState("");
   const rows = React.useMemo(
     () => buildRows(effectiveRecords, versionRecords, scope),
     [effectiveRecords, versionRecords, scope],
   );
+  const typeSuggestions = React.useMemo(
+    () => [...new Set(rows.map((row) => row.typeCode).filter(Boolean))],
+    [rows],
+  );
+  const filteredRows = React.useMemo(() => {
+    const q = listSearch.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (row) =>
+        row.typeCode.toLowerCase().includes(q) ||
+        row.name.toLowerCase().includes(q) ||
+        row.ownVersions.some(
+          (version) =>
+            String(version.version).includes(q) ||
+            version.state.toLowerCase().includes(q) ||
+            (version.name ?? "").toLowerCase().includes(q),
+        ),
+    );
+  }, [rows, listSearch]);
 
   const [editor, setEditor] = React.useState<CollabEditorModel | null>(null);
   const [selectedType, setSelectedType] = React.useState<string | null>(null);
@@ -668,13 +700,38 @@ export function CollabTemplatesPage({
     value: item.kind,
     label: text(`scopeLabel.${item.kind}`),
   }));
-  const projectPickerItems = [
-    { value: WORKSPACE_ONLY_PROJECT, label: t(($) => $.projectContextWorkspaceOnly) },
-    ...(projectOptions ?? []).map((project) => ({
-      value: project.id,
-      label: project.label,
-    })),
-  ];
+  const projectPickerOptions = React.useMemo<PickerOption[]>(
+    () =>
+      (projectOptions ?? []).map((project) => ({
+        kind: "project",
+        id: project.id,
+        label: project.label,
+      })),
+    [projectOptions],
+  );
+  const loadProjects = React.useCallback(
+    async (input: PickerLoadInput): Promise<PickerPage> => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const list = projectPickerOptions.filter(
+        (option) =>
+          !q ||
+          option.label.toLowerCase().includes(q) ||
+          option.id.toLowerCase().includes(q),
+      );
+      const limit = input.limit ?? 20;
+      const offset = Math.max(0, Number.parseInt(input.cursor ?? "0", 10) || 0);
+      return {
+        items: list.slice(offset, offset + limit),
+        nextCursor: offset + limit < list.length ? String(offset + limit) : null,
+      };
+    },
+    [projectPickerOptions],
+  );
+  const resolveProject = React.useCallback(
+    async (id: string): Promise<PickerOption | null> =>
+      projectPickerOptions.find((option) => option.id === id) ?? null,
+    [projectPickerOptions],
+  );
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
@@ -694,28 +751,24 @@ export function CollabTemplatesPage({
               <span className="text-caption text-muted-foreground">
                 {t(($) => $.projectContext)}
               </span>
-              <Select
-                items={projectPickerItems}
-                value={selectedProjectId ?? WORKSPACE_ONLY_PROJECT}
-                onValueChange={(value) =>
-                  requestProjectChange(String(value ?? WORKSPACE_ONLY_PROJECT))
+              <EntityPicker
+                id="template-project-context"
+                kind="project"
+                scope={pickerScope}
+                workspaceId={workspaceId}
+                value={singleValue("project", selectedProjectId)}
+                onChange={(next) =>
+                  requestProjectChange(pickedId(next) || WORKSPACE_ONLY_PROJECT)
                 }
-              >
-                <SelectTrigger
-                  aria-label={t(($) => $.projectContext)}
-                  className="w-64"
-                  disabled={projectListLoading}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {projectPickerItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                load={loadProjects}
+                resolve={resolveProject}
+                cacheKey={pickerSourceFingerprint(`projects:${projectListLoading ? "loading" : "ready"}`, projectPickerOptions)}
+                placeholder={t(($) => $.projectContextWorkspaceOnly)}
+                aria-label={t(($) => $.projectContext)}
+                disabled={projectListLoading}
+                className="w-64"
+                data-testid="template-project-picker"
+              />
             </div>
           ) : null}
           {scopes.length > 1 ? (
@@ -802,6 +855,16 @@ export function CollabTemplatesPage({
           </div>
         </CardHeader>
         <CardContent>
+          <div className="relative mb-3 max-w-sm">
+            <Search className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={listSearch}
+              onChange={(event) => setListSearch(event.target.value)}
+              placeholder={t(($) => $.list.searchPlaceholder)}
+              aria-label={t(($) => $.list.searchPlaceholder)}
+              className="h-8 w-full rounded-input border border-input bg-transparent pr-2 pl-8 text-body outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring"
+            />
+          </div>
           {isLoading ? (
             <p className="text-caption text-muted-foreground" role="status">
               {t(($) => $.list.loading)}
@@ -830,6 +893,10 @@ export function CollabTemplatesPage({
               <p className="text-label font-medium">{t(($) => $.list.empty)}</p>
               <p className="text-caption text-muted-foreground">{t(($) => $.list.emptyDesc)}</p>
             </div>
+          ) : filteredRows.length === 0 ? (
+            <p className="py-2 text-caption text-muted-foreground">
+              {t(($) => $.list.noMatches)}
+            </p>
           ) : (
             <Table>
               <TableHeader>
@@ -841,7 +908,7 @@ export function CollabTemplatesPage({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((row) => {
+                {filteredRows.map((row) => {
                   const effective = row.effective;
                   const latestDraft = row.draftVersions[0] ?? null;
                   const ownActive = row.activeVersions[0] ?? null;
@@ -1031,6 +1098,7 @@ export function CollabTemplatesPage({
             onArchive={() => setArchiveOpen(true)}
             onOverride={startOverrideFromEditor}
             onNewVersion={startVersionFromEditor}
+            typeSuggestions={typeSuggestions}
           />
         </>
       ) : null}

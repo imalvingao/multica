@@ -168,6 +168,8 @@ export interface ReleaseTransitionInput {
 export interface CollabListParams {
   scope: CollabScope;
   state?: string;
+  /** Optional search text; empty lists every candidate in scope. */
+  q?: string;
   cursor?: string;
   limit?: number;
 }

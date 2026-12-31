@@ -36,6 +36,7 @@ export type {
   CreateSolutionInput,
   Epic,
   ListSolutionsParams,
+  ListStoriesParams,
   SolutionType,
   SolutionVersion,
   StorySummary,

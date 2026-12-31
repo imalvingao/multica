@@ -1,9 +1,84 @@
 import type { Release, ReleaseKind } from "@multica/core/collab/t07";
+import {
+  exactPickerId,
+  loadPickerPage,
+  resolvePickerOption,
+  type PickerLoadInput,
+  type PickerOption,
+  type PickerPage,
+  type PickerScope,
+} from "@multica/core/collab/pickers";
 import type { CollabT } from "./common";
 
 /** Human-readable release option label shared by parent pickers and summaries. */
 export function releaseOptionLabel(release: Pick<Release, "number" | "name">): string {
   return release.name ? `${release.number} — ${release.name}` : release.number;
+}
+
+/** Convert a release row into a shared picker option. */
+export function releaseParentPickerOption(
+  release: Pick<Release, "id" | "number" | "name">,
+): PickerOption {
+  return {
+    kind: "release",
+    id: release.id,
+    label: releaseOptionLabel(release),
+  };
+}
+
+/**
+ * Parent picker loader. The scope-scoped parent list prefetch is used for the
+ * first candidate page (empty query); typed searches and overflow page through
+ * the shared release picker endpoint so pagination stays available.
+ */
+export async function loadReleaseParentPage(
+  options: Array<Pick<Release, "id" | "number" | "name">>,
+  input: PickerLoadInput,
+): Promise<PickerPage> {
+  const exact = exactPickerId(input.q);
+  const query = (input.q ?? "").trim().toLowerCase();
+  if (!query && options.length > 0) {
+    const offset = Number.parseInt((input.cursor ?? "").replace(/^rp:/, ""), 10) || 0;
+    const limit = input.limit ?? 20;
+    const page = options.slice(offset, offset + limit);
+    const next = offset + page.length;
+    return {
+      items: page.map(releaseParentPickerOption),
+      nextCursor: next < options.length ? `rp:${next}` : null,
+    };
+  }
+  if (query) {
+    const matched = options.filter((item) => {
+      if (exact) return item.id.toLowerCase() === exact;
+      return (
+        releaseOptionLabel(item).toLowerCase().includes(query) ||
+        item.id.toLowerCase().includes(query)
+      );
+    });
+    if (matched.length > 0) {
+      const offset = Number.parseInt((input.cursor ?? "").replace(/^rp:/, ""), 10) || 0;
+      const limit = input.limit ?? 20;
+      const page = matched.slice(offset, offset + limit);
+      const next = offset + page.length;
+      return {
+        items: page.map(releaseParentPickerOption),
+        nextCursor: next < matched.length ? `rp:${next}` : null,
+      };
+    }
+  }
+  return loadPickerPage("release", input);
+}
+
+export async function resolveReleaseParentOption(
+  options: Array<Pick<Release, "id" | "number" | "name">>,
+  scope: PickerScope | null,
+  id: string,
+): Promise<PickerOption | null> {
+  const lower = id.toLowerCase();
+  const local = options.find((item) => item.id.toLowerCase() === lower);
+  if (local) return releaseParentPickerOption(local);
+  if (!scope) return null;
+  return resolvePickerOption("release", id, { scope });
 }
 
 export type ReleaseParentDisplay =

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
@@ -109,7 +109,8 @@ interface Harness {
 }
 
 function setup(overrides: Partial<CollabMockSeed> = {}): Harness {
-  const server = createCollabMockServer(baseSeed(overrides));
+  const seed = baseSeed(overrides);
+  const server = createCollabMockServer(seed);
   const client = new ApiClient("http://collab.test");
   client.setToken("test-token");
   client.setTenantId(TENANT);
@@ -121,25 +122,78 @@ function setup(overrides: Partial<CollabMockSeed> = {}): Harness {
     const raw =
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const url = new URL(raw, "http://collab.test");
-    if (url.pathname === "/api/workspaces") {
-      return new Response(
-        JSON.stringify([
+    const method = (init?.method ?? "GET").toUpperCase();
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (method === "GET" && url.pathname === "/api/workspaces") {
+      return json([
+        {
+          id: WS,
+          name: "Main",
+          slug: "acme",
+          description: null,
+          context: null,
+          settings: {},
+          repos: [],
+          issue_prefix: "MAI",
+          avatar_url: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+    }
+    if (method === "GET" && url.pathname === "/api/tenants") {
+      return json({
+        items: [
           {
-            id: WS,
-            name: "Main",
-            slug: "acme",
-            description: null,
-            context: null,
-            settings: {},
-            repos: [],
-            issue_prefix: "MAI",
-            avatar_url: null,
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z",
+            id: TENANT,
+            name: "Acme tenant",
+            status: "active",
+            role: "admin",
+            workspace_ids: seed.workspaces?.map((item) => item.id) ?? [WS],
+            pending: false,
           },
-        ]),
-        { status: 200, headers: { "Content-Type": "application/json" } },
+        ],
+      });
+    }
+    if (method === "GET" && url.pathname === `/api/workspaces/${WS}/members`) {
+      return json(
+        (seed.users ?? []).map((user) => ({
+          id: `member-${user.id}`,
+          workspace_id: WS,
+          user_id: user.id,
+          role: "member",
+          created_at: "2026-01-01T00:00:00Z",
+          name: user.name,
+          email: user.email,
+          avatar_url: null,
+        })),
       );
+    }
+    if (method === "GET" && url.pathname === "/api/projects") {
+      return json({
+        projects: (seed.projects ?? []).map((project) => ({
+          id: project.id,
+          title: project.title,
+          workspace_id: project.workspace_id ?? WS,
+          status: "active",
+          priority: "none",
+          description: null,
+          icon: null,
+          lead_type: null,
+          lead_id: null,
+          archived_at: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        })),
+        total: seed.projects?.length ?? 0,
+      });
+    }
+    if (method === "GET" && url.pathname === "/api/agents") {
+      return json([]);
     }
     return collabFetch(input, init);
   });
@@ -163,9 +217,62 @@ async function pickOption(
   trigger: HTMLElement,
   optionName: string,
 ) {
+  if (trigger instanceof HTMLSelectElement) {
+    const option = Array.from(trigger.options).find(
+      (item) => item.textContent?.trim() === optionName,
+    );
+    if (!option) {
+      throw new Error(`Expected option ${optionName} in select`);
+    }
+    await user.selectOptions(trigger, option.value);
+    return;
+  }
+  await user.click(trigger);
+  let option: HTMLElement | undefined;
+  await waitFor(
+    () => {
+      const options = screen.queryAllByRole("option");
+      option = options.find((item) => item.textContent?.includes(optionName));
+      if (!option) {
+        throw new Error(
+          `Expected option ${optionName}; got ${options.map((item) => item.textContent).join(" | ")}`,
+        );
+      }
+    },
+    { timeout: 5000 },
+  );
+  await user.click(option!);
+}
+
+async function pickEntity(
+  user: ReturnType<typeof userEvent.setup>,
+  trigger: HTMLElement,
+  optionName: RegExp | string,
+) {
   await user.click(trigger);
   const option = await screen.findByRole("option", { name: optionName });
   await user.click(option);
+}
+
+async function pickPeople(
+  user: ReturnType<typeof userEvent.setup>,
+  picker: HTMLElement,
+  names: Array<RegExp | string>,
+) {
+  await user.click(picker);
+  for (const name of names) {
+    const option = await screen.findByRole("option", { name });
+    await user.click(option);
+  }
+  await user.keyboard("{Escape}");
+}
+
+function selectedNames(picker: HTMLElement): string[] {
+  return within(picker)
+    .queryAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? "")
+    .filter((label) => label.startsWith("Remove "))
+    .map((label) => label.slice("Remove ".length));
 }
 
 function dialog() {
@@ -307,13 +414,13 @@ describe("CollabOrgDetailPage", () => {
     expect(await dlg.findByText("Select a person.")).toBeInTheDocument();
     expect(dlg.getByText("Enter a role.")).toBeInTheDocument();
 
-    await pickOption(user, dlg.getByRole("combobox", { name: "Person" }), "Ada");
-    await user.type(dlg.getByRole("textbox", { name: "Role" }), "reviewer");
+    await pickEntity(user, dlg.getByRole("combobox", { name: "Person" }), /Ada/);
+    await user.type(dlg.getByRole("combobox", { name: "Role" }), "reviewer");
     await user.click(dlg.getByRole("button", { name: "Add member" }));
     expect(await dlg.findByText("This person already holds that role in this organization.")).toBeInTheDocument();
     expect(collabCalls(harness, "POST", `/api/collab/v1/orgs/${ORG}/members`)).toHaveLength(0);
 
-    const roleInput = dlg.getByRole("textbox", { name: "Role" });
+    const roleInput = dlg.getByRole("combobox", { name: "Role" });
     await user.clear(roleInput);
     await user.type(roleInput, "approver");
     const rankInput = dlg.getByRole("spinbutton", { name: "Rank" });
@@ -341,7 +448,7 @@ describe("CollabOrgDetailPage", () => {
     await user.click(within(approverRow as HTMLElement).getByRole("button", { name: "Edit" }));
     dlg = dialog();
     expect(dlg.getByText("approver")).toBeInTheDocument();
-    expect(dlg.queryByRole("textbox", { name: "Role" })).toBeNull();
+    expect(dlg.queryByRole("combobox", { name: "Role" })).toBeNull();
     expect(dlg.getByText(/To change a role, add the new role/)).toBeInTheDocument();
     const editRank = dlg.getByRole("spinbutton", { name: "Rank" });
     await user.clear(editRank);
@@ -441,14 +548,14 @@ describe("CollabBindingsPage", () => {
     await pickOption(user, dlg.getByRole("combobox", { name: "Scope type" }), "Project");
     await pickOption(user, dlg.getByRole("combobox", { name: "Project" }), "Apollo");
     const projectOrgTrigger = dlg.getByRole("combobox", { name: "Organization" });
-    await waitFor(() => expect((projectOrgTrigger as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(projectOrgTrigger).not.toHaveAttribute("aria-disabled", "true"));
     await pickOption(user, projectOrgTrigger, "Quality Group");
     expect(dlg.queryByText("No organizations available. Create one first.")).toBeNull();
     await pickOption(user, dlg.getByRole("combobox", { name: "Scope type" }), "Workspace");
     const orgTrigger = dlg.getByRole("combobox", { name: "Organization" });
-    await waitFor(() => expect((orgTrigger as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(orgTrigger).not.toHaveAttribute("aria-disabled", "true"));
     await pickOption(user, orgTrigger, "Quality Group");
-    await user.type(dlg.getByRole("textbox", { name: "Role" }), "approver");
+    await user.type(dlg.getByRole("combobox", { name: "Role" }), "approver");
     await pickOption(user, dlg.getByRole("combobox", { name: "Mode" }), "Any one");
     await user.click(dlg.getByRole("button", { name: "Create" }));
 
@@ -468,7 +575,7 @@ describe("CollabBindingsPage", () => {
     dlg = dialog();
     expect(dlg.getByText("Quality Group")).toBeInTheDocument();
     await pickOption(user, dlg.getByRole("combobox", { name: "Mode" }), "In order");
-    const editRole = dlg.getByRole("textbox", { name: "Role" });
+    const editRole = dlg.getByRole("combobox", { name: "Role" });
     await user.clear(editRole);
     await user.type(editRole, "owner");
     await user.click(dlg.getByRole("button", { name: "Save" }));
@@ -501,17 +608,17 @@ describe("CollabRequirementRolesPage", () => {
       "href",
       "/acme/collab/requirements",
     );
-    const roleInputs = screen.getAllByRole("textbox", { name: "Role" });
+    const roleInputs = screen.getAllByRole("combobox", { name: "Role" });
     expect((roleInputs[0] as HTMLInputElement).value).toBe("owner");
-    const ownerCy = await screen.findByRole("checkbox", { name: "owner: Cy" });
-    const ownerAda = screen.getByRole("checkbox", { name: "owner: Ada" });
-    expect(ownerCy).toHaveAttribute("aria-checked", "true");
-    expect(ownerAda).toHaveAttribute("aria-checked", "false");
+    const ownerPicker = screen.getByRole("combobox", { name: "owner" });
+    await waitFor(() =>
+      expect(selectedNames(ownerPicker)).toEqual(["Cy"]),
+    );
 
     // Resolve field validation.
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Enter a stage.")).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Stage" }), "build");
+    await user.type(screen.getByRole("combobox", { name: "Stage" }), "build");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Enter a role to resolve.")).toBeInTheDocument();
 
@@ -526,13 +633,14 @@ describe("CollabRequirementRolesPage", () => {
     await user.click(screen.getByRole("button", { name: "Save roles" }));
     expect(await screen.findByText("Enter a role.")).toBeInTheDocument();
 
-    const inputs = screen.getAllByRole("textbox", { name: "Role" });
+    const inputs = screen.getAllByRole("combobox", { name: "Role" });
     await user.type(inputs[1]!, "approver");
     await user.click(screen.getByRole("button", { name: "Save roles" }));
     expect(await screen.findByText("Select at least one person.")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "approver: Ada" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "approver: Bo" }));
+    const approverPicker = screen.getByRole("combobox", { name: "approver" });
+    await pickPeople(user, approverPicker, [/Ada/, /Bo/]);
+    expect(selectedNames(approverPicker).sort()).toEqual(["Ada", "Bo"]);
     await user.clear(inputs[1]!);
     await user.type(inputs[1]!, "owner");
     await user.click(screen.getByRole("button", { name: "Save roles" }));
@@ -579,7 +687,8 @@ describe("CollabRequirementRolesPage", () => {
     expect(screen.getAllByText("Unassigned")).toHaveLength(2);
 
     // Editing one role must not force assigning every other empty role.
-    await user.click(await screen.findByRole("checkbox", { name: "owner: Ada" }));
+    const ownerPicker = screen.getByRole("combobox", { name: "owner" });
+    await pickPeople(user, ownerPicker, [/Ada/]);
     await user.click(screen.getByRole("button", { name: "Save roles" }));
     await waitFor(() =>
       expect((screen.getByRole("button", { name: "Save roles" }) as HTMLButtonElement).disabled).toBe(true),
@@ -610,7 +719,10 @@ describe("CollabRequirementRolesPage", () => {
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
     expect(screen.getByDisplayValue("approver")).toBeInTheDocument();
-    expect(await screen.findByRole("checkbox", { name: "approver: Bo" })).toBeInTheDocument();
+    const approverPicker = await screen.findByRole("combobox", { name: "approver" });
+    await user.click(approverPicker);
+    expect(await screen.findByRole("option", { name: /Bo/ })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
   }, 20000);
 
   it("previews resolution from the requirement role first, then workspace and tenant bindings", async () => {
@@ -619,9 +731,11 @@ describe("CollabRequirementRolesPage", () => {
 
     const first = renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Stage" }), "build");
-    await user.type(screen.getByRole("textbox", { name: "Role to resolve" }), "owner");
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Executors: Bo" }));
+    await user.type(screen.getByRole("combobox", { name: "Stage" }), "build");
+    await user.type(screen.getByRole("combobox", { name: "Role to resolve" }), "owner");
+    const executors = screen.getByRole("combobox", { name: "Executors" });
+    await pickPeople(user, executors, [/Bo/]);
+    expect(selectedNames(executors)).toEqual(["Bo"]);
     await user.click(screen.getByRole("button", { name: "Resolve" }));
 
     expect(await screen.findByText("Resolution result")).toBeInTheDocument();
@@ -634,9 +748,8 @@ describe("CollabRequirementRolesPage", () => {
     expect(result.getByText("Policy revision 1")).toBeInTheDocument();
 
     // Without executors the stored nomination resolves the owner role.
-    const executorBo = screen.getByRole("checkbox", { name: "Executors: Bo" });
-    await user.click(executorBo);
-    await waitFor(() => expect(executorBo).toHaveAttribute("aria-checked", "false"));
+    await user.click(within(executors).getByRole("button", { name: "Remove Bo" }));
+    expect(selectedNames(executors)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     await waitFor(() =>
       expect(
@@ -649,8 +762,8 @@ describe("CollabRequirementRolesPage", () => {
 
     const second = renderPage(<CollabRequirementRolesPage requirementId={REQ_WS} />);
     expect(await screen.findByText("Workspace requirement")).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Stage" }), "build");
-    await user.type(screen.getByRole("textbox", { name: "Role to resolve" }), "reviewer");
+    await user.type(screen.getByRole("combobox", { name: "Stage" }), "build");
+    await user.type(screen.getByRole("combobox", { name: "Role to resolve" }), "reviewer");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Workspace binding")).toBeInTheDocument();
     result = within(screen.getByText("Workspace binding").closest("dl")!.parentElement!);
@@ -661,8 +774,8 @@ describe("CollabRequirementRolesPage", () => {
 
     renderPage(<CollabRequirementRolesPage requirementId={REQ_TENANT} />);
     expect(await screen.findByText("Tenant requirement")).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Stage" }), "build");
-    await user.type(screen.getByRole("textbox", { name: "Role to resolve" }), "reviewer");
+    await user.type(screen.getByRole("combobox", { name: "Stage" }), "build");
+    await user.type(screen.getByRole("combobox", { name: "Role to resolve" }), "reviewer");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Tenant binding")).toBeInTheDocument();
     result = within(screen.getByText("Tenant binding").closest("dl")!.parentElement!);
@@ -677,8 +790,8 @@ describe("CollabRequirementRolesPage", () => {
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
 
-    const stage = screen.getByRole("textbox", { name: "Stage" });
-    const role = screen.getByRole("textbox", { name: "Role to resolve" });
+    const stage = screen.getByRole("combobox", { name: "Stage" });
+    const role = screen.getByRole("combobox", { name: "Role to resolve" });
     await user.type(stage, "kickoff");
     await user.type(role, "owner");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
@@ -714,8 +827,8 @@ describe("CollabRequirementRolesPage", () => {
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
 
-    const role = screen.getByRole("textbox", { name: "Role to resolve" });
-    await user.type(screen.getByRole("textbox", { name: "Stage" }), "build");
+    const role = screen.getByRole("combobox", { name: "Role to resolve" });
+    await user.type(screen.getByRole("combobox", { name: "Stage" }), "build");
     await user.type(role, "nobody");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Resolution blocked")).toBeInTheDocument();
@@ -741,8 +854,8 @@ describe("CollabRequirementRolesPage", () => {
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
 
-    const role = screen.getByRole("textbox", { name: "Role to resolve" });
-    await user.type(screen.getByRole("textbox", { name: "Stage" }), "build");
+    const role = screen.getByRole("combobox", { name: "Role to resolve" });
+    await user.type(screen.getByRole("combobox", { name: "Stage" }), "build");
     await user.type(role, "nobody");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Resolution blocked")).toBeInTheDocument();
@@ -760,10 +873,8 @@ describe("CollabRequirementRolesPage", () => {
     const user = userEvent.setup();
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
-    expect(await screen.findByRole("checkbox", { name: "owner: Cy" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    const ownerPicker = screen.getByRole("combobox", { name: "owner" });
+    await waitFor(() => expect(selectedNames(ownerPicker)).toEqual(["Cy"]));
 
     const bump = harness.server.handle({
       method: "PUT",
@@ -779,7 +890,7 @@ describe("CollabRequirementRolesPage", () => {
     expect(bump.status).toBe(200);
 
     // Edit the stale owner set so saving sends If-Match with the old revision.
-    fireEvent.click(screen.getByRole("checkbox", { name: "owner: Ada" }));
+    await pickPeople(user, ownerPicker, [/Ada/]);
     await user.click(screen.getByRole("button", { name: "Save roles" }));
 
     expect(
@@ -793,13 +904,8 @@ describe("CollabRequirementRolesPage", () => {
         screen.queryByText("This item was changed by someone else. Reload and try again."),
       ).toBeNull(),
     );
-    expect(await screen.findByRole("checkbox", { name: "owner: Ada" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    expect(screen.getByRole("checkbox", { name: "owner: Cy" })).toHaveAttribute(
-      "aria-checked",
-      "true",
+    await waitFor(() =>
+      expect(selectedNames(ownerPicker).sort()).toEqual(["Ada", "Cy"]),
     );
     expect(screen.queryAllByText("Unsaved changes")).toHaveLength(0);
   }, 20000);

@@ -10,6 +10,7 @@
   },
   "common": {
     "loading": "加載中",
+    "unavailable": "不可用",
     "error_title": "無法加載數據",
     "retry": "重試",
     "reload": "重新加載",
@@ -34,7 +35,7 @@
     "version": "v{{no}}",
     "baseline_version": "基線 v{{no}}",
     "requirement_id": "需求 ID",
-    "requirement_placeholder": "輸入需求 ID",
+    "requirement_placeholder": "按名稱或識別碼搜尋，或貼上完整 ID",
     "open_requirement": "打開需求",
     "open_baseline": "打開基線",
     "open_change": "打開變更",
@@ -50,7 +51,7 @@
     "one_per_line": "每行一項",
     "read_only": "只讀",
     "no_requirement_selected": "打開一個需求後可查看此视圖",
-    "requirement_required": "請先輸入需求 ID",
+    "requirement_required": "請先選擇需求",
     "confirmed": "確認時間",
     "discard_title": "放棄未儲存的修改？",
     "discard_description": "表單中有未儲存的修改，關閉後這些內容將遺失。",
@@ -414,5 +415,12 @@
     "change_closed": "變更請求已關閉",
     "transitioned": "需求狀態已更新",
     "latest_loaded": "已載入最新版本，請核對更新後的內容後重試。"
+  },
+  "rolesEditor": {
+    "role": "角色",
+    "users": "人員",
+    "usersPlaceholder": "選擇人員",
+    "addRole": "新增角色",
+    "removeRole": "移除角色"
   }
 }

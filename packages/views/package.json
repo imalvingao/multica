@@ -107,6 +107,7 @@
     "./apply": "./apply/index.ts",
     "./platform-console": "./platform-console/index.ts",
     "./collab": "./collab/index.ts",
+    "./collab/pickers": "./collab/pickers/index.ts",
     "./collab/t03": "./collab/t03/index.ts",
     "./collab/t04": "./collab/t04/index.ts",
     "./collab/t06": "./collab/t06/index.ts",

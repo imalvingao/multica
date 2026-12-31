@@ -41,6 +41,7 @@ import {
 import type { CollabOrgMember } from "@multica/core/collab/t04/schema";
 import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { OpenCombobox } from "../pickers";
 import { useCollabViewContext } from "./context";
 import {
   CollabCancelButton,
@@ -53,6 +54,7 @@ import {
   CollabSinglePersonSelect,
   CollabValidation,
   isArchivedState,
+  useCollabRoleSuggestions,
 } from "./shared";
 
 function parseRank(raw: string): number | null {
@@ -116,6 +118,19 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
 
   const [removeTarget, setRemoveTarget] = React.useState<CollabOrgMember | null>(null);
   const [removeError, setRemoveError] = React.useState<unknown>(null);
+
+  const roleSuggestions = useCollabRoleSuggestions(
+    ctx,
+    org?.scope,
+    [addRole, editRole, ...members.map((member) => member.role)],
+    Boolean(org),
+  );
+  const duplicateUserIds = React.useMemo(() => {
+    const role = addRole.trim();
+    if (!role) return [];
+    return members.filter((member) => member.role === role).map((member) => member.user_id);
+  }, [addRole, members]);
+
 
   const openRename = () => {
     if (!org) return;
@@ -530,18 +545,21 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
                   setAddUser(next);
                   setAddUserError(null);
                 }}
-                people={ctx.people}
+                tenantId={ctx.tenantId}
+                workspaceId={ctx.workspaceId}
+                excludeIds={duplicateUserIds}
               />
               <CollabValidation message={addUserError} />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-member-add-role">{t(($) => $.orgDetail.memberRole)}</Label>
-              <Input
+              <OpenCombobox
                 id="collab-member-add-role"
                 aria-label={t(($) => $.orgDetail.memberRole)}
                 value={addRole}
-                onChange={(event) => {
-                  setAddRole(event.target.value);
+                options={roleSuggestions}
+                onChange={(next) => {
+                  setAddRole(typeof next === "string" ? next : next[0] ?? "");
                   setAddRoleError(null);
                 }}
               />

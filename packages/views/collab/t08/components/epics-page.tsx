@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { BookOpenText, Plus, Search } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Badge } from "@multica/ui/components/ui/badge";
@@ -28,7 +28,7 @@ import { useCurrentMember } from "@multica/core/permissions";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { memberListOptions } from "@multica/core/workspace/queries";
-import { canCollabAction, epicListOptions } from "@multica/core/collab/t08";
+import { baselineListOptions, canCollabAction, epicListOptions } from "@multica/core/collab/t08";
 import { PageHeader, PAGE_GUTTER, PAGE_RAIL } from "../../../layout/page-header";
 import { AppLink } from "../../../navigation";
 import { useT } from "../../../i18n";
@@ -60,11 +60,26 @@ export function EpicsPage() {
   const errorMessage = useCollabErrorMessage();
   const { userId, role } = useCurrentMember(wsId);
 
-  const epicsQuery = useQuery(epicListOptions(client, scope));
-  const membersQuery = useQuery(memberListOptions(wsId));
-
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+
+  useEffect(() => {
+    const q = search.trim();
+    if (!q) {
+      setDebouncedSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(q), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const epicsQuery = useQuery({
+    ...epicListOptions(client, scope, debouncedSearch),
+    placeholderData: keepPreviousData,
+  });
+  const baselinesQuery = useQuery(baselineListOptions(client, scope));
+  const membersQuery = useQuery(memberListOptions(wsId));
 
   const createDecision = canCollabAction(undefined, "epic.create", { userId, role });
   const canCreate = createDecision.allowed && writeScopeState.ready;
@@ -78,6 +93,13 @@ export function EpicsPage() {
   const stateVariant = useEpicStateBadgeVariant();
 
   const epics = epicsQuery.data?.items ?? [];
+  const baselineNoById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const baseline of baselinesQuery.data?.items ?? []) {
+      if (baseline.no) map.set(baseline.id, baseline.no);
+    }
+    return map;
+  }, [baselinesQuery.data]);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return epics;
@@ -210,7 +232,15 @@ export function EpicsPage() {
                                 {stateLabel(effectiveEpicState(epic))}
                               </Badge>
                             </div>
-                            <EpicSummaryLine epic={epic} />
+                            <EpicSummaryLine
+                              epic={epic}
+                              baselineNo={
+                                epic.baselineId
+                                  ? baselineNoById.get(epic.baselineId) ?? null
+                                  : null
+                              }
+                              baselineLoading={baselinesQuery.isLoading}
+                            />
                           </div>
                           <div className="flex shrink-0 flex-col items-end gap-1.5">
                             <EpicProgress value={epic.progress} />
