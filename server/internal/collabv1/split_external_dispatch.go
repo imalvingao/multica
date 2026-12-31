@@ -178,7 +178,6 @@ func (b *SplitExternalWorkerBridge) BeginCall(ctx context.Context, job *splitllm
 		!validSplitKind(job.Step) || job.Attempt < 1 || job.Generation < 1 || job.PolicyRev < 1 {
 		return splitllm.ErrStale
 	}
-	now := b.nowTime()
 	expectedRev := job.AttemptRev
 	if expectedRev < 1 {
 		return splitllm.ErrStale
@@ -191,6 +190,9 @@ func (b *SplitExternalWorkerBridge) BeginCall(ctx context.Context, job *splitllm
 		if err != nil {
 			return err
 		}
+		// Re-read the clock only after the scope lock is held so lock wait time
+		// counts against the per-layer deadline and nothing is claimed expired.
+		now := b.nowTime().UTC()
 		if batch.Scope.TenantID != job.TenantID || batch.Scope.WorkspaceID != job.WorkspaceID ||
 			batch.Scope.ProjectID != job.ProjectID {
 			denyErr = splitllm.ErrCallNotActive

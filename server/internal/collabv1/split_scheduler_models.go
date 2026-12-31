@@ -254,19 +254,22 @@ type SplitExpiredExternalAttemptSource interface {
 // revision, optional in-transaction permission verification and an unexpired
 // running attempt condition. A zero match records only a drop audit.
 type SplitExternalLayerResultInput struct {
-	TenantID        string
-	BatchID         string
-	Step            string
-	Attempt         int
-	AttemptID       string
-	CallID          string
-	AttemptRev      int64
-	Generation      int64
-	PolicyRev       int64
-	Status          string
-	Output          []byte
-	ErrorCode       string
-	InvalidOutput   bool
+	TenantID      string
+	BatchID       string
+	Step          string
+	Attempt       int
+	AttemptID     string
+	CallID        string
+	AttemptRev    int64
+	Generation    int64
+	PolicyRev     int64
+	Status        string
+	Output        []byte
+	ErrorCode     string
+	InvalidOutput bool
+	// At is advisory caller input. The scheduler samples its own clock after
+	// taking the batch lock, again after VerifyWriteBack, and before the
+	// conditional update to enforce the attempt deadline.
 	At              time.Time
 	VerifyWriteBack func(ctx context.Context) *Error
 }

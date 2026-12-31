@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"time"
 
@@ -1191,7 +1192,7 @@ func (s *SplitScheduler) ExpireExternalLayers(ctx context.Context, limit int) (i
 	return expired, nil
 }
 
-func (s *SplitScheduler) expireExternalAttempt(ctx context.Context, ref SplitAttemptRef, now time.Time) bool {
+func (s *SplitScheduler) expireExternalAttempt(ctx context.Context, ref SplitAttemptRef, _ time.Time) bool {
 	handled := false
 	txErr := s.Batches.RunSplitTx(ctx, Scope{TenantID: ref.TenantID}, []string{splitBatchLockKey(ref.TenantID, ref.BatchID)}, func(txCtx context.Context, tx SplitTx) *Error {
 		batch, err := tx.LockBatch(txCtx, ref.TenantID, ref.BatchID)
@@ -1211,6 +1212,9 @@ func (s *SplitScheduler) expireExternalAttempt(ctx context.Context, ref SplitAtt
 			(attempt.Status != SplitAttemptStatusPending && attempt.Status != SplitAttemptStatusRunning) {
 			return nil
 		}
+		// Re-read the clock under the batch lock: time may have crossed the
+		// deadline while waiting for the lock or while earlier rows expired.
+		now := s.nowTime().UTC()
 		if !attempt.Deadline.IsZero() && now.Before(attempt.Deadline) {
 			return nil
 		}
@@ -1329,11 +1333,6 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 	default:
 		return nil, ErrInvalidField("status", "layer result status must be succeeded, failed or timeout")
 	}
-	at := in.At
-	if at.IsZero() {
-		at = s.nowTime()
-	}
-	at = at.UTC()
 	var job SplitLayerJob
 	jobFound := false
 	if q := s.externalQueue(); q != nil {
@@ -1349,8 +1348,11 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 		if err != nil {
 			return err
 		}
+		// Always use the server clock read under the batch lock; caller-supplied
+		// timestamps must never extend the per-layer deadline.
+		lockAt := s.nowTime().UTC()
 		audit := SplitLayerAudit{
-			At:         at,
+			At:         lockAt,
 			Scope:      batch.Scope,
 			BatchID:    batch.ID,
 			Step:       in.Step,
@@ -1419,7 +1421,8 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 		if attempt.Status != SplitAttemptStatusRunning {
 			return drop(SplitLayerDispositionDroppedStale, "ATTEMPT_STATE_"+strings.ToUpper(attempt.Status))
 		}
-		if attempt.Deadline.IsZero() || !at.Before(attempt.Deadline) {
+		timeoutResult := func(at time.Time) *Error {
+			audit.At = at
 			if terr := s.applyTimeoutTx(txCtx, tx, &batch, idx, at, audit); terr != nil {
 				return terr
 			}
@@ -1434,14 +1437,42 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 			result.Batch = &batchCopy
 			return nil
 		}
+		if attempt.Deadline.IsZero() || !lockAt.Before(attempt.Deadline) {
+			return timeoutResult(lockAt)
+		}
+		var verifyErr *Error
 		if in.VerifyWriteBack != nil {
-			if verr := in.VerifyWriteBack(txCtx); verr != nil {
+			verifyErr = in.VerifyWriteBack(txCtx)
+		}
+		// Permission review can take time (or advance the scheduler clock in
+		// tests). Re-read the clock after it and before committing anything so a
+		// result that crossed the 120 second deadline cannot be adopted.
+		at := s.nowTime().UTC()
+		audit.At = at
+		if attempt.Deadline.IsZero() || !at.Before(attempt.Deadline) {
+			return timeoutResult(at)
+		}
+		if verifyErr != nil {
+			if !splitExternalWriteBackRevocation(verifyErr) {
 				code := "WRITE_BACK_DENIED"
-				if verr.Code != "" {
-					code = verr.Code
+				if verifyErr.Code != "" {
+					code = verifyErr.Code
 				}
 				return drop(SplitLayerDispositionDroppedMismatch, code)
 			}
+			// Definitive permission revocation invalidates the attempt so a later
+			// restoration of permission cannot revive the old provider result.
+			failureIn := SplitLayerResultInput{
+				TenantID:  in.TenantID,
+				BatchID:   in.BatchID,
+				Step:      in.Step,
+				Attempt:   in.Attempt,
+				AttemptID: in.AttemptID,
+				Status:    "failed",
+				ErrorCode: SplitAttemptErrorFailed,
+				At:        at,
+			}
+			return s.applyAttemptFailureTx(txCtx, tx, &batch, idx, failureIn, at, audit, result, false, SplitAttemptErrorFailed, job, jobFound)
 		}
 		nextStatus := SplitAttemptStatusFailed
 		code := SplitAttemptErrorFailed
@@ -1463,6 +1494,14 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 				code = SplitAttemptErrorFailed
 			}
 		}
+		// Use the actual conditional-update moment for the deadline predicate
+		// and row timestamps; never reuse a timestamp sampled before the lock or
+		// before permission review.
+		commitAt := s.nowTime().UTC()
+		audit.At = commitAt
+		if attempt.Deadline.IsZero() || !commitAt.Before(attempt.Deadline) {
+			return timeoutResult(commitAt)
+		}
 		matched, cerr := tx.ConditionalUpdateAttempt(txCtx, ConditionalExternalAttemptUpdate{
 			TenantID:    in.TenantID,
 			BatchID:     in.BatchID,
@@ -1472,12 +1511,12 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 			CallID:      in.CallID,
 			ExpectedRev: in.AttemptRev,
 			Generation:  in.Generation,
-			At:          at,
+			At:          commitAt,
 			Status:      nextStatus,
 			OutputHash:  outputHash,
 			ErrorCode:   code,
 			UpdatedBy:   batch.Actor,
-			UpdatedAt:   at,
+			UpdatedAt:   commitAt,
 		})
 		if cerr != nil {
 			return cerr
@@ -1495,17 +1534,32 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 			Output:        in.Output,
 			ErrorCode:     in.ErrorCode,
 			InvalidOutput: in.InvalidOutput,
-			At:            at,
+			At:            commitAt,
 		}
 		if in.Status == "succeeded" {
-			return s.applyAttemptSuccessTx(txCtx, tx, &batch, idx, localIn, at, audit, result, job, jobFound)
+			return s.applyAttemptSuccessTx(txCtx, tx, &batch, idx, localIn, commitAt, audit, result, job, jobFound)
 		}
-		return s.applyAttemptFailureTx(txCtx, tx, &batch, idx, localIn, at, audit, result, invalidOutput, code, job, jobFound)
+		return s.applyAttemptFailureTx(txCtx, tx, &batch, idx, localIn, commitAt, audit, result, invalidOutput, code, job, jobFound)
 	})
 	if txErr != nil {
 		return nil, txErr
 	}
 	return result, nil
+}
+
+// splitExternalWriteBackRevocation distinguishes a definitive permission
+// revocation from a transient revalidation failure. Only definitive
+// revocations invalidate the running attempt; transient failures drop the
+// current result but leave the attempt available while the condition clears.
+func splitExternalWriteBackRevocation(err *Error) bool {
+	if err == nil {
+		return false
+	}
+	switch err.Code {
+	case CodeDenied, CodeRoleForbidden, CodeUnauthenticated, CodeHumanRequired:
+		return true
+	}
+	return err.Status == http.StatusUnauthorized || err.Status == http.StatusForbidden
 }
 
 func splitNextAgentStep(steps []SplitStep, current string) (string, *string) {

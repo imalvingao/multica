@@ -28,6 +28,13 @@ type splitExternalPGBridgeEnv struct {
 	agent1   string
 	agent2   string
 	agent3   string
+	clockMu  sync.Mutex
+}
+
+func (e *splitExternalPGBridgeEnv) nowTime() time.Time {
+	e.clockMu.Lock()
+	defer e.clockMu.Unlock()
+	return e.now
 }
 
 func newSplitExternalPGBridgeEnv(t *testing.T, pool *pgxpool.Pool, ctx context.Context) *splitExternalPGBridgeEnv {
@@ -85,21 +92,23 @@ func newSplitExternalPGBridgeEnv(t *testing.T, pool *pgxpool.Pool, ctx context.C
 		BannedAgents:   []string{testUUID(t, 47001), testUUID(t, 47002)},
 		BannedGroups:   []string{testUUID(t, 47003)},
 		Batches:        env.batches,
-		Now:            func() time.Time { return env.now },
+		Now:            func() time.Time { return env.nowTime() },
 	})
 	env.svc.ExternalConfig = env.adapter
 	env.svc.ExternalOptions = env.adapter
 	env.svc.ExternalBindings = env.adapter
 	env.extQueue = NewPGSplitExternalLayerQueue(pool)
 	env.sched.ExternalQueue = env.extQueue
-	env.sched.Now = func() time.Time { return env.now }
-	env.svc.Now = func() time.Time { return env.now }
+	env.sched.Now = func() time.Time { return env.nowTime() }
+	env.svc.Now = func() time.Time { return env.nowTime() }
 	env.bridge = NewSplitExternalWorkerBridge(env.sched, env.batches, env.extQueue)
-	env.bridge.Now = func() time.Time { return env.now }
+	env.bridge.Now = func() time.Time { return env.nowTime() }
 	return env
 }
 
 func (e *splitExternalPGBridgeEnv) advance(d time.Duration) {
+	e.clockMu.Lock()
+	defer e.clockMu.Unlock()
 	e.now = e.now.Add(d)
 	if e.clock != nil {
 		*e.clock = e.now
@@ -112,7 +121,7 @@ func (e *splitExternalPGBridgeEnv) newBridgeWorker(invoker splitllm.Invoker) *sp
 		LocalConfig: func() (splitllm.Config, error) { return **localCfg, nil },
 		State:       e.state,
 		Secrets:     splitExtFakeSecrets{value: "provider-secret"},
-		Now:         func() time.Time { return e.now },
+		Now:         func() time.Time { return e.nowTime() },
 		Guard: splitllm.Guard{
 			AuthorizeSend: func(ctx context.Context, job splitllm.Job) error {
 				if err := e.adapter.RevalidateSplitExternalCall(ctx, splitExtFacts(job), "send"); err != nil {
@@ -174,6 +183,52 @@ func (e *splitExternalPGBridgeEnv) claim(t *testing.T) *splitllm.Job {
 		t.Fatal("claim external PG job returned nil")
 	}
 	return job
+}
+
+func (e *splitExternalPGBridgeEnv) generate(t *testing.T, batchID, step string, retryOf *int) SplitBatch {
+	t.Helper()
+	rec := e.getBatch(t, batchID)
+	body := map[string]any{"step": step}
+	if retryOf != nil {
+		body["retry_of"] = *retryOf
+	}
+	genRec := e.do(http.MethodPost, splitBatchPath(batchID)+"/generate", humanP(e.memberA),
+		jsonBody(body), writeHeaders(uuid.NewString(), fmt.Sprintf("%d", rec.Rev)))
+	if genRec.Code != http.StatusAccepted {
+		t.Fatalf("manual retry %s status = %d body=%s", step, genRec.Code, genRec.Body.String())
+	}
+	return splitDecodeBatch(t, genRec, http.StatusAccepted)
+}
+
+func splitPGOutboxCounts(t *testing.T, pool *pgxpool.Pool, ctx context.Context, tenantID, batchID string) (total, pending int) {
+	t.Helper()
+	row := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE o.status='pending')
+		FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id
+		WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND o.destination=$3`,
+		tenantID, SplitLayerStreamPrefix+batchID, SplitExternalGenerateOutboxDestination)
+	if err := row.Scan(&total, &pending); err != nil {
+		t.Fatalf("count PG external outbox: %v", err)
+	}
+	return total, pending
+}
+
+func splitPGWaitAdvisoryWaiter(t *testing.T, pool *pgxpool.Pool, ctx context.Context) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks
+			WHERE locktype='advisory' AND NOT granted`).Scan(&waiting); err != nil {
+			t.Fatalf("poll PG advisory lock waiter: %v", err)
+		}
+		if waiting > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for PG advisory lock waiter")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestPGSplitExternalBridgeLayeredSuccessAndDuplicateDrop(t *testing.T) {
@@ -657,7 +712,7 @@ func TestPGSplitExternalBridgeConditionalUpdatePermissionAndDeadline(t *testing.
 		}
 	})
 
-	t.Run("permission denial drops then unmodified attempt applies once", func(t *testing.T) {
+	t.Run("transient write-back denial drops then unmodified attempt applies once", func(t *testing.T) {
 		env := newSplitExternalPGBridgeEnv(t, pool, ctx)
 		batch := env.createLayered(t, "PG permission drop", 1)
 		job := env.claim(t)
@@ -669,13 +724,13 @@ func TestPGSplitExternalBridgeConditionalUpdatePermissionAndDeadline(t *testing.
 			splitCandidateItem(SplitOrphanSource, "PG Applied After Permission"),
 		})
 		env.bridge.RevalidateWriteBack = func(context.Context, SplitExternalCallFacts) *Error {
-			return newError(http.StatusForbidden, "FORBIDDEN", "write-back permission revoked", "batch")
+			return newError(http.StatusServiceUnavailable, "SPLIT_LLM_UNAVAILABLE", "write-back temporarily unavailable", "executor")
 		}
 		if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(validOutput)}); err != nil {
-			t.Fatalf("permission denied PG write-back: %v", err)
+			t.Fatalf("transient denied PG write-back: %v", err)
 		}
-		if got := splitExtAuditDrops(env.audit.Records(), batch.ID, SplitLayerDispositionDroppedMismatch, "FORBIDDEN"); got != 1 {
-			t.Fatalf("PG permission drop audits = %d, want 1", got)
+		if got := splitExtAuditDrops(env.audit.Records(), batch.ID, SplitLayerDispositionDroppedMismatch, "SPLIT_LLM_UNAVAILABLE"); got != 1 {
+			t.Fatalf("PG transient permission drop audits = %d, want 1", got)
 		}
 		afterDenied := env.getBatch(t, batch.ID)
 		if afterDenied.Rev != before.Rev || len(afterDenied.Nodes) != 0 ||
@@ -768,5 +823,345 @@ func TestPGSplitExternalBridgeRevocationInvalidatesAttempt(t *testing.T) {
 	}
 	if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, batch.ID); got != 0 {
 		t.Fatalf("late revoked node rows = %d, want 0", got)
+	}
+}
+
+func TestPGSplitExternalBridgeDefinitiveRevocationCannotReuseOldResult(t *testing.T) {
+	pool, ctx := newTemplateIntegrationPool(t)
+	env := newSplitExternalPGBridgeEnv(t, pool, ctx)
+	batch := env.createLayered(t, "PG external definitive revocation", 1)
+	job := env.claim(t)
+	if err := env.bridge.BeginCall(ctx, job); err != nil {
+		t.Fatalf("BeginCall: %v", err)
+	}
+	savedPolicies, err := env.policies.ListByTenant(ctx, env.tenantA)
+	if err != nil {
+		t.Fatalf("save policies: %v", err)
+	}
+	env.policies.Add(Policy{
+		ID: uuid.NewString(), TenantID: env.tenantA, Scope: env.projAScope(),
+		Action: PermEpicCreate, SubjectKind: SubjectAgent, SubjectID: env.agent1, Effect: EffectDeny,
+	})
+	env.bridge.RevalidateWriteBack = func(ctx context.Context, facts SplitExternalCallFacts) *Error {
+		return env.adapter.RevalidateSplitExternalCall(ctx, facts, "writeback")
+	}
+	out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+		splitCandidateItem(SplitOrphanSource, "PG Revoked Old Result Epic"),
+	})
+	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+		t.Fatalf("definitive revoked PG write-back: %v", err)
+	}
+	revoked := env.getBatch(t, batch.ID)
+	attempt := splitExtAttemptRec(t, revoked, SplitKindEpic, 1)
+	if revoked.Status != SplitBatchStatusFailed || attempt.Status != SplitAttemptStatusFailed ||
+		attempt.ErrorCode != SplitAttemptErrorFailed || len(revoked.Nodes) != 0 {
+		t.Fatalf("definitive revocation state = batch:%s attempt:%+v nodes:%d", revoked.Status, attempt, len(revoked.Nodes))
+	}
+	if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, batch.ID); got != 0 {
+		t.Fatalf("revoked PG node rows = %d, want 0", got)
+	}
+	if splitExtAuditCount(env.audit.Records(), batch.ID, SplitAuditLayerFailed) != 1 {
+		t.Fatal("definitive revocation failure audit missing")
+	}
+
+	// Restoring the permission must not revive the invalidated attempt or let
+	// the old provider result apply.
+	env.policies.Replace(savedPolicies)
+	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+		t.Fatalf("old result after permission restore: %v", err)
+	}
+	afterRestore := env.getBatch(t, batch.ID)
+	afterRestoreAttempt := splitExtAttemptRec(t, afterRestore, SplitKindEpic, 1)
+	if afterRestore.Rev != revoked.Rev || afterRestore.Status != SplitBatchStatusFailed ||
+		afterRestoreAttempt.Status != SplitAttemptStatusFailed ||
+		afterRestoreAttempt.CallID != job.CallID || len(afterRestore.Nodes) != 0 {
+		t.Fatalf("restored permission reused old result: rev:%d->%d status:%s attempt:%+v nodes:%d",
+			revoked.Rev, afterRestore.Rev, afterRestore.Status, afterRestoreAttempt, len(afterRestore.Nodes))
+	}
+	if got := splitExtAuditDrops(env.audit.Records(), batch.ID, SplitLayerDispositionDroppedDuplicate, "ATTEMPT_ALREADY_TERMINAL"); got != 1 {
+		t.Fatalf("old result after restore drop audits = %d, want 1", got)
+	}
+
+	// Only a manual retry creates a fresh attempt and call id.
+	retry := env.generate(t, batch.ID, SplitKindEpic, splitExtIntPtr(1))
+	retryRec := env.getBatch(t, batch.ID)
+	retryAttempt := splitExtAttemptRec(t, retryRec, SplitKindEpic, 2)
+	if retry.Status != SplitBatchStatusGenerating || retryAttempt.Status != SplitAttemptStatusPending ||
+		retryAttempt.CallID == "" || retryAttempt.CallID == job.CallID ||
+		!retryAttempt.Deadline.Equal(env.nowTime().Add(SplitLayerTimeout)) {
+		t.Fatalf("manual retry after PG revocation = attempt:%+v batch=%s", retryAttempt, retry.Status)
+	}
+	job2 := env.claim(t)
+	if job2.CallID != retryAttempt.CallID || job2.Attempt != 2 || job2.AttemptRev != 1 {
+		t.Fatalf("claimed manual retry job = %+v, want call %s", job2, retryAttempt.CallID)
+	}
+	invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
+		return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+			splitCandidateItem(SplitOrphanSource, "PG Manual Retry After Revocation Epic"),
+		}))}, nil
+	}}
+	worker := env.newBridgeWorker(invoker)
+	if err := worker.Process(ctx, *job2); err != nil {
+		t.Fatalf("process PG manual retry after revocation: %v", err)
+	}
+	final := env.getBatch(t, batch.ID)
+	if final.Status != SplitBatchStatusReview || len(final.Nodes) != 1 ||
+		splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, batch.ID) != 1 ||
+		invoker.count() != 1 {
+		t.Fatalf("PG manual retry after revocation result = status:%s nodes:%d invoker:%d",
+			final.Status, len(final.Nodes), invoker.count())
+	}
+}
+
+func TestPGSplitExternalBridgeWriteBackDeadlineBoundary(t *testing.T) {
+	cases := []struct {
+		name         string
+		beforeReview time.Duration
+		duringReview time.Duration
+	}{
+		{"verify review reaches exact deadline", 119 * time.Second, time.Second},
+		{"verify review passes deadline by two seconds", 119 * time.Second, 2 * time.Second},
+		{"verify review advances 121s from start", 0, SplitLayerTimeout + time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, ctx := newTemplateIntegrationPool(t)
+			env := newSplitExternalPGBridgeEnv(t, pool, ctx)
+			// Keep the original outbox row leased past the deadline so the
+			// manual retry's fresh row is the only claimable job.
+			env.bridge.Lease = 10 * time.Minute
+			batch := env.createLayered(t, "PG external deadline boundary "+tc.name, 2)
+			job := env.claim(t)
+			if err := env.bridge.BeginCall(ctx, job); err != nil {
+				t.Fatalf("BeginCall: %v", err)
+			}
+			env.advance(tc.beforeReview)
+			env.bridge.RevalidateWriteBack = func(context.Context, SplitExternalCallFacts) *Error {
+				env.advance(tc.duringReview)
+				return nil
+			}
+			out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+				splitCandidateItem(SplitOrphanSource, "PG Crossed Deadline Epic"),
+			})
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+				t.Fatalf("cross-deadline PG write-back: %v", err)
+			}
+			env.bridge.RevalidateWriteBack = nil
+			rec := env.getBatch(t, batch.ID)
+			attempt := splitExtAttemptRec(t, rec, SplitKindEpic, 1)
+			if rec.Status != SplitBatchStatusFailed || attempt.Status != SplitAttemptStatusFailed ||
+				attempt.ErrorCode != SplitAttemptErrorTimeout || len(rec.Nodes) != 0 {
+				t.Fatalf("cross-deadline state = batch:%s attempt:%+v nodes:%d", rec.Status, attempt, len(rec.Nodes))
+			}
+			if splitExtHasAttempt(rec, SplitKindStory, 1) {
+				t.Fatalf("cross-deadline result created next layer attempt: %+v", rec.Attempts)
+			}
+			if total, pending := splitPGOutboxCounts(t, pool, ctx, env.tenantA, batch.ID); total != 1 || pending != 0 {
+				t.Fatalf("cross-deadline outbox = total:%d pending:%d, want original only", total, pending)
+			}
+			if splitExtAuditCount(env.audit.Records(), batch.ID, SplitAuditLayerTimeout) != 1 {
+				t.Fatal("cross-deadline timeout audit missing")
+			}
+			beforeStale := rec.Rev
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+				t.Fatalf("stale cross-deadline replay: %v", err)
+			}
+			afterStale := env.getBatch(t, batch.ID)
+			if afterStale.Rev != beforeStale || afterStale.Status != SplitBatchStatusFailed || len(afterStale.Nodes) != 0 {
+				t.Fatalf("stale replay mutated timed out batch rev:%d->%d status:%s nodes:%d",
+					beforeStale, afterStale.Rev, afterStale.Status, len(afterStale.Nodes))
+			}
+
+			retry := env.generate(t, batch.ID, SplitKindEpic, splitExtIntPtr(1))
+			retryRec := env.getBatch(t, batch.ID)
+			retryAttempt := splitExtAttemptRec(t, retryRec, SplitKindEpic, 2)
+			if retry.Status != SplitBatchStatusGenerating || retryAttempt.Status != SplitAttemptStatusPending ||
+				retryAttempt.CallID == "" || retryAttempt.CallID == job.CallID ||
+				!retryAttempt.Deadline.Equal(env.nowTime().Add(SplitLayerTimeout)) {
+				t.Fatalf("manual retry attempt = %+v batch=%s", retryAttempt, retry.Status)
+			}
+			if total, pending := splitPGOutboxCounts(t, pool, ctx, env.tenantA, batch.ID); total != 2 || pending != 1 {
+				t.Fatalf("manual retry outbox = total:%d pending:%d, want new retry row", total, pending)
+			}
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+				t.Fatalf("stale replay after manual retry: %v", err)
+			}
+			afterRetryStale := env.getBatch(t, batch.ID)
+			if afterRetryStale.Rev != retryRec.Rev || afterRetryStale.Status != SplitBatchStatusGenerating || len(afterRetryStale.Nodes) != 0 {
+				t.Fatalf("stale replay after retry mutated batch rev:%d->%d status:%s nodes:%d",
+					retryRec.Rev, afterRetryStale.Rev, afterRetryStale.Status, len(afterRetryStale.Nodes))
+			}
+
+			job2 := env.claim(t)
+			if job2.CallID != retryAttempt.CallID || job2.Attempt != 2 || job2.AttemptRev != 1 {
+				t.Fatalf("claimed manual retry job = %+v, want call %s", job2, retryAttempt.CallID)
+			}
+			invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
+				return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+					splitCandidateItem(SplitOrphanSource, "PG Manual Retry Epic"),
+				}))}, nil
+			}}
+			worker := env.newBridgeWorker(invoker)
+			if err := worker.Process(ctx, *job2); err != nil {
+				t.Fatalf("process PG manual retry: %v", err)
+			}
+			recovered := env.getBatch(t, batch.ID)
+			if invoker.count() != 1 || recovered.Status != SplitBatchStatusGenerating || len(recovered.Nodes) != 1 ||
+				!splitExtHasAttempt(recovered, SplitKindStory, 1) {
+				t.Fatalf("manual retry result = batch:%s nodes:%d invoker:%d attempts:%+v",
+					recovered.Status, len(recovered.Nodes), invoker.count(), recovered.Attempts)
+			}
+		})
+	}
+}
+
+func TestPGSplitExternalBridgeLockWaitDeadlineBoundary(t *testing.T) {
+	cases := []struct {
+		name    string
+		advance time.Duration
+	}{
+		{"exact deadline", SplitLayerTimeout},
+		{"past deadline", SplitLayerTimeout + time.Second},
+	}
+	for _, tc := range cases {
+		t.Run("BeginCall lock wait "+tc.name, func(t *testing.T) {
+			pool, ctx := newTemplateIntegrationPool(t)
+			env := newSplitExternalPGBridgeEnv(t, pool, ctx)
+			env.bridge.Lease = 10 * time.Minute
+			batch := env.createLayered(t, "PG lock wait BeginCall "+tc.name, 1)
+			job := env.claim(t)
+			lockTx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin lock tx: %v", err)
+			}
+			if _, err := lockTx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+				splitBatchLockKey(env.tenantA, batch.ID)); err != nil {
+				_ = lockTx.Rollback(ctx)
+				t.Fatalf("acquire split batch lock: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- env.bridge.BeginCall(ctx, job) }()
+			splitPGWaitAdvisoryWaiter(t, pool, ctx)
+			env.advance(tc.advance)
+			if err := lockTx.Rollback(ctx); err != nil {
+				t.Fatalf("release split batch lock: %v", err)
+			}
+			beginErr := <-done
+			if !errors.Is(beginErr, splitllm.ErrDeadline) {
+				t.Fatalf("lock-wait BeginCall = %v, want ErrDeadline", beginErr)
+			}
+			if job.AttemptRev != 1 {
+				t.Fatalf("lock-wait BeginCall advanced AttemptRev to %d, want 1", job.AttemptRev)
+			}
+			rec := env.getBatch(t, batch.ID)
+			attempt := splitExtAttemptRec(t, rec, SplitKindEpic, 1)
+			if rec.Status != SplitBatchStatusFailed || attempt.Status != SplitAttemptStatusFailed ||
+				attempt.ErrorCode != SplitAttemptErrorTimeout || len(rec.Nodes) != 0 ||
+				splitExtHasAttempt(rec, SplitKindStory, 1) {
+				t.Fatalf("lock-wait BeginCall state = batch:%s attempt:%+v nodes:%d", rec.Status, attempt, len(rec.Nodes))
+			}
+			if total, pending := splitPGOutboxCounts(t, pool, ctx, env.tenantA, batch.ID); total != 1 || pending != 0 {
+				t.Fatalf("lock-wait BeginCall outbox = total:%d pending:%d, want original only", total, pending)
+			}
+			if splitExtAuditCount(env.audit.Records(), batch.ID, SplitAuditLayerTimeout) != 1 {
+				t.Fatal("lock-wait BeginCall timeout audit missing")
+			}
+			retry := env.generate(t, batch.ID, SplitKindEpic, splitExtIntPtr(1))
+			retryAttempt := splitExtAttemptRec(t, env.getBatch(t, batch.ID), SplitKindEpic, 2)
+			if retry.Status != SplitBatchStatusGenerating || retryAttempt.Status != SplitAttemptStatusPending ||
+				retryAttempt.CallID == job.CallID {
+				t.Fatalf("manual retry after lock-wait timeout = attempt:%+v batch=%s", retryAttempt, retry.Status)
+			}
+		})
+
+		t.Run("write-back lock wait "+tc.name, func(t *testing.T) {
+			pool, ctx := newTemplateIntegrationPool(t)
+			env := newSplitExternalPGBridgeEnv(t, pool, ctx)
+			env.bridge.Lease = 10 * time.Minute
+			batch := env.createLayered(t, "PG lock wait write-back "+tc.name, 2)
+			job := env.claim(t)
+			if err := env.bridge.BeginCall(ctx, job); err != nil {
+				t.Fatalf("BeginCall: %v", err)
+			}
+			out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+				splitCandidateItem(SplitOrphanSource, "PG Lock Wait Late Epic"),
+			})
+			in := splitExtResultInput(job, "succeeded", out, "", time.Time{})
+			lockTx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin lock tx: %v", err)
+			}
+			if _, err := lockTx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+				splitBatchLockKey(env.tenantA, batch.ID)); err != nil {
+				_ = lockTx.Rollback(ctx)
+				t.Fatalf("acquire split batch lock: %v", err)
+			}
+			type applyOutcome struct {
+				res *SplitLayerApplyResult
+				err *Error
+			}
+			done := make(chan applyOutcome, 1)
+			go func() {
+				res, applyErr := env.sched.ApplyExternalLayerResult(ctx, in)
+				done <- applyOutcome{res: res, err: applyErr}
+			}()
+			splitPGWaitAdvisoryWaiter(t, pool, ctx)
+			env.advance(tc.advance)
+			if err := lockTx.Rollback(ctx); err != nil {
+				t.Fatalf("release split batch lock: %v", err)
+			}
+			got := <-done
+			if got.err != nil || got.res == nil || got.res.Disposition != SplitLayerDispositionDroppedLate ||
+				got.res.Code != SplitAttemptErrorTimeout {
+				t.Fatalf("lock-wait write-back = %+v err=%+v", got.res, got.err)
+			}
+			rec := env.getBatch(t, batch.ID)
+			attempt := splitExtAttemptRec(t, rec, SplitKindEpic, 1)
+			if rec.Status != SplitBatchStatusFailed || attempt.Status != SplitAttemptStatusFailed ||
+				attempt.ErrorCode != SplitAttemptErrorTimeout || len(rec.Nodes) != 0 ||
+				splitExtHasAttempt(rec, SplitKindStory, 1) {
+				t.Fatalf("lock-wait write-back state = batch:%s attempt:%+v nodes:%d", rec.Status, attempt, len(rec.Nodes))
+			}
+			if total, pending := splitPGOutboxCounts(t, pool, ctx, env.tenantA, batch.ID); total != 1 || pending != 0 {
+				t.Fatalf("lock-wait write-back outbox = total:%d pending:%d, want original only", total, pending)
+			}
+			if splitExtAuditCount(env.audit.Records(), batch.ID, SplitAuditLayerTimeout) != 1 {
+				t.Fatal("lock-wait write-back timeout audit missing")
+			}
+			beforeStale := rec.Rev
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+				t.Fatalf("stale lock-wait replay: %v", err)
+			}
+			afterStale := env.getBatch(t, batch.ID)
+			if afterStale.Rev != beforeStale || afterStale.Status != SplitBatchStatusFailed || len(afterStale.Nodes) != 0 {
+				t.Fatalf("stale replay mutated timed out batch rev:%d->%d status:%s nodes:%d",
+					beforeStale, afterStale.Rev, afterStale.Status, len(afterStale.Nodes))
+			}
+			retry := env.generate(t, batch.ID, SplitKindEpic, splitExtIntPtr(1))
+			retryAttempt := splitExtAttemptRec(t, env.getBatch(t, batch.ID), SplitKindEpic, 2)
+			if retry.Status != SplitBatchStatusGenerating || retryAttempt.Status != SplitAttemptStatusPending ||
+				retryAttempt.CallID == "" || retryAttempt.CallID == job.CallID {
+				t.Fatalf("manual retry after lock-wait write-back = attempt:%+v batch=%s", retryAttempt, retry.Status)
+			}
+			job2 := env.claim(t)
+			if job2.CallID != retryAttempt.CallID || job2.Attempt != 2 || job2.AttemptRev != 1 {
+				t.Fatalf("claimed manual retry job = %+v, want call %s", job2, retryAttempt.CallID)
+			}
+			invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
+				return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+					splitCandidateItem(SplitOrphanSource, "PG Lock Wait Retry Epic"),
+				}))}, nil
+			}}
+			worker := env.newBridgeWorker(invoker)
+			if err := worker.Process(ctx, *job2); err != nil {
+				t.Fatalf("process manual retry after lock-wait write-back: %v", err)
+			}
+			recovered := env.getBatch(t, batch.ID)
+			if invoker.count() != 1 || recovered.Status != SplitBatchStatusGenerating || len(recovered.Nodes) != 1 ||
+				!splitExtHasAttempt(recovered, SplitKindStory, 1) {
+				t.Fatalf("manual retry result = batch:%s nodes:%d invoker:%d attempts:%+v",
+					recovered.Status, len(recovered.Nodes), invoker.count(), recovered.Attempts)
+			}
+		})
 	}
 }
