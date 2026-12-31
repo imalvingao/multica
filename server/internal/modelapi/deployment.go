@@ -66,11 +66,12 @@ func (s DeploymentModeState) TenantEgressOpen() bool {
 }
 
 // LegacyReadable reports whether the legacy deployment singleton may still be
-// read. The marker must be present and legacy mode; once the marker commits
-// tenant mode (or is missing) the legacy path is closed even if the legacy
-// config is present.
+// read. The marker must be present, in legacy mode, with legacy egress
+// explicitly enabled and scheduling not paused; once egress is closed, the
+// marker commits tenant mode or is missing, the legacy path is closed even if
+// the legacy config is present.
 func (s DeploymentModeState) LegacyReadable() bool {
-	return s.Found && s.Mode == DeploymentModeLegacy && !s.SchedulingPaused
+	return s.Found && s.Mode == DeploymentModeLegacy && s.EgressEnabled && !s.SchedulingPaused
 }
 
 // DeploymentModeProvider loads the authoritative deployment mode marker. Every

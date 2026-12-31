@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/collabv1"
 	"github.com/multica-ai/multica/server/internal/modelapi"
 	"github.com/multica-ai/multica/server/internal/splitllm"
@@ -67,6 +68,60 @@ func writeError(command string, err error) {
 		out.Reason = derr.Reason
 	}
 	writeOutput(out)
+}
+
+func cliRejectionAction(command string) string {
+	switch command {
+	case "dry-run", "import":
+		return collabv1.ModelAPIActionImportRejected
+	case "recompile":
+		return collabv1.ModelAPIActionRecompileRejected
+	case "switch":
+		return collabv1.ModelAPIActionSwitchRejected
+	case "rollback-close-egress", "rollback-revoke-jobs", "rollback":
+		return collabv1.ModelAPIActionRollbackRejected
+	default:
+		return ""
+	}
+}
+
+// recordCLIRejection records one redacted denied audit event for a command that
+// is rejected before entering a deployment operation (trust, manifest approval,
+// identity binding, policy/catalog availability, deployment mode or legacy
+// configuration). It is only called on those early exits, so a request rejected
+// by the deployment library, which already audits transactionally, is never
+// double counted. An unverified supplied operator UUID is never recorded as an
+// authenticated actor or operator_id.
+func recordCLIRejection(ctx context.Context, pool *pgxpool.Pool, command, reason string, identityVerified bool, operatorID string) {
+	if pool == nil || strings.TrimSpace(reason) == "" {
+		return
+	}
+	action := cliRejectionAction(command)
+	if action == "" {
+		return
+	}
+	meta := map[string]any{
+		"source":            "cli",
+		"command":           command,
+		"identity_verified": identityVerified,
+	}
+	actorID := ""
+	if identityVerified && collabv1.ValidUUID(operatorID) {
+		actorID = strings.ToLower(strings.TrimSpace(operatorID))
+		meta["operator_id"] = actorID
+	}
+	auditCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = audit.Record(auditCtx, pool, audit.Event{
+		Category:   audit.CategoryModelAPI,
+		Action:     action,
+		ActorType:  audit.ActorSystem,
+		ActorID:    actorID,
+		TargetType: collabv1.DeploymentTargetMode,
+		Result:     audit.ResultDenied,
+		ReasonCode: reason,
+		Metadata:   meta,
+	})
 }
 
 func loadApprovedList(path string) (collabv1.ApprovedList, error) {
@@ -142,17 +197,20 @@ func main() {
 	// not authorize anything without the matching private key proof.
 	trust, terr := modelapi.LoadDeploymentTrustFromEnv(os.Getenv)
 	if terr != nil {
+		recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonUnauthorized, false, "")
 		writeOutput(output{OK: false, Command: command, Error: "deployment trust is unavailable", Reason: collabv1.DeploymentReasonUnauthorized})
 		os.Exit(1)
 	}
 	privateKey, kerr := modelapi.LoadDeploymentIdentityPrivateKeyFromFile(identityKey)
 	if kerr != nil {
+		recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonUnauthorized, false, "")
 		writeOutput(output{OK: false, Command: command, Error: "deployment identity key is unavailable", Reason: collabv1.DeploymentReasonUnauthorized})
 		os.Exit(1)
 	}
 	operator = strings.ToLower(strings.TrimSpace(operator))
 	publicKey, ok := trust.OperatorPublicKey(operator)
 	if !ok || !bytes.Equal(publicKey, privateKey.Public().(ed25519.PublicKey)) {
+		recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonUnauthorized, false, "")
 		writeOutput(output{OK: false, Command: command, Error: "deployment identity is unauthorized", Reason: collabv1.DeploymentReasonUnauthorized})
 		os.Exit(1)
 	}
@@ -169,14 +227,19 @@ func main() {
 		var lerr error
 		list, lerr = loadApprovedList(listPath)
 		if lerr != nil {
-			writeOutput(output{OK: false, Command: command, Error: "approved list manifest is invalid", Reason: reasonOf(lerr, collabv1.DeploymentReasonInvalidManifest)})
+			reason := reasonOf(lerr, collabv1.DeploymentReasonInvalidManifest)
+			recordCLIRejection(ctx, pool, command, reason, true, operator)
+			writeOutput(output{OK: false, Command: command, Error: "approved list manifest is invalid", Reason: reason})
 			os.Exit(1)
 		}
 		if verr := collabv1.VerifyApprovedListApproval(list, trust); verr != nil {
-			writeOutput(output{OK: false, Command: command, Error: "approved list manifest is not authorized", Reason: reasonOf(verr, collabv1.DeploymentReasonApprovalInvalid)})
+			reason := reasonOf(verr, collabv1.DeploymentReasonApprovalInvalid)
+			recordCLIRejection(ctx, pool, command, reason, true, operator)
+			writeOutput(output{OK: false, Command: command, Error: "approved list manifest is not authorized", Reason: reason})
 			os.Exit(1)
 		}
 		if !strings.EqualFold(list.DeploymentIdentity, operator) {
+			recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonUnauthorized, true, operator)
 			writeOutput(output{OK: false, Command: command, Error: "deployment identity is not authorized for this approval", Reason: collabv1.DeploymentReasonUnauthorized})
 			os.Exit(1)
 		}
@@ -209,6 +272,7 @@ func main() {
 	if needsPolicy {
 		policy, perr := modelapi.LoadDeploymentPolicyFromEnv()
 		if perr != nil {
+			recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonPolicyUnavailable, true, operator)
 			writeOutput(output{OK: false, Command: command, Error: "deployment policy is unavailable", Reason: collabv1.DeploymentReasonPolicyUnavailable})
 			os.Exit(1)
 		}
@@ -218,6 +282,7 @@ func main() {
 	if needsCatalog {
 		catalog, cerr := modelapi.LoadSecretCatalogFromEnv()
 		if cerr != nil {
+			recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonCredentialRejected, true, operator)
 			writeOutput(output{OK: false, Command: command, Error: "credential catalog is unavailable", Reason: collabv1.DeploymentReasonCredentialRejected})
 			os.Exit(1)
 		}
@@ -230,12 +295,14 @@ func main() {
 	if command == "dry-run" || command == "switch" {
 		modeState, merr := modelapi.LoadDeploymentMode(ctx, pool)
 		if merr != nil || !modeState.LegacyReadable() {
+			recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonModeClosed, true, operator)
 			writeOutput(output{OK: false, Command: command, Error: "legacy deployment mode is closed", Reason: collabv1.DeploymentReasonModeClosed})
 			os.Exit(1)
 		}
 		legacy, lerr := loadLegacyConfigIfConfigured()
 		if lerr != nil {
-			writeOutput(output{OK: false, Command: command, Error: "legacy split configuration is unavailable"})
+			recordCLIRejection(ctx, pool, command, collabv1.DeploymentReasonInvalidConfig, true, operator)
+			writeOutput(output{OK: false, Command: command, Error: "legacy split configuration is unavailable", Reason: collabv1.DeploymentReasonInvalidConfig})
 			os.Exit(1)
 		}
 		opts.LegacyConfig = legacy

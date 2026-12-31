@@ -1353,7 +1353,7 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 	// old generation is drained and the marker flips.
 	if err := pauseSchedulingForSwitch(ctx, db, operatorID); err != nil {
 		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonModeClosed, nil)
-		return SwitchResult{}, err
+		return SwitchResult{}, deploymentErr(DeploymentReasonModeClosed)
 	}
 	// Phase 2: revoke the old generation by disabling the legacy shared state
 	// row (monotonic disable keeps its generation and increments rev).
@@ -1369,9 +1369,11 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var mode string
 	var modeRev int64
+	var modeEgress, modePaused bool
 	if err := tx.QueryRow(ctx, `
-		SELECT mode, rev FROM model_api_deployment_mode WHERE name='current' FOR UPDATE
-	`).Scan(&mode, &modeRev); err != nil {
+		SELECT mode, rev, egress_enabled, scheduling_paused
+		FROM model_api_deployment_mode WHERE name='current' FOR UPDATE
+	`).Scan(&mode, &modeRev, &modeEgress, &modePaused); err != nil {
 		return SwitchResult{}, errors.New("modelapi deployment: lock deployment mode failed")
 	}
 	if mode == modelapi.DeploymentModeTenant {
@@ -1381,6 +1383,11 @@ func SwitchToTenantMode(ctx context.Context, db ModelAPIDeploymentDB, opts Model
 	}
 	if mode != modelapi.DeploymentModeLegacy {
 		return SwitchResult{}, errors.New("modelapi deployment: invalid deployment mode")
+	}
+	if !modeEgress || !modePaused {
+		_ = tx.Rollback(ctx)
+		opts.rejectAudit(ctx, db, "", DeploymentTargetMode, "", ModelAPIActionSwitchRejected, DeploymentReasonModeClosed, mergeAuditMeta(map[string]any{"mode_mismatch": true}, approvalMeta))
+		return SwitchResult{}, deploymentErr(DeploymentReasonModeClosed)
 	}
 	policyDigest := preflight.policyDigest
 	validated := make([]switchTenantSnapshot, 0, len(preflight.tenants))
@@ -1776,7 +1783,7 @@ func pauseSchedulingForSwitch(ctx context.Context, db ModelAPIDeploymentDB, oper
 			rev = rev + 1,
 			updated_at = now(),
 			updated_by = $1::uuid
-		WHERE name = 'current' AND mode = 'legacy' AND scheduling_paused = false
+		WHERE name = 'current' AND mode = 'legacy' AND egress_enabled = true AND scheduling_paused = false
 	`, operatorID)
 	if err != nil {
 		return errors.New("modelapi deployment: pause scheduling failed")

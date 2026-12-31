@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/multica-ai/multica/server/internal/collabv1"
 	"github.com/multica-ai/multica/server/internal/modelapi"
@@ -1550,4 +1552,211 @@ func TestModelAPIGSDeploymentModeFenceFailClosed(t *testing.T) {
 	// external paths closed while data remains.
 	gsSetDeploymentMode(t, modelapi.DeploymentModeTenant, false, true)
 	assertExternalClosed("rollback fence")
+}
+
+// TestModelAPIGSLegacyEgressClosedFailClosed covers the remaining MAP-13 C07S3
+// combination: current marker present, legacy mode, egress_enabled=false and
+// scheduling_paused=false. Legacy reads, tenant resolution, dry-run, switch,
+// send and write-back must all fail closed without parsing malformed legacy
+// configuration or changing the marker.
+func TestModelAPIGSLegacyEgressClosedFailClosed(t *testing.T) {
+	ctx := context.Background()
+	s := gsNewScenario(t, "gs-legacy-egress-closed")
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+	gsSeedLegacySharedState(t, 914)
+	gsSeedWorkspaceSplitConfig(t, s.tenantID, s.wsID,
+		map[string]string{"epic": "p1"},
+		map[string]string{"epic": "agent-legacy"},
+		map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
+	list := s.signedList(s.spec)
+	importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, list)
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, list, s.spec); err != nil {
+		t.Fatalf("import approved tenant: %v", err)
+	}
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, false, false)
+	var beforeMode string
+	var beforeEgress, beforePaused bool
+	var beforeRev int64
+	if err := testPool.QueryRow(ctx, `
+		SELECT mode, egress_enabled, scheduling_paused, rev
+		FROM model_api_deployment_mode WHERE name='current'
+	`).Scan(&beforeMode, &beforeEgress, &beforePaused, &beforeRev); err != nil {
+		t.Fatalf("load marker before closed checks: %v", err)
+	}
+
+	t.Setenv(splitllm.EnvConfigJSON, "{invalid-legacy-json")
+	t.Setenv(splitllm.EnvConfigFile, "")
+	if _, err := testHandler.legacySplitLLMLocalConfig()(); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("legacy loader with egress closed = %v, want closed without parsing legacy env", err)
+	}
+
+	dryOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionDryRun, list)
+	if _, err := collabv1.DryRunApprovedImport(ctx, testPool, dryOpts, list); err == nil {
+		t.Fatal("dry-run succeeded with legacy egress closed")
+	} else {
+		gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonModeClosed)
+	}
+	switchOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, list)
+	if _, err := collabv1.SwitchToTenantMode(ctx, testPool, switchOpts, list); err == nil {
+		t.Fatal("switch succeeded with legacy egress closed")
+	} else {
+		gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonModeClosed)
+	}
+
+	var afterMode string
+	var afterEgress, afterPaused bool
+	var afterRev int64
+	if err := testPool.QueryRow(ctx, `
+		SELECT mode, egress_enabled, scheduling_paused, rev
+		FROM model_api_deployment_mode WHERE name='current'
+	`).Scan(&afterMode, &afterEgress, &afterPaused, &afterRev); err != nil {
+		t.Fatalf("load marker after closed checks: %v", err)
+	}
+	if afterMode != beforeMode || afterEgress != beforeEgress || afterPaused != beforePaused || afterRev != beforeRev {
+		t.Fatalf("marker changed after legacy egress closed rejections: before=%s/%v/%v/%d after=%s/%v/%v/%d",
+			beforeMode, beforeEgress, beforePaused, beforeRev, afterMode, afterEgress, afterPaused, afterRev)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid AND enabled`, s.tenantID); got != 0 {
+		t.Fatalf("enabled tenant config rows = %d, want 0", got)
+	}
+
+	resolver := esTestResolver(t, s.policy, s.catalog, s.now)
+	tenantResolver := &collabv1.ModelAPITenantResolver{Resolver: resolver, DeploymentMode: testHandler.splitDeploymentModeProvider()}
+	projected, rerr := tenantResolver.ResolveSplitTenant(ctx, s.tenantID, s.wsID)
+	if rerr != nil || projected.Policy.Available {
+		t.Fatalf("tenant resolver with legacy egress closed = %+v err=%v, want unavailable", projected, rerr)
+	}
+	gate := &collabv1.ModelAPISplitTenantGate{
+		DB: testPool, Resolver: resolver, Secrets: s.catalog,
+		Batches:        &fakeSplitBatchStore{batches: map[string]collabv1.SplitBatchRecord{}},
+		DeploymentMode: testHandler.splitDeploymentModeProvider(),
+		Now:            func() time.Time { return s.now },
+	}
+	var gen int64
+	if err := testPool.QueryRow(ctx, `SELECT generation FROM tenant_model_config WHERE tenant_id=$1::uuid`, s.tenantID).Scan(&gen); err != nil {
+		t.Fatalf("load tenant generation: %v", err)
+	}
+	fx := esBuildBatchFixture(t, s.tenantID, s.wsID, uuid.NewString(), gen, 1, "model-gs", splitllm.TemplateBodyDigest(s.tplBody), s.now)
+	gate.Batches.(*fakeSplitBatchStore).batches[fx.rec.ID] = fx.rec
+	for _, call := range []struct {
+		name string
+		fn   func() error
+	}{
+		{"resolve", func() error { _, e := gate.ResolveForJob(ctx, fx.job); return e }},
+		{"send", func() error { _, e := gate.LockSend(ctx, fx.job); return e }},
+		{"writeback", func() error { _, e := gate.LockWriteBack(ctx, fx.job); return e }},
+	} {
+		if err := call.fn(); !errors.Is(err, splitllm.ErrRevoked) {
+			t.Fatalf("legacy egress closed %s error = %v, want revoked", call.name, err)
+		}
+	}
+	invoker := &esFakeInvoker{}
+	writer := &esFakeWriter{}
+	worker := splitllm.NewWorker(splitllm.WorkerOptions{
+		TenantGate: gate,
+		Secrets:    s.catalog.SecretResolver(),
+		Invoker:    invoker,
+		Writer:     writer,
+		Now:        func() time.Time { return s.now },
+	})
+	if err := worker.Process(ctx, fx.job); !errors.Is(err, splitllm.ErrRevoked) && !errors.Is(err, splitllm.ErrStale) {
+		t.Fatalf("legacy egress closed worker error = %v, want revoked/stale", err)
+	}
+	if invoker.count() != 0 || writer.count() != 0 {
+		t.Fatalf("legacy egress closed worker outbound=%d writeback=%d, want 0/0", invoker.count(), writer.count())
+	}
+}
+
+// gsFlipEgressDB flips the marker egress flag immediately after the switch
+// initial mode read, simulating a concurrent close between preflight and the
+// conditional pause update.
+type gsFlipEgressDB struct {
+	*pgxpool.Pool
+	flipped bool
+}
+
+func (d *gsFlipEgressDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	row := d.Pool.QueryRow(ctx, sql, args...)
+	if !d.flipped && strings.Contains(sql, "FROM model_api_deployment_mode") {
+		return gsFlipEgressRow{row: row, flip: func() {
+			d.flipped = true
+			_, _ = d.Pool.Exec(context.Background(), `UPDATE model_api_deployment_mode SET egress_enabled=false WHERE name='current'`)
+		}}
+	}
+	return row
+}
+
+type gsFlipEgressRow struct {
+	row  pgx.Row
+	flip func()
+}
+
+func (r gsFlipEgressRow) Scan(dest ...any) error {
+	if err := r.row.Scan(dest...); err != nil {
+		return err
+	}
+	r.flip()
+	return nil
+}
+
+// TestModelAPIGSSwitchPauseRequiresEgressOpen verifies the conditional switch
+// pause update only accepts a marker with legacy mode and explicit open egress:
+// an egress close racing after the initial mode read rejects without pausing,
+// mutating the marker, enabling tenant configuration or leaving egress open.
+func TestModelAPIGSSwitchPauseRequiresEgressOpen(t *testing.T) {
+	ctx := context.Background()
+	s := gsNewScenario(t, "gs-switch-pause-egress")
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+	gsSeedLegacySharedState(t, 915)
+	gsSeedWorkspaceSplitConfig(t, s.tenantID, s.wsID,
+		map[string]string{"epic": "p1"},
+		map[string]string{"epic": "agent-legacy"},
+		map[string]map[string]string{"epic": {"p1": "agent-legacy"}})
+	list := s.signedList(s.spec)
+	importOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionImport, list)
+	if _, err := collabv1.ImportApprovedTenant(ctx, testPool, importOpts, list, s.spec); err != nil {
+		t.Fatalf("import approved tenant: %v", err)
+	}
+	var beforeMode string
+	var beforeEgress, beforePaused bool
+	var beforeRev int64
+	if err := testPool.QueryRow(ctx, `
+		SELECT mode, egress_enabled, scheduling_paused, rev
+		FROM model_api_deployment_mode WHERE name='current'
+	`).Scan(&beforeMode, &beforeEgress, &beforePaused, &beforeRev); err != nil {
+		t.Fatalf("load marker before switch: %v", err)
+	}
+	beforeRejected := gsAuditCount(t, "", collabv1.ModelAPIActionSwitchRejected, "denied", collabv1.DeploymentReasonModeClosed)
+
+	db := &gsFlipEgressDB{Pool: testPool}
+	switchOpts := s.listOptions(s.policy, s.operatorID, s.operatorPriv, collabv1.DeploymentProofActionSwitch, list)
+	_, err := collabv1.SwitchToTenantMode(ctx, db, switchOpts, list)
+	gsRequireDeploymentReason(t, err, collabv1.DeploymentReasonModeClosed)
+	if !db.flipped {
+		t.Fatal("test did not flip egress between mode read and switch pause")
+	}
+	if got := gsAuditCount(t, "", collabv1.ModelAPIActionSwitchRejected, "denied", collabv1.DeploymentReasonModeClosed) - beforeRejected; got != 1 {
+		t.Fatalf("closed switch rejection audit rows = %d, want 1", got)
+	}
+	var afterMode string
+	var afterEgress, afterPaused bool
+	var afterRev int64
+	if err := testPool.QueryRow(ctx, `
+		SELECT mode, egress_enabled, scheduling_paused, rev
+		FROM model_api_deployment_mode WHERE name='current'
+	`).Scan(&afterMode, &afterEgress, &afterPaused, &afterRev); err != nil {
+		t.Fatalf("load marker after rejected switch: %v", err)
+	}
+	if afterMode != modelapi.DeploymentModeLegacy || afterEgress || afterPaused || afterRev != beforeRev {
+		t.Fatalf("marker after egress-close race = mode:%s egress:%v paused:%v rev:%d, want legacy/false/false/%d",
+			afterMode, afterEgress, afterPaused, afterRev, beforeRev)
+	}
+	if got := modelAPICount(t, `SELECT count(*) FROM tenant_model_config WHERE tenant_id=$1::uuid AND enabled`, s.tenantID); got != 0 {
+		t.Fatalf("enabled tenant config rows after egress-close race = %d, want 0", got)
+	}
+	t.Setenv(splitllm.EnvConfigJSON, "{invalid-legacy-json")
+	t.Setenv(splitllm.EnvConfigFile, "")
+	if _, err := testHandler.legacySplitLLMLocalConfig()(); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("legacy loader after egress-close race = %v, want closed", err)
+	}
 }

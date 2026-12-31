@@ -22,6 +22,8 @@ func TestDeploymentModeStateSemantics(t *testing.T) {
 		{"tenant egress closed", DeploymentModeState{Mode: DeploymentModeTenant, EgressEnabled: false, Found: true}, false, false},
 		{"tenant paused", DeploymentModeState{Mode: DeploymentModeTenant, EgressEnabled: true, SchedulingPaused: true, Found: true}, false, false},
 		{"legacy", DeploymentModeState{Mode: DeploymentModeLegacy, EgressEnabled: true, Found: true}, false, true},
+		{"legacy egress closed", DeploymentModeState{Mode: DeploymentModeLegacy, EgressEnabled: false, Found: true}, false, false},
+		{"legacy egress closed and paused", DeploymentModeState{Mode: DeploymentModeLegacy, EgressEnabled: false, SchedulingPaused: false, Found: true}, false, false},
 		{"legacy paused", DeploymentModeState{Mode: DeploymentModeLegacy, EgressEnabled: true, SchedulingPaused: true, Found: true}, false, false},
 		{"missing row is closed", DeploymentModeState{Mode: DeploymentModeLegacy, EgressEnabled: true}, false, false},
 		{"zero state is closed", DeploymentModeState{}, false, false},
