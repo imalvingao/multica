@@ -237,7 +237,7 @@ func TestStoryDeliveryPostgresHTTPIntegration(t *testing.T) {
 	// Explicit per-story linkage overrides the inherited template mapping.
 	rec = h.do(http.MethodPost, APIPrefix+"/stories", h.memberA, jsonBody(map[string]any{
 		"scope": scope, "epic": epicID, "title": "PG override linkage", "state": "ready",
-		"state_linkage": map[string]string{"ready": "planned"},
+		"state_linkage": map[string]string{"ready": "done"},
 	}), map[string]string{HeaderIdempotencyKey: h.nextKey("pg-story-override")})
 	override := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
 	if override["state"] != "ready" {
@@ -401,7 +401,7 @@ func TestStoryDeliveryPostgresHTTPIntegration(t *testing.T) {
 	if archived["rev"] != float64(6) || archived["archived_at"] == nil {
 		t.Errorf("PG archived story = %#v", archived)
 	}
-	if epicArchived, eerr := h.epicStore.GetByID(h.ctx, epicID); eerr != nil || epicArchived.State != "planned" || epicArchived.Rev != 3 {
+	if epicArchived, eerr := h.epicStore.GetByID(h.ctx, epicID); eerr != nil || epicArchived.State != "done" || epicArchived.Rev != 3 {
 		t.Errorf("PG epic after archiving mixed story = %#v err=%+v", epicArchived, eerr)
 	}
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"title": "After archive"}), writeHeaders(h.nextKey("pg-story-after"), "6"))
@@ -617,14 +617,14 @@ func TestStoryPinnedBaselineAndStateLinkagePostgresIntegration(t *testing.T) {
 	linkageStoryID := linkageStory["id"].(string)
 	epicBefore, _ := h.epicStore.GetByID(h.ctx, linkageEpicID)
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+linkageStoryID, h.memberA, jsonBody(map[string]any{
-		"state_linkage": map[string]string{"done": "closed"},
+		"state_linkage": map[string]string{"done": "done"},
 	}), writeHeaders(h.nextKey("pg-linkage-only"), "1"))
 	mapped := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	epicAfterMapping, _ := h.epicStore.GetByID(h.ctx, linkageEpicID)
 	if epicAfterMapping.State != epicBefore.State || epicAfterMapping.Rev != epicBefore.Rev {
 		t.Errorf("PG mapping-only patch rewrote epic: before=%#v after=%#v", epicBefore, epicAfterMapping)
 	}
-	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "closed" {
+	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "done" {
 		t.Errorf("PG mapping-only state_linkage = %#v", mapped["state_linkage"])
 	}
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+linkageStoryID, h.memberA, jsonBody(map[string]any{
@@ -632,7 +632,7 @@ func TestStoryPinnedBaselineAndStateLinkagePostgresIntegration(t *testing.T) {
 	}), writeHeaders(h.nextKey("pg-linkage-done"), "2"))
 	decodeSuccess(t, rec, http.StatusOK)
 	epicAfterDone, _ := h.epicStore.GetByID(h.ctx, linkageEpicID)
-	if epicAfterDone.State != "closed" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
+	if epicAfterDone.State != "done" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
 		t.Errorf("PG epic after mapped story transition = %#v", epicAfterDone)
 	}
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+linkageStoryID, h.memberA, jsonBody(map[string]any{

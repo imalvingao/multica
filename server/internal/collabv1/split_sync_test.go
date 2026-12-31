@@ -3,8 +3,12 @@ package collabv1
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestSplitPolicyConfigPublishValidation(t *testing.T) {
@@ -48,6 +52,31 @@ func TestSplitPolicyConfigPublishValidation(t *testing.T) {
 	customMapped.EpicToRequirement["planned"] = "in_progress"
 	if err := validateSplitPolicyConfig(customMapped); err != nil {
 		t.Fatalf("mapped custom target invalid: %+v", err)
+	}
+
+	// Template-aware publishing must cover custom story sources and linked
+	// epic targets declared by the template.
+	customTemplate := &TemplateRecord{StoryStateLinkage: map[string]string{"ready": "planned"}}
+	if err := validateSplitPolicyConfigForTemplate(DefaultSplitPolicyConfig(), customTemplate); err == nil || err.Field != "config.story_to_epic" {
+		t.Fatalf("template custom source missing from policy = %+v", err)
+	}
+	missingSecondHop := DefaultSplitPolicyConfig()
+	missingSecondHop.StoryToEpic["ready"] = "planned"
+	if err := validateSplitPolicyConfigForTemplate(missingSecondHop, customTemplate); err == nil || err.Field != "config.epic_to_requirement" {
+		t.Fatalf("template custom target without second hop = %+v", err)
+	}
+	if err := validateSplitPolicyConfigForTemplate(customMapped, customTemplate); err != nil {
+		t.Fatalf("complete template policy rejected: %+v", err)
+	}
+	unlinkedTarget := &TemplateRecord{StoryStateLinkage: map[string]string{"done": "archived"}}
+	if err := validateSplitPolicyConfigForTemplate(DefaultSplitPolicyConfig(), unlinkedTarget); err == nil || err.Field != "config.epic_to_requirement" {
+		t.Fatalf("template linkage target without second hop = %+v", err)
+	}
+	if reason := splitEpicTargetReason("Bad!", DefaultSplitPolicyConfig()); reason != SplitSyncReasonInvalidTransition {
+		t.Fatalf("invalid epic target reason = %q", reason)
+	}
+	if reason := splitEpicTargetReason("closed", DefaultSplitPolicyConfig()); reason != SplitSyncReasonMissing {
+		t.Fatalf("unmapped epic target reason = %q", reason)
 	}
 }
 
@@ -215,6 +244,12 @@ func TestSplitSyncPolicySwitchStopAndRecompute(t *testing.T) {
 	splitSyncUpdateStory(t, f, storyA.ID, func(rec *StoryRecord) { rec.State = "in_progress" })
 	splitSyncUpdateStory(t, f, storyA.ID, func(rec *StoryRecord) { rec.State = "blocked" })
 
+	waitReqTrace := splitSyncTraceProgress(t, f, SplitSourceRequirement, req.ID)
+	waitEpicTrace := splitSyncTraceProgress(t, f, SplitKindEpic, epic.ID)
+	if waitReqTrace.SyncStatus != SyncStatusSuccess || waitEpicTrace.SyncStatus != SyncStatusSuccess {
+		t.Fatalf("trace before disable was not success: req=%+v epic=%+v", waitReqTrace, waitEpicTrace)
+	}
+
 	// Turn the mapping off: later story changes stop updating both hops and events.
 	disabled := DefaultSplitPolicyConfig()
 	disabled.Enabled = false
@@ -232,6 +267,18 @@ func TestSplitSyncPolicySwitchStopAndRecompute(t *testing.T) {
 
 	splitSyncUpdateStory(t, f, storyA.ID, func(rec *StoryRecord) { rec.State = "done" })
 	splitSyncUpdateStory(t, f, storyB.ID, func(rec *StoryRecord) { rec.State = "done" })
+	// Trace keeps the historical value and timestamp but marks the projection
+	// disabled instead of success while the mapping is off.
+	for _, tc := range []struct {
+		kind string
+		id   string
+		rec  SplitProgressRecord
+	}{{SplitSourceRequirement, req.ID, reqProgressBefore}, {SplitKindEpic, epic.ID, epicProgressBefore}, {SplitSourceStory, storyA.ID, epicProgressBefore}} {
+		trace := splitSyncTraceProgress(t, f, tc.kind, tc.id)
+		if trace.Value != tc.rec.Value || trace.UpdatedAt != formatTime(tc.rec.UpdatedAt) || trace.SyncStatus != SplitSyncStatusDisabled {
+			t.Fatalf("disabled trace %s = %+v, want historical value=%q updated=%s status=%s", tc.kind, trace, tc.rec.Value, formatTime(tc.rec.UpdatedAt), SplitSyncStatusDisabled)
+		}
+	}
 	epicAfterDisable, _ := f.epics.GetByID(f.ctx, epic.ID)
 	if !reflect.DeepEqual(epicBefore, epicAfterDisable) {
 		t.Fatalf("disabled policy updated epic: before=%+v after=%+v", epicBefore, epicAfterDisable)
@@ -262,6 +309,15 @@ func TestSplitSyncPolicySwitchStopAndRecompute(t *testing.T) {
 	if reqProgress.Value != SplitProgressDone || reqProgress.PolicyRev != saved.Rev {
 		t.Fatalf("requirement progress after re-enable = %+v", reqProgress)
 	}
+	for _, tc := range []struct {
+		kind string
+		id   string
+	}{{SplitSourceRequirement, req.ID}, {SplitKindEpic, epic.ID}, {SplitSourceStory, storyA.ID}} {
+		trace := splitSyncTraceProgress(t, f, tc.kind, tc.id)
+		if trace.Value != SplitProgressDone || trace.SyncStatus != SyncStatusSuccess {
+			t.Fatalf("trace after re-enable %s = %+v", tc.kind, trace)
+		}
+	}
 	if len(progress.Events()) <= eventsBefore {
 		t.Fatalf("re-enable recompute did not emit events")
 	}
@@ -279,11 +335,14 @@ func TestSplitSyncStateLinkagePrecedenceAndMissingMapping(t *testing.T) {
 		rec.StateLinkage = map[string]string{"done": "closed"}
 	})
 	epicRec, _ := f.epics.GetByID(f.ctx, epic.ID)
-	if epicRec.State != "closed" {
-		t.Fatalf("epic after state_linkage override = %+v", epicRec)
+	if epicRec.State != EpicStateDraft {
+		t.Fatalf("epic rewritten despite missing second-hop mapping = %+v", epicRec)
 	}
-	// "closed" has no epic_to_requirement mapping: keep the old requirement
-	// progress and record a MISSING_MAPPING diagnostic instead of guessing done.
+	if got := splitSyncProgress(t, f, progress, f.tenantA, SplitKindEpic, epic.ID, baseline.ID); got.Value != SplitProgressDraft {
+		t.Fatalf("epic progress rewritten despite missing second-hop mapping = %+v", got)
+	}
+	// "closed" has no epic_to_requirement mapping: keep both old values and
+	// record a MISSING_MAPPING diagnostic before rewriting the epic.
 	reqProgress := splitSyncProgress(t, f, progress, f.tenantA, SplitSourceRequirement, req.ID, baseline.ID)
 	if reqProgress.Value != SplitProgressPending {
 		t.Fatalf("requirement progress with missing mapping = %+v", reqProgress)
@@ -316,6 +375,136 @@ func TestSplitSyncStateLinkagePrecedenceAndMissingMapping(t *testing.T) {
 	}
 	if got := splitSyncProgress(t, f, progress, f.tenantA, SplitKindEpic, epic2.ID, baseline.ID); got.Value != SplitProgressInProgress {
 		t.Fatalf("custom epic progress = %+v", got)
+	}
+}
+
+func TestSplitSyncHandoverLockBlocksAndRecomputeUnlocks(t *testing.T) {
+	f, progress, stateSync := newSplitSyncFixture(t)
+	req, baseline := f.eligibleRequirement("Locked sync requirement", nil)
+	epic := f.seedEpic(req, baseline.ID, "Locked sync epic", EpicStateDraft)
+	story := f.seedStory(epic, baseline.ID, "Locked sync story", "draft", nil)
+	splitSyncUpdateStory(t, f, story.ID, func(rec *StoryRecord) { rec.State = "in_progress" })
+	if got := splitSyncProgress(t, f, progress, f.tenantA, SplitSourceRequirement, req.ID, baseline.ID); got.Value != SplitProgressInProgress {
+		t.Fatalf("requirement progress before lock = %+v", got)
+	}
+
+	lockID := testUUID(t, 99001)
+	f.updateRequirement(req.ID, func(rec *RequirementRecord) { rec.HandoverLockID = lockID })
+	splitSyncUpdateStory(t, f, story.ID, func(rec *StoryRecord) { rec.State = "done" })
+	if got, _ := f.epics.GetByID(f.ctx, epic.ID); got.State != SplitProgressActive {
+		t.Fatalf("locked requirement allowed epic rewrite = %+v", got)
+	}
+	if got := splitSyncProgress(t, f, progress, f.tenantA, SplitKindEpic, epic.ID, baseline.ID); got.Value != SplitProgressActive {
+		t.Fatalf("locked requirement updated epic progress = %+v", got)
+	}
+	if got := splitSyncProgress(t, f, progress, f.tenantA, SplitSourceRequirement, req.ID, baseline.ID); got.Value != SplitProgressInProgress {
+		t.Fatalf("locked requirement updated requirement progress = %+v", got)
+	}
+	foundLocked := false
+	for _, ev := range progress.Events() {
+		if ev.Reason == SplitSyncReasonHandoverLocked && ev.TargetID == epic.ID {
+			foundLocked = true
+		}
+	}
+	if !foundLocked {
+		t.Fatalf("handover lock diagnostic not recorded: %+v", progress.Events())
+	}
+
+	f.updateRequirement(req.ID, func(rec *RequirementRecord) { rec.HandoverLockID = "" })
+	if err := stateSync.RecomputeTemplate(f.ctx, f.tenantA, f.template.ID, f.adminA, f.nextNow()); err != nil {
+		t.Fatalf("recompute after unlock: %+v", err)
+	}
+	if got, _ := f.epics.GetByID(f.ctx, epic.ID); got.State != SplitProgressDone {
+		t.Fatalf("epic after unlock recompute = %+v", got)
+	}
+	if got := splitSyncProgress(t, f, progress, f.tenantA, SplitSourceRequirement, req.ID, baseline.ID); got.Value != SplitProgressDone {
+		t.Fatalf("requirement progress after unlock recompute = %+v", got)
+	}
+}
+
+func TestSplitTemplatePolicyValidationAndActivationCustomSource(t *testing.T) {
+	f, _, _ := newSplitSyncFixture(t)
+	tplSvc := RegisterTemplateRoutes(f.rt, f.templates)
+	tplSvc.Policies = f.splitPolicies
+	tplSvc.Now = func() time.Time { return f.now }
+
+	cfg := splitTestTemplateConfig()
+	cfg.StoryStateLinkage = map[string]string{"ready": "planned"}
+	cfg.Normalize()
+	rec, terr := f.templates.Create(f.ctx, TemplateRecord{
+		Scope: f.projAScope(), Type: "requirement", Name: "Custom source draft", State: TemplateVersionDraft,
+	}, f.adminA, f.nextNow())
+	if terr != nil {
+		t.Fatalf("create draft template: %+v", terr)
+	}
+	// Store a template with the custom linkage while keeping rev 1 for PUT tests.
+	created, uerr := f.templates.UpdateConfig(f.ctx, f.tenantA, rec.ID, rec.Rev, rec.Name, cfg, f.adminA, f.nextNow())
+	if uerr != nil {
+		t.Fatalf("configure custom source template: %+v", uerr)
+	}
+	path := APIPrefix + "/templates/" + created.ID + "/split-policy"
+
+	put := func(cfg SplitPolicyConfig, rev string) *httptest.ResponseRecorder {
+		return f.do(http.MethodPut, path, humanP(f.adminA), jsonBody(map[string]any{"config": cfg}), map[string]string{HeaderIfMatch: rev})
+	}
+	// Missing custom source ready is rejected by PUT.
+	if e := assertError(t, put(DefaultSplitPolicyConfig(), "1"), http.StatusBadRequest, CodeInvalidField); e.Field != "config.story_to_epic" {
+		t.Fatalf("missing template source field = %q", e.Field)
+	}
+	readyOnly := DefaultSplitPolicyConfig()
+	readyOnly.StoryToEpic["ready"] = "planned"
+	if e := assertError(t, put(readyOnly, "1"), http.StatusBadRequest, CodeInvalidField); e.Field != "config.epic_to_requirement" {
+		t.Fatalf("missing second hop field = %q", e.Field)
+	}
+	// Activation without a complete stored policy is rejected against the
+	// template's actual custom source domain.
+	activate := func(id string, rev int64) *httptest.ResponseRecorder {
+		return f.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", humanP(f.adminA), "",
+			writeHeaders(uuid.NewString(), formatInt64(rev)))
+	}
+	activateFail := activate(created.ID, created.Rev)
+	if e := assertError(t, activateFail, http.StatusBadRequest, CodeInvalidField); e.Field != "config.story_to_epic" {
+		t.Fatalf("activation custom source field = %q", e.Field)
+	}
+	complete := DefaultSplitPolicyConfig()
+	complete.StoryToEpic["ready"] = "planned"
+	complete.EpicToRequirement["planned"] = "in_progress"
+	if rec := put(complete, "1"); rec.Code != http.StatusOK {
+		t.Fatalf("complete custom policy PUT status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	activated := templateData(t, decodeSuccess(t, activate(created.ID, created.Rev), http.StatusOK))
+	if activated["state"] != TemplateVersionActive {
+		t.Fatalf("activated template = %+v", activated)
+	}
+
+	// Activation also rejects a stored policy that predates a template linkage
+	// change, and passes after the policy is completed.
+	rec2, terr := f.templates.Create(f.ctx, TemplateRecord{
+		Scope: f.projAScope(), Type: "requirement", Name: "Stale policy draft", State: TemplateVersionDraft,
+	}, f.adminA, f.nextNow())
+	if terr != nil {
+		t.Fatalf("create second draft template: %+v", terr)
+	}
+	path2 := APIPrefix + "/templates/" + rec2.ID + "/split-policy"
+	if r := f.do(http.MethodPut, path2, humanP(f.adminA), jsonBody(map[string]any{"config": DefaultSplitPolicyConfig()}), map[string]string{HeaderIfMatch: "1"}); r.Code != http.StatusOK {
+		t.Fatalf("base policy PUT status = %d body=%s", r.Code, r.Body.String())
+	}
+	cfg2 := splitTestTemplateConfig()
+	cfg2.StoryStateLinkage = map[string]string{"ready": "planned"}
+	cfg2.Normalize()
+	updated, uerr := f.templates.UpdateConfig(f.ctx, f.tenantA, rec2.ID, rec2.Rev, rec2.Name, cfg2, f.adminA, f.nextNow())
+	if uerr != nil {
+		t.Fatalf("link custom source into template: %+v", uerr)
+	}
+	staleActivate := activate(updated.ID, updated.Rev)
+	if e := assertError(t, staleActivate, http.StatusBadRequest, CodeInvalidField); e.Field != "config.story_to_epic" {
+		t.Fatalf("stale policy activation field = %q", e.Field)
+	}
+	if r := f.do(http.MethodPut, path2, humanP(f.adminA), jsonBody(map[string]any{"config": complete}), map[string]string{HeaderIfMatch: "2"}); r.Code != http.StatusOK {
+		t.Fatalf("updated custom policy PUT status = %d body=%s", r.Code, r.Body.String())
+	}
+	if r := activate(updated.ID, updated.Rev); r.Code != http.StatusOK {
+		t.Fatalf("activation after policy update status = %d body=%s", r.Code, r.Body.String())
 	}
 }
 

@@ -49,7 +49,7 @@ func (s *SplitService) PutTemplatePolicy(ctx context.Context, ident Identity, te
 		return nil, ErrInternal()
 	}
 	cfg = splitResolvePolicy(cfg)
-	if verr := validateSplitPolicyConfig(cfg); verr != nil {
+	if verr := validateSplitPolicyConfigForTemplate(cfg, &tpl); verr != nil {
 		s.auditPolicy(ctx, ident, tpl, "split.policy.rejected", map[string]any{"reason": verr.Code})
 		return nil, verr
 	}

@@ -1,6 +1,7 @@
 package collabv1
 
 import (
+	"errors"
 	"net/http"
 	"reflect"
 	"testing"
@@ -276,4 +277,257 @@ func splitSyncPGExpectedEpic(t *testing.T, h *pgStoryHarness, epicID string) Epi
 		t.Fatalf("load PG epic: %+v", err)
 	}
 	return rec
+}
+
+func TestPGSplitSyncGuardsAndHandoverLockIntegration(t *testing.T) {
+	h := newPGStoryHarness(t)
+	scope := h.proj1Scope()
+	now := time.Now().UTC()
+	templateID := uuid.NewString()
+	reqID, baselineID := h.seedPGRequirementBaseline(t, scope, "B6 PG guards requirement", templateID, "confirmed")
+
+	rec := h.do(http.MethodPost, APIPrefix+"/epics", h.memberA, jsonBody(map[string]any{
+		"scope": scope, "title": "B6 PG guards epic", "baseline": baselineID,
+	}), map[string]string{HeaderIdempotencyKey: h.nextKey("b6-pg-guard-epic")})
+	epic := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	epicID := epic["id"].(string)
+	rec = h.do(http.MethodPost, APIPrefix+"/stories", h.memberA, jsonBody(map[string]any{
+		"scope": scope, "epic": epicID, "title": "B6 PG guard story",
+	}), map[string]string{HeaderIdempotencyKey: h.nextKey("b6-pg-guard-story")})
+	story := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	storyID := story["id"].(string)
+	rev := int64(story["rev"].(float64))
+
+	// A story state_linkage target that is a legal slug but has no second-hop
+	// mapping must be intercepted before rewriting the epic and record a reason.
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{
+		"state": "done", "state_linkage": map[string]string{"done": "closed"},
+	}), writeHeaders(h.nextKey("b6-pg-guard-missing"), formatInt64(rev)))
+	patched := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	rev = int64(patched["rev"].(float64))
+	if got := splitSyncPGExpectedEpic(t, h, epicID); got.State != EpicStateDraft {
+		t.Fatalf("PG epic rewritten despite missing second-hop mapping = %+v", got)
+	}
+	if value, _, _, _ := splitSyncPGProgress(t, h, scope.TenantID, SplitKindEpic, epicID, baselineID); value != SplitProgressDraft {
+		t.Fatalf("PG epic progress rewritten despite missing second-hop mapping = %q", value)
+	}
+	if value, _, _, _ := splitSyncPGProgress(t, h, scope.TenantID, SplitSourceRequirement, reqID, baselineID); value != SplitProgressPending {
+		t.Fatalf("PG requirement progress with missing second-hop mapping = %q", value)
+	}
+	if got := splitSyncPGReasonCount(t, h, scope.TenantID, SplitSyncReasonMissing); got != 1 {
+		t.Fatalf("PG missing second-hop diagnostic count = %d, want 1", got)
+	}
+
+	// Update the linkage without changing state, then transition to active.
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{
+		"state_linkage": map[string]string{"done": "done"},
+	}), writeHeaders(h.nextKey("b6-pg-guard-linkage"), formatInt64(rev)))
+	patched = requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	rev = int64(patched["rev"].(float64))
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"state": "in_progress"}),
+		writeHeaders(h.nextKey("b6-pg-guard-active"), formatInt64(rev)))
+	patched = requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	rev = int64(patched["rev"].(float64))
+	if got := splitSyncPGExpectedEpic(t, h, epicID); got.State != SplitProgressActive {
+		t.Fatalf("PG epic after mapped active = %+v", got)
+	}
+
+	// Handover lock blocks the automatic rewrite, preserving the old values and
+	// recording HANDOVER_LOCKED; clearing the lock lets recompute catch up.
+	lockID := uuid.NewString()
+	if _, err := h.pool.Exec(h.ctx, `UPDATE collab.requirement SET handover_lock_id = $1::uuid, rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz WHERE id = $4::uuid`,
+		lockID, h.memberA, now, reqID); err != nil {
+		t.Fatalf("lock requirement: %v", err)
+	}
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"state": "done"}),
+		writeHeaders(h.nextKey("b6-pg-guard-locked"), formatInt64(rev)))
+	patched = requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	rev = int64(patched["rev"].(float64))
+	if got := splitSyncPGExpectedEpic(t, h, epicID); got.State != SplitProgressActive {
+		t.Fatalf("locked requirement allowed PG epic rewrite = %+v", got)
+	}
+	if value, _, _, _ := splitSyncPGProgress(t, h, scope.TenantID, SplitKindEpic, epicID, baselineID); value != SplitProgressActive {
+		t.Fatalf("locked requirement updated PG epic progress = %q", value)
+	}
+	if value, _, _, _ := splitSyncPGProgress(t, h, scope.TenantID, SplitSourceRequirement, reqID, baselineID); value != SplitProgressInProgress {
+		t.Fatalf("locked requirement updated PG requirement progress = %q", value)
+	}
+	if got := splitSyncPGReasonCount(t, h, scope.TenantID, SplitSyncReasonHandoverLocked); got != 1 {
+		t.Fatalf("PG handover lock diagnostic count = %d, want 1", got)
+	}
+
+	if _, err := h.pool.Exec(h.ctx, `UPDATE collab.requirement SET handover_lock_id = NULL, rev = rev + 1, updated_by = $1::uuid, updated_at = $2::timestamptz WHERE id = $3::uuid`,
+		h.memberA, now, reqID); err != nil {
+		t.Fatalf("unlock requirement: %v", err)
+	}
+	stateSync := NewPGSplitSync(h.pool)
+	if rerr := stateSync.RecomputeTemplate(h.ctx, scope.TenantID, templateID, h.memberA, now); rerr != nil {
+		t.Fatalf("PG recompute after unlock: %+v", rerr)
+	}
+	if got := splitSyncPGExpectedEpic(t, h, epicID); got.State != SplitProgressDone {
+		t.Fatalf("PG epic after unlock recompute = %+v", got)
+	}
+	if value, _, _, _ := splitSyncPGProgress(t, h, scope.TenantID, SplitSourceRequirement, reqID, baselineID); value != SplitProgressDone {
+		t.Fatalf("PG requirement progress after unlock recompute = %q", value)
+	}
+	_ = rev
+}
+
+func splitSyncPGReasonCount(t *testing.T, h *pgStoryHarness, tenantID, reason string) int {
+	t.Helper()
+	var n int
+	if err := h.pool.QueryRow(h.ctx, `SELECT count(*) FROM collab.event
+		WHERE tenant_id = $1::uuid AND source = 'split' AND type = 'split.progress.changed'
+		  AND refs->>'reason' = $2`, tenantID, reason).Scan(&n); err != nil {
+		t.Fatalf("count split events by reason %q: %v", reason, err)
+	}
+	return n
+}
+
+func TestPGSplitSyncConcurrentEpicCompletionSerializesRequirementHop(t *testing.T) {
+	h := newPGStoryHarness(t)
+	scope := h.proj1Scope()
+	now := time.Now().UTC()
+	templateID := uuid.NewString()
+	reqID, baselineID := h.seedPGRequirementBaseline(t, scope, "B6 PG concurrent requirement", templateID, "confirmed")
+
+	createEpicStory := func(tag string) (string, string) {
+		rec := h.do(http.MethodPost, APIPrefix+"/epics", h.memberA, jsonBody(map[string]any{
+			"scope": scope, "title": "B6 concurrent epic " + tag, "baseline": baselineID,
+		}), map[string]string{HeaderIdempotencyKey: h.nextKey("b6-concurrent-epic-" + tag)})
+		epic := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		epicID := epic["id"].(string)
+		rec = h.do(http.MethodPost, APIPrefix+"/stories", h.memberA, jsonBody(map[string]any{
+			"scope": scope, "epic": epicID, "title": "B6 concurrent story " + tag,
+		}), map[string]string{HeaderIdempotencyKey: h.nextKey("b6-concurrent-story-" + tag)})
+		story := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		return epicID, story["id"].(string)
+	}
+	epicA, storyA := createEpicStory("A")
+	epicB, storyB := createEpicStory("B")
+	if value, _, _, _ := splitSyncPGProgress(t, h, scope.TenantID, SplitSourceRequirement, reqID, baselineID); value != SplitProgressPending {
+		t.Fatalf("initial requirement progress = %q, want pending", value)
+	}
+
+	// Hold the requirement projection row so both transactions update their own
+	// epic and reach the second hop before either can commit its projection.
+	blockerTx, err := h.pool.Begin(h.ctx)
+	if err != nil {
+		t.Fatalf("begin blocker tx: %v", err)
+	}
+	defer func() { _ = blockerTx.Rollback(h.ctx) }()
+	var lockedID string
+	if err := blockerTx.QueryRow(h.ctx, `SELECT id::text FROM collab.split_progress
+		WHERE tenant_id = $1::uuid AND kind = 'requirement' AND subject_id = $2::uuid AND baseline_id = $3::uuid FOR UPDATE`,
+		scope.TenantID, reqID, baselineID).Scan(&lockedID); err != nil {
+		t.Fatalf("lock requirement progress row: %v", err)
+	}
+
+	type concurrentResult struct {
+		tag string
+		err error
+	}
+	results := make(chan concurrentResult, 2)
+	start := make(chan struct{})
+	runTx := func(tag, storyID, causalID string) {
+		staleStory, serr := h.storyStore.GetByID(h.ctx, storyID)
+		if serr != nil {
+			results <- concurrentResult{tag: tag, err: errors.New("load story: " + serr.Code)}
+			return
+		}
+		tx, txErr := h.pool.Begin(h.ctx)
+		if txErr != nil {
+			results <- concurrentResult{tag: tag, err: txErr}
+			return
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback(h.ctx)
+			}
+		}()
+		if _, uerr := tx.Exec(h.ctx, `UPDATE collab.story SET state = 'done', rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz
+			WHERE id = $1::uuid AND tenant_id = $4::uuid`, storyID, h.memberA, now, scope.TenantID); uerr != nil {
+			results <- concurrentResult{tag: tag, err: uerr}
+			return
+		}
+		<-start
+		stateSync := NewPGSplitSync(h.pool)
+		if syncErr := stateSync.StoryChanged(withContextTx(h.ctx, tx), staleStory, causalID, h.memberA, now); syncErr != nil {
+			results <- concurrentResult{tag: tag, err: errors.New("sync: " + syncErr.Code)}
+			return
+		}
+		if cerr := tx.Commit(h.ctx); cerr != nil {
+			results <- concurrentResult{tag: tag, err: cerr}
+			return
+		}
+		committed = true
+		results <- concurrentResult{tag: tag, err: nil}
+	}
+	go runTx("A", storyA, "b6-concurrent-a")
+	go runTx("B", storyB, "b6-concurrent-b")
+	close(start)
+
+	// Wait until both transactions are blocked on the projection row or the
+	// serialization lock, then release the blocker.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if qerr := h.pool.QueryRow(h.ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&waiting); qerr == nil && waiting >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("concurrent transactions did not reach the projection lock in time")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := blockerTx.Rollback(h.ctx); err != nil {
+		t.Fatalf("release blocker lock: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		res := <-results
+		if res.err != nil {
+			t.Fatalf("concurrent transaction %s failed: %v", res.tag, res.err)
+		}
+	}
+
+	if got := splitSyncPGExpectedEpic(t, h, epicA); got.State != SplitProgressDone {
+		t.Fatalf("PG epic A after concurrent completion = %+v", got)
+	}
+	if got := splitSyncPGExpectedEpic(t, h, epicB); got.State != SplitProgressDone {
+		t.Fatalf("PG epic B after concurrent completion = %+v", got)
+	}
+	if value, _, _, _ := splitSyncPGProgress(t, h, scope.TenantID, SplitSourceRequirement, reqID, baselineID); value != SplitProgressDone {
+		t.Fatalf("PG requirement progress after concurrent completion = %q, want done", value)
+	}
+
+	// Replaying both causal events changes nothing and duplicates no events.
+	eventsBefore := splitSyncPGEventCount(t, h, scope.TenantID, reqID) + splitSyncPGEventCount(t, h, scope.TenantID, epicA) + splitSyncPGEventCount(t, h, scope.TenantID, epicB)
+	stateSync := NewPGSplitSync(h.pool)
+	for _, tc := range []struct {
+		storyID, causal string
+	}{{storyA, "b6-concurrent-a"}, {storyB, "b6-concurrent-b"}} {
+		stale, serr := h.storyStore.GetByID(h.ctx, tc.storyID)
+		if serr != nil {
+			t.Fatalf("load story for replay: %+v", serr)
+		}
+		if rerr := stateSync.StoryChanged(h.ctx, stale, tc.causal, h.memberA, now); rerr != nil {
+			t.Fatalf("replay StoryChanged %s: %+v", tc.causal, rerr)
+		}
+	}
+	eventsAfter := splitSyncPGEventCount(t, h, scope.TenantID, reqID) + splitSyncPGEventCount(t, h, scope.TenantID, epicA) + splitSyncPGEventCount(t, h, scope.TenantID, epicB)
+	if eventsAfter != eventsBefore {
+		t.Fatalf("PG replay emitted duplicate events: before=%d after=%d", eventsBefore, eventsAfter)
+	}
+	var duplicateGroups int
+	if err := h.pool.QueryRow(h.ctx, `SELECT count(*) FROM (
+		SELECT refs->>'causal_event_id', refs->>'hop', refs->>'target_kind', refs->>'target_id', COALESCE(refs->>'reason', '')
+		FROM collab.event WHERE tenant_id = $1::uuid AND source = 'split' AND type = 'split.progress.changed'
+		GROUP BY 1,2,3,4,5 HAVING count(*) > 1
+	) d`, scope.TenantID).Scan(&duplicateGroups); err != nil {
+		t.Fatalf("check duplicate split events: %v", err)
+	}
+	if duplicateGroups != 0 {
+		t.Fatalf("PG duplicate split event groups = %d", duplicateGroups)
+	}
 }

@@ -393,12 +393,17 @@ func (s *TemplateService) handleActivate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if s.Policies != nil {
+		tpl, terr := s.Store.GetByID(r.Context(), meta.ID)
+		if terr != nil {
+			WriteError(w, r, terr)
+			return
+		}
 		_, cfg, perr := s.Policies.LatestPolicy(r.Context(), scope.TenantID, meta.ID)
 		if perr != nil {
 			WriteError(w, r, perr)
 			return
 		}
-		if verr := validateSplitPolicyConfig(splitResolvePolicy(cfg)); verr != nil {
+		if verr := validateSplitPolicyConfigForTemplate(splitResolvePolicy(cfg), &tpl); verr != nil {
 			WriteError(w, r, verr)
 			return
 		}

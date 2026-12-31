@@ -16,14 +16,20 @@ import (
 // two-hop mapping and aggregation, process events with event+target dedup,
 // split_progress projection and template policy switching.
 const (
-	SplitSyncSource          = "split"
-	SplitSyncEventProgress   = "split.progress.changed"
-	SplitSyncSchemaVersion   = "v0.1"
-	SplitSyncHopStoryToEpic  = "story_to_epic"
-	SplitSyncHopEpicToReq    = "epic_to_requirement"
-	SplitSyncReasonMissing   = "MISSING_MAPPING"
-	SplitSyncReasonDisabled  = "POLICY_DISABLED"
-	SplitSyncReasonNoMapping = "NO_MAPPING"
+	SplitSyncSource                  = "split"
+	SplitSyncEventProgress           = "split.progress.changed"
+	SplitSyncSchemaVersion           = "v0.1"
+	SplitSyncHopStoryToEpic          = "story_to_epic"
+	SplitSyncHopEpicToReq            = "epic_to_requirement"
+	SplitSyncReasonMissing           = "MISSING_MAPPING"
+	SplitSyncReasonDisabled          = "POLICY_DISABLED"
+	SplitSyncReasonNoMapping         = "NO_MAPPING"
+	SplitSyncReasonInvalidTransition = "INVALID_TRANSITION"
+	SplitSyncReasonHandoverLocked    = CodeHandoverLocked
+
+	// SplitSyncStatusDisabled marks a historical split_progress projection as
+	// disabled while the template policy is switched off.
+	SplitSyncStatusDisabled = "disabled"
 
 	// Canonical split progress values stored in collab.split_progress.
 	SplitProgressPending    = "pending"
@@ -152,6 +158,57 @@ func validateSplitPolicyConfig(cfg SplitPolicyConfig) *Error {
 	return nil
 }
 
+// validateSplitPolicyConfigForTemplate extends publish validation with the
+// template's actual story state domain: every custom story state declared by
+// template.story_state_linkage must be covered by story_to_epic, and every
+// linked epic target must have a valid epic_to_requirement mapping.
+func validateSplitPolicyConfigForTemplate(cfg SplitPolicyConfig, tpl *TemplateRecord) *Error {
+	if err := validateSplitPolicyConfig(cfg); err != nil {
+		return err
+	}
+	if tpl == nil || len(tpl.StoryStateLinkage) == 0 {
+		return nil
+	}
+	sources := make([]string, 0, len(tpl.StoryStateLinkage))
+	for source := range tpl.StoryStateLinkage {
+		sources = append(sources, source)
+	}
+	sort.Strings(sources)
+	for _, source := range sources {
+		source = strings.TrimSpace(source)
+		if mapped := strings.TrimSpace(cfg.StoryToEpic[source]); mapped == "" {
+			return ErrInvalidField("config.story_to_epic", "story_to_epic is missing template source state "+source)
+		}
+		target := strings.TrimSpace(tpl.StoryStateLinkage[source])
+		if target == "" {
+			continue
+		}
+		mapped, ok := cfg.EpicToRequirement[target]
+		if !ok || !SplitRequirementProgressTargets[mapped] {
+			return ErrInvalidField("config.epic_to_requirement", "template state_linkage target "+target+" requires an explicit epic_to_requirement mapping")
+		}
+	}
+	return nil
+}
+
+// splitEpicTargetReason validates an epic state produced by mapping before
+// it is written, returning an empty string when the target is legal and has
+// a valid second-hop requirement mapping.
+func splitEpicTargetReason(target string, cfg SplitPolicyConfig) string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+	if !splitSlugRe.MatchString(target) {
+		return SplitSyncReasonInvalidTransition
+	}
+	mapped, ok := cfg.EpicToRequirement[target]
+	if !ok || !SplitRequirementProgressTargets[mapped] {
+		return SplitSyncReasonMissing
+	}
+	return ""
+}
+
 func splitSortedKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -182,7 +239,7 @@ func splitMapStoryState(cfg SplitPolicyConfig, story StoryRecord) (string, strin
 			if splitSlugRe.MatchString(mapped) {
 				return mapped, ""
 			}
-			return "", SplitSyncReasonMissing
+			return "", SplitSyncReasonInvalidTransition
 		}
 	}
 	if mapped, ok := cfg.StoryToEpic[state]; ok && strings.TrimSpace(mapped) != "" {
@@ -435,6 +492,10 @@ func (m *MemorySplitSync) recomputeEpic(ctx context.Context, epic EpicRecord, re
 	if !cfg.Enabled {
 		return nil
 	}
+	if hasReq && req.HandoverLockID != "" {
+		m.recordEpicBlocked(epic, rev, causeEventID, actor, SplitSyncReasonHandoverLocked, now)
+		return nil
+	}
 	stories := m.Stories.activeStoriesForEpic(tenantID, epic.ID)
 	if len(stories) == 0 {
 		// Empty active set: no aggregation, clear derived display, keep manual state.
@@ -460,7 +521,17 @@ func (m *MemorySplitSync) recomputeEpic(ctx context.Context, epic EpicRecord, re
 		}
 		mapped = append(mapped, value)
 	}
+	for _, value := range mapped {
+		if reason := splitEpicTargetReason(value, cfg); reason != "" {
+			m.recordRequirementBlocked(ctx, epic, req, hasReq, rev, causeEventID, actor, reason, now)
+			return nil
+		}
+	}
 	target := splitAggregateMapped(mapped, SplitProgressDraft, SplitProgressActive)
+	if reason := splitEpicTargetReason(target, cfg); reason != "" {
+		m.recordRequirementBlocked(ctx, epic, req, hasReq, rev, causeEventID, actor, reason, now)
+		return nil
+	}
 	epicEventID := causeEventID
 	if target != "" && target != epic.State {
 		updated := m.Epics.applyStateProjectionReturning(epic.ID, tenantID, target, actor, now)
@@ -500,6 +571,10 @@ func (m *MemorySplitSync) recomputeRequirementHopFromEpic(ctx context.Context, e
 	if !cfg.Enabled {
 		return nil
 	}
+	if hasReq && req.HandoverLockID != "" {
+		m.recordRequirementBlocked(ctx, epic, req, true, rev, causeEventID, actor, SplitSyncReasonHandoverLocked, now)
+		return nil
+	}
 	if m.Progress != nil {
 		m.Progress.setProgress(SplitProgressRecord{
 			Scope: epic.Scope, Kind: SplitKindEpic, SubjectID: epic.ID, BaselineID: epic.BaselineID,
@@ -511,6 +586,10 @@ func (m *MemorySplitSync) recomputeRequirementHopFromEpic(ctx context.Context, e
 
 func (m *MemorySplitSync) requirementHop(ctx context.Context, epic EpicRecord, req RequirementRecord, hasReq bool, causeEventID, actor string, now time.Time, rev int64, cfg SplitPolicyConfig) *Error {
 	if !hasReq || !ValidUUID(req.ID) {
+		return nil
+	}
+	if req.HandoverLockID != "" {
+		m.recordRequirementBlocked(ctx, epic, req, true, rev, causeEventID, actor, SplitSyncReasonHandoverLocked, now)
 		return nil
 	}
 	epics := m.epicsForRequirementBaseline(epic.Scope.TenantID, req.ID, epic.BaselineID)
@@ -562,6 +641,29 @@ func (m *MemorySplitSync) recordEvent(ev SplitSyncEventRecord) string {
 	}
 	id, _ := m.Progress.appendEvent(ev)
 	return id
+}
+
+func (m *MemorySplitSync) recordEpicBlocked(epic EpicRecord, rev int64, causeEventID, actor, reason string, now time.Time) {
+	m.recordEvent(SplitSyncEventRecord{
+		CausalEventID: causeEventID, Scope: epic.Scope, Hop: SplitSyncHopStoryToEpic,
+		TargetKind: SplitKindEpic, TargetID: epic.ID, BaselineID: epic.BaselineID,
+		Before: epic.State, After: epic.State, PolicyRev: rev, Rule: "story_to_epic",
+		Reason: reason, Actor: actor, At: now.UTC(),
+	})
+}
+
+func (m *MemorySplitSync) recordRequirementBlocked(ctx context.Context, epic EpicRecord, req RequirementRecord, hasReq bool, rev int64, causeEventID, actor, reason string, now time.Time) {
+	if !hasReq || !ValidUUID(req.ID) {
+		m.recordEpicBlocked(epic, rev, causeEventID, actor, reason, now)
+		return
+	}
+	prev, _, _ := m.Progress.GetProgress(ctx, req.Scope.TenantID, SplitSourceRequirement, req.ID, epic.BaselineID)
+	m.recordEvent(SplitSyncEventRecord{
+		CausalEventID: causeEventID, Scope: req.Scope, Hop: SplitSyncHopEpicToReq,
+		TargetKind: SplitSourceRequirement, TargetID: req.ID, BaselineID: epic.BaselineID,
+		Before: prev.Value, After: prev.Value, PolicyRev: rev, Rule: "epic_to_requirement",
+		Reason: reason, Actor: actor, At: now.UTC(),
+	})
 }
 
 func (m *MemorySplitSync) epicsForRequirementBaseline(tenantID, requirementID, baselineID string) []EpicRecord {

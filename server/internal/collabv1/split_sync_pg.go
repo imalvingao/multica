@@ -133,10 +133,10 @@ func (s *PGSplitSync) loadRequirementForSync(ctx context.Context, tenantID, requ
 	var rec RequirementRecord
 	var scopeKey string
 	err := s.db.QueryRow(ctx, `SELECT id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
-		template_id::text, COALESCE(current_baseline::text, ''), state
+		template_id::text, COALESCE(current_baseline::text, ''), state, COALESCE(handover_lock_id::text, '')
 		FROM collab.requirement WHERE id = $1::uuid AND tenant_id = $2::uuid`, requirementID, tenantID).Scan(
 		&rec.ID, &rec.Scope.TenantID, &rec.Scope.Kind, &rec.Scope.WorkspaceID, &rec.Scope.ProjectID, &scopeKey,
-		&rec.TemplateID, &rec.CurrentBaseline, &rec.State)
+		&rec.TemplateID, &rec.CurrentBaseline, &rec.State, &rec.HandoverLockID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RequirementRecord{}, false, nil
 	}
@@ -188,11 +188,18 @@ func (s *PGSplitSync) epicChanged(ctx context.Context, epic EpicRecord, causeEve
 	if err != nil || !ok {
 		return err
 	}
+	req, hasReq, rerr := s.loadRequirementForSync(ctx, epic.Scope.TenantID, row.RequirementID)
+	if rerr != nil {
+		return rerr
+	}
+	if hasReq && req.HandoverLockID != "" {
+		return s.recordRequirementBlocked(ctx, epic.Scope.TenantID, row, req, SplitDefaultPolicyRev, causeEventID, actor, SplitSyncReasonHandoverLocked, now)
+	}
 	if row.Archived {
 		// Archived epics are excluded from aggregation; refresh downstream.
 		return s.requirementHop(ctx, epic.Scope.TenantID, row, row.RequirementID, causeEventID, actor, now, SplitDefaultPolicyRev, nil)
 	}
-	rev, cfg, perr := s.policyForForEpic(ctx, epic.Scope.TenantID, row.RequirementID)
+	rev, cfg, perr := s.policyFor(ctx, epic.Scope.TenantID, req.TemplateID)
 	if perr != nil {
 		return perr
 	}
@@ -222,12 +229,19 @@ func (s *PGSplitSync) recomputeEpic(ctx context.Context, tenantID, epicID, cause
 	if err != nil || !ok || row.Archived {
 		return err
 	}
-	rev, cfg, perr := s.policyForForEpic(ctx, tenantID, row.RequirementID)
+	req, hasReq, rerr := s.loadRequirementForSync(ctx, tenantID, row.RequirementID)
+	if rerr != nil {
+		return rerr
+	}
+	rev, cfg, perr := s.policyFor(ctx, tenantID, req.TemplateID)
 	if perr != nil {
 		return perr
 	}
 	if !cfg.Enabled {
 		return nil
+	}
+	if hasReq && req.HandoverLockID != "" {
+		return s.recordEpicBlocked(ctx, row, rev, causeEventID, actor, SplitSyncReasonHandoverLocked, now)
 	}
 	rows, qerr := s.db.Query(ctx, `SELECT id::text, state, COALESCE(state_linkage_json::text, '{}')
 		FROM collab.story WHERE tenant_id = $1::uuid AND epic_id = $2::uuid AND archived_at IS NULL ORDER BY id ASC`,
@@ -276,7 +290,21 @@ func (s *PGSplitSync) recomputeEpic(ctx context.Context, tenantID, epicID, cause
 		}
 		mapped = append(mapped, value)
 	}
+	for _, value := range mapped {
+		if reason := splitEpicTargetReason(value, cfg); reason != "" {
+			if hasReq {
+				return s.recordRequirementBlocked(ctx, tenantID, row, req, rev, causeEventID, actor, reason, now)
+			}
+			return s.recordEpicBlocked(ctx, row, rev, causeEventID, actor, reason, now)
+		}
+	}
 	target := splitAggregateMapped(mapped, SplitProgressDraft, SplitProgressActive)
+	if reason := splitEpicTargetReason(target, cfg); reason != "" {
+		if hasReq {
+			return s.recordRequirementBlocked(ctx, tenantID, row, req, rev, causeEventID, actor, reason, now)
+		}
+		return s.recordEpicBlocked(ctx, row, rev, causeEventID, actor, reason, now)
+	}
 	epicEventID := causeEventID
 	if target != "" && target != row.State {
 		if _, execErr := s.db.Exec(ctx, `UPDATE collab.epic SET state = $3::text, rev = rev + 1,
@@ -328,9 +356,19 @@ func (s *PGSplitSync) requirementHop(ctx context.Context, tenantID string, epic 
 	if !cfg.Enabled {
 		return nil
 	}
+	// Serialize the second hop per requirement and baseline so concurrent
+	// epic changes re-read siblings committed by earlier transactions before
+	// writing the requirement projection.
+	hopLockKey := tenantID + "|split_requirement_hop|" + requirementID + "|" + epic.BaselineID
+	if _, lerr := s.db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, hopLockKey); lerr != nil {
+		return ErrInternal()
+	}
 	req, ok, err := s.loadRequirementForSync(ctx, tenantID, requirementID)
 	if err != nil || !ok {
 		return err
+	}
+	if req.HandoverLockID != "" {
+		return s.recordRequirementBlocked(ctx, tenantID, epic, req, rev, causeEventID, actor, SplitSyncReasonHandoverLocked, now)
 	}
 	rows, qerr := s.db.Query(ctx, `SELECT id::text, state FROM collab.epic
 		WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid AND baseline_id = $3::uuid AND archived_at IS NULL ORDER BY id ASC`,
@@ -348,12 +386,7 @@ func (s *PGSplitSync) requirementHop(ctx context.Context, tenantID string, epic 
 		target, ok := cfg.EpicToRequirement[state]
 		if !ok || !SplitRequirementProgressTargets[target] {
 			rows.Close()
-			_, _ = s.recordSyncEvent(ctx, SplitSyncEventRecord{
-				CausalEventID: causeEventID, Scope: req.Scope, Hop: SplitSyncHopEpicToReq,
-				TargetKind: SplitSourceRequirement, TargetID: req.ID, BaselineID: epic.BaselineID,
-				PolicyRev: rev, Rule: "epic_to_requirement", Reason: SplitSyncReasonMissing, Actor: actor, At: now.UTC(),
-			})
-			return nil
+			return s.recordRequirementBlocked(ctx, tenantID, epic, req, rev, causeEventID, actor, SplitSyncReasonMissing, now)
 		}
 		mapped = append(mapped, target)
 	}
@@ -364,6 +397,9 @@ func (s *PGSplitSync) requirementHop(ctx context.Context, tenantID string, epic 
 	target := ""
 	if len(mapped) > 0 {
 		target = splitAggregateMapped(mapped, SplitProgressPending, SplitProgressInProgress)
+		if !SplitRequirementProgressTargets[target] {
+			return s.recordRequirementBlocked(ctx, tenantID, epic, req, rev, causeEventID, actor, SplitSyncReasonMissing, now)
+		}
 	}
 	prev, hasPrev, perr := NewPGSplitProgressReader(s.db).GetProgress(ctx, tenantID, SplitSourceRequirement, req.ID, epic.BaselineID)
 	if perr != nil {
@@ -395,6 +431,32 @@ func (s *PGSplitSync) requirementHop(ctx context.Context, tenantID string, epic 
 		return uerr
 	}
 	return nil
+}
+
+func (s *PGSplitSync) recordEpicBlocked(ctx context.Context, row pgSplitEpicRow, rev int64, causeEventID, actor, reason string, now time.Time) *Error {
+	_, err := s.recordSyncEvent(ctx, SplitSyncEventRecord{
+		CausalEventID: causeEventID, Scope: row.Scope, Hop: SplitSyncHopStoryToEpic,
+		TargetKind: SplitKindEpic, TargetID: row.ID, BaselineID: row.BaselineID,
+		Before: row.State, After: row.State, PolicyRev: rev, Rule: "story_to_epic",
+		Reason: reason, Actor: actor, At: now.UTC(),
+	})
+	return err
+}
+
+func (s *PGSplitSync) recordRequirementBlocked(ctx context.Context, tenantID string, epic pgSplitEpicRow, req RequirementRecord, rev int64, causeEventID, actor, reason string, now time.Time) *Error {
+	before := ""
+	if prev, ok, perr := NewPGSplitProgressReader(s.db).GetProgress(ctx, tenantID, SplitSourceRequirement, req.ID, epic.BaselineID); perr != nil {
+		return perr
+	} else if ok {
+		before = prev.Value
+	}
+	_, err := s.recordSyncEvent(ctx, SplitSyncEventRecord{
+		CausalEventID: causeEventID, Scope: req.Scope, Hop: SplitSyncHopEpicToReq,
+		TargetKind: SplitSourceRequirement, TargetID: req.ID, BaselineID: epic.BaselineID,
+		Before: before, After: before, PolicyRev: rev, Rule: "epic_to_requirement",
+		Reason: reason, Actor: actor, At: now.UTC(),
+	})
+	return err
 }
 
 func (s *PGSplitSync) upsertProgress(ctx context.Context, row pgSplitEpicRow, kind, subjectID, baselineID, value, sourceEvent string, policyRev int64, actor string, now time.Time) (bool, *Error) {

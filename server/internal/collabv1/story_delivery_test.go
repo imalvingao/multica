@@ -449,14 +449,14 @@ func TestStoryCreatePatchArchiveStateLinkage(t *testing.T) {
 	otherEpicID := otherEpic["id"].(string)
 	rec = h.createStory(h.memberA, map[string]any{
 		"scope": scope, "epic": otherEpicID, "title": "Override linkage", "state": "ready",
-		"state_linkage": map[string]string{"ready": "planned"},
+		"state_linkage": map[string]string{"ready": "blocked"},
 	})
 	override := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
 	if override["state"] != "ready" {
 		t.Errorf("override story = %#v", override)
 	}
 	otherRec, err := h.epicStore.GetByID(context.Background(), otherEpicID)
-	if err != nil || otherRec.State != "planned" {
+	if err != nil || otherRec.State != "blocked" {
 		t.Errorf("epic after override story create = %#v err=%+v", otherRec, err)
 	}
 
@@ -914,14 +914,14 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 
 	// Changing only the mapping does not rewrite the epic state or revision.
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{
-		"state_linkage": map[string]string{"done": "closed"},
+		"state_linkage": map[string]string{"done": "done"},
 	}), writeHeaders(h.nextKey("linkage-only"), "1"))
 	mapped := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	epicAfterMapping, _ := h.epicStore.GetByID(context.Background(), epicID)
 	if epicAfterMapping.State != epicBefore.State || epicAfterMapping.Rev != epicBefore.Rev {
 		t.Errorf("mapping-only patch rewrote epic: before=%#v after=%#v", epicBefore, epicAfterMapping)
 	}
-	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "closed" {
+	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "done" {
 		t.Errorf("mapping-only state_linkage = %#v", mapped["state_linkage"])
 	}
 
@@ -930,7 +930,7 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 		writeHeaders(h.nextKey("linkage-done"), "2"))
 	decodeSuccess(t, rec, http.StatusOK)
 	epicAfterDone, _ := h.epicStore.GetByID(context.Background(), epicID)
-	if epicAfterDone.State != "closed" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
+	if epicAfterDone.State != "done" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
 		t.Errorf("epic after mapped story transition = %#v", epicAfterDone)
 	}
 

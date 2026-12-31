@@ -80,7 +80,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 	nodes := []SplitTraceNode{}
 	edges := []SplitTraceEdge{}
 	var updatedAt time.Time
-	progressKind, progressSubject, progressBaseline := "", "", ""
+	progressKind, progressSubject, progressBaseline, progressTemplateID := "", "", "", ""
 	switch kind {
 	case SplitSourceRequirement:
 		if s.Requirements == nil || s.Epics == nil {
@@ -94,7 +94,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 			return nil, ErrNotFound()
 		}
 		updatedAt = req.UpdatedAt
-		progressKind, progressSubject, progressBaseline = SplitSourceRequirement, req.ID, req.CurrentBaseline
+		progressKind, progressSubject, progressBaseline, progressTemplateID = SplitSourceRequirement, req.ID, req.CurrentBaseline, req.TemplateID
 		nodes = append(nodes, splitRequirementTraceNode(req))
 		epics, eerr := s.visibleRequirementEpics(ctx, ident, req)
 		if eerr != nil {
@@ -137,6 +137,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 					return nil, rerr
 				}
 			} else if req.Scope.TenantID == ident.TenantID {
+				progressTemplateID = req.TemplateID
 				allowed, authErr := s.resolver.authorizeExistingTarget(ctx, ident, PermRequirementRead, splitRequirementResourceMeta(req))
 				if authErr != nil {
 					return nil, authErr
@@ -211,6 +212,7 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 							return nil, rerr
 						}
 					} else if req.Scope.TenantID == ident.TenantID {
+						progressTemplateID = req.TemplateID
 						reqAllowed, reqAuthErr := s.resolver.authorizeExistingTarget(ctx, ident, PermRequirementRead, splitRequirementResourceMeta(req))
 						if reqAuthErr != nil {
 							return nil, reqAuthErr
@@ -289,6 +291,17 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 		UpdatedAt:  formatTime(updatedAt),
 		SyncStatus: SyncStatusPending,
 	}
+	policyDisabled := false
+	if s.Policies != nil && progressKind != "" && ValidUUID(progressTemplateID) {
+		_, cfg, perr := s.Policies.LatestPolicy(ctx, ident.TenantID, progressTemplateID)
+		if perr != nil {
+			return nil, perr
+		}
+		if !splitResolvePolicy(cfg).Enabled {
+			policyDisabled = true
+			progress.SyncStatus = SplitSyncStatusDisabled
+		}
+	}
 	if s.Progress != nil && progressKind != "" && ValidUUID(progressSubject) && ValidUUID(progressBaseline) {
 		rec, ok, perr := s.Progress.GetProgress(ctx, ident.TenantID, progressKind, progressSubject, progressBaseline)
 		if perr != nil {
@@ -297,7 +310,9 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 		if ok {
 			progress.Value = rec.Value
 			progress.UpdatedAt = formatTime(rec.UpdatedAt)
-			progress.SyncStatus = SyncStatusSuccess
+			if !policyDisabled {
+				progress.SyncStatus = SyncStatusSuccess
+			}
 		}
 	}
 	return &SplitTraceResponse{
