@@ -104,7 +104,8 @@
     "apply": "申請企業入駐",
     "collabChecks": "階段檢查",
     "collabAcceptances": "驗收",
-    "collab": "Iterations & releases"
+    "collab": "Iterations & releases",
+    "init": "初始化"
   },
   "config": {
     "logModeBanner": "一個或多個驗證管道目前以日誌模式運作。此模式僅供受控試運行——正式開放入駐前請設定真實管道。",

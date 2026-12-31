@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import {
   Bell,
   Blocks,
+  Building2,
   CreditCard,
   Download,
   FolderGit2,
@@ -38,8 +39,9 @@ import {
 import { useT } from "../../i18n";
 import { isDesktopShell } from "../../platform/local-directory";
 import { localVoiceAPI } from "../../platform/local-voice";
+import { useModelApiAccess, type ModelApiAccess } from "./model-api-access";
 
-export type SettingsScopeKey = "personal" | "workspace" | "device";
+export type SettingsScopeKey = "personal" | "workspace" | "device" | "enterprise";
 
 export type DesktopSettingsTabValue = "daemon" | "storage" | "updates";
 
@@ -156,6 +158,9 @@ export function useVisibleSettingsTabs({
   initGroups: InitSettingsGroupMeta[];
   initTabs: VisibleSettingsTab[];
   initTabByValue: ReadonlyMap<string, VisibleSettingsTab>;
+  /** Metadata for the enterprise model API entry, even while hidden. */
+  modelApiTab: VisibleSettingsTab;
+  modelApiAccess: ModelApiAccess;
 } {
   const { t } = useT("settings");
   const workspace = useCurrentWorkspace();
@@ -170,6 +175,7 @@ export function useVisibleSettingsTabs({
   const secretScanningLabel = useSecretScanningSettingsLabel();
   const desktopDeviceTabs = useDesktopDeviceSettingsTabs();
   const desktopShell = isDesktopShell();
+  const modelApiAccess = useModelApiAccess();
 
   return useMemo(() => {
     const hostDeviceTabs =
@@ -303,6 +309,7 @@ export function useVisibleSettingsTabs({
     // personal and remains available to them.
     const integrationsLabel = t(($) => $.page.init.groups.integrations);
     const deviceLabel = t(($) => $.page.init.groups.device);
+    const enterpriseLabel = t(($) => $.page.init.groups.enterprise);
     const personalLabel = t(($) => $.page.groups.personal);
     const integrationEntries: VisibleSettingsTab[] = [];
     if (!isGuest) {
@@ -351,6 +358,15 @@ export function useVisibleSettingsTabs({
       scopeLabel: personalLabel,
       scopeNavLabel: integrationsLabel,
     });
+    const modelApiTab: VisibleSettingsTab = {
+      ...entry("model-api", t(($) => $.page.tabs.model_api), Building2, {
+        wide: true,
+      }),
+      scopeKey: "enterprise",
+      scopeLabel: enterpriseLabel,
+      scopeNavLabel: enterpriseLabel,
+    };
+    const enterpriseEntries = modelApiAccess.canViewAny ? [modelApiTab] : [];
     const initGroups: InitSettingsGroupMeta[] = [
       {
         key: "integrations",
@@ -373,6 +389,15 @@ export function useVisibleSettingsTabs({
             },
           ]
         : []),
+      ...(enterpriseEntries.length > 0
+        ? [
+            {
+              key: "enterprise" as const,
+              label: enterpriseLabel,
+              entries: enterpriseEntries,
+            },
+          ]
+        : []),
     ];
     const initTabs: VisibleSettingsTab[] = [];
     const initTabByValue = new Map<string, VisibleSettingsTab>();
@@ -382,13 +407,23 @@ export function useVisibleSettingsTabs({
         initTabByValue.set(item.value, item);
       }
     }
-    return { groups, tabs, tabByValue, initGroups, initTabs, initTabByValue };
+    return {
+      groups,
+      tabs,
+      tabByValue,
+      initGroups,
+      initTabs,
+      initTabByValue,
+      modelApiTab,
+      modelApiAccess,
+    };
   }, [
     billingEnabled,
     desktopDeviceTabs,
     desktopShell,
     extraDeviceTabs,
     isGuest,
+    modelApiAccess,
     pluginsEnabled,
     secretScanning,
     secretScanningLabel,

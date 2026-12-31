@@ -234,6 +234,7 @@ export const paths = {
   tenantAudit: (tenantId: string) => `/tenants/${encode(tenantId)}/audit`,
   tenantMigration: (tenantId: string) => `/tenants/${encode(tenantId)}/migration`,
   tenantSettings: (tenantId: string) => `/tenants/${encode(tenantId)}/settings`,
+  tenantInit: (tenantId: string) => `/tenants/${encode(tenantId)}/init`,
 };
 
 export type WorkspacePaths = ReturnType<typeof workspaceScoped>;

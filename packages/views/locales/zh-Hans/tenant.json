@@ -104,7 +104,8 @@
     "apply": "申请企业入驻",
     "collabChecks": "阶段检查",
     "collabAcceptances": "验收",
-    "collab": "迭代与版本"
+    "collab": "迭代与版本",
+    "init": "初始化"
   },
   "config": {
     "logModeBanner": "一个或多个验证渠道当前运行在日志模式。该模式仅用于受控试运行——正式开放入驻前请配置真实渠道。",

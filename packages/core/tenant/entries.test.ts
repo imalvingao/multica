@@ -24,6 +24,7 @@ describe("tenant console section registry", () => {
       audit: paths.tenantAudit("t1"),
       migration: paths.tenantMigration("t1"),
       settings: paths.tenantSettings("t1"),
+      init: paths.tenantInit("t1"),
     };
     for (const section of TENANT_CONSOLE_SECTIONS) {
       expect(isTenantConsoleSection(section)).toBe(true);

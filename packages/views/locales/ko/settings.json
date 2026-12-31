@@ -750,7 +750,8 @@
       "voice_input": "음성 입력",
       "multica_mcp": "Multica MCP",
       "access": "개발자 액세스",
-      "taxonomy": "라벨 및 속성"
+      "taxonomy": "라벨 및 속성",
+      "model_api": "모델 API"
     },
     "groups": {
       "personal": "개인",
@@ -769,7 +770,8 @@
       "title": "초기 설정",
       "groups": {
         "integrations": "연동 / 액세스",
-        "device": "이 기기"
+        "device": "이 기기",
+        "enterprise": "엔터프라이즈 기본 설정"
       },
       "reset_order": "기본 순서로 재설정",
       "reorder_item": "{{name}} 순서 변경"
@@ -2864,6 +2866,100 @@
       "issue_labels": "이슈 라벨",
       "skill_labels": "스킬 라벨",
       "properties": "속성"
+    }
+  },
+  "model_api": {
+    "title": "모델 API",
+    "description": "테넌트의 모델 API 설정과 워크스페이스 프로젝션을 확인합니다.",
+    "loading": "모델 API 설정을 불러오는 중",
+    "load_failed": "모델 API 설정을 불러오지 못했습니다.",
+    "stale_data": "모델 API 설정을 새로 고치지 못했습니다. 마지막으로 불러온 값을 표시합니다.",
+    "retry": "다시 시도",
+    "forbidden_title": "모델 API 설정을 볼 권한이 없습니다",
+    "forbidden_description": "테넌트 관리자와 워크스페이스 소유자 또는 관리자만 이 설정을 볼 수 있습니다.",
+    "empty_title": "모델 API가 설정되지 않았습니다",
+    "empty_description": "이 범위에는 아직 모델 API 설정이 없습니다. 테넌트 관리자는 테넌트 콘솔에서 설정을 만들 수 있습니다. 그 외 구성원은 테넌트 관리자에게 문의하세요.",
+    "section_enterprise_title": "엔터프라이즈 설정",
+    "section_enterprise_description": "테넌트 관리자가 관리하는 테넌트 수준 모델 API 설정입니다.",
+    "section_workspace_title": "워크스페이스 프로젝션",
+    "section_workspace_description": "이 워크스페이스에 적용되는 읽기 전용 보기입니다.",
+    "workspace_read_only_notice": "이 보기는 읽기 전용입니다. 모델 API 설정은 테넌트 콘솔에서 업데이트하세요.",
+    "meta": {
+      "scope": "범위",
+      "status": "상태",
+      "availability": "사용 가능 여부",
+      "revision": "리비전",
+      "generation": "세대",
+      "reason": "이유",
+      "not_set": "설정 안 됨",
+      "yes": "예",
+      "no": "아니요"
+    },
+    "status": {
+      "enabled": "사용",
+      "disabled": "사용 안 함",
+      "available": "사용 가능",
+      "unavailable": "사용 불가"
+    },
+    "scope": {
+      "enterprise": "엔터프라이즈",
+      "workspace": "워크스페이스"
+    },
+    "connection": {
+      "base_url": "엔드포인트 URL",
+      "environment": "환경",
+      "egress_permit": "외부 통신 허용",
+      "secret": "시크릿",
+      "secret_configured": "설정됨",
+      "secret_not_configured": "설정 안 됨",
+      "limits": "제한",
+      "limit_concurrency": "동시 요청 수",
+      "limit_rpm": "분당 요청 수",
+      "limit_cost": "호출당 비용 상한(마이크로 단위)"
+    },
+    "profiles": {
+      "enabled": "사용",
+      "disabled": "사용 안 함",
+      "empty": "설정된 프로필이 없습니다.",
+      "model": "모델",
+      "steps": "적용 단계",
+      "limit_input": "입력 바이트",
+      "limit_output": "출력 토큰",
+      "limit_cost": "호출당 비용(마이크로 단위)",
+      "defaults_title": "기본 프로필",
+      "defaults_empty": "설정된 기본 프로필이 없습니다."
+    },
+    "choices": {
+      "title": "단계 선택",
+      "description": "이 워크스페이스의 엔터프라이즈 기본값을 덮어쓰는 프로필 선택입니다.",
+      "empty": "설정된 워크스페이스 덮어쓰기가 없습니다.",
+      "inherited": "엔터프라이즈 기본값 상속",
+      "invalid_title": "유효하지 않은 단계가 있습니다",
+      "invalid_steps": "유효하지 않은 단계"
+    },
+    "steps": {
+      "epic": "에픽",
+      "story": "스토리",
+      "issue": "이슈"
+    },
+    "reasons": {
+      "MISSING": "설정 안 됨",
+      "DISABLED": "사용 안 함",
+      "INVALID": "설정이 유효하지 않음",
+      "NO_SECRET": "시크릿이 설정되지 않음",
+      "POLICY_DENIED": "외부 통신 정책으로 거부됨",
+      "STALE": "설정이 오래됨",
+      "NO_BINDING": "바인딩 없음",
+      "LIMIT": "제한에 도달함",
+      "UPSTREAM": "업스트림 사용 불가",
+      "UNKNOWN": "사용 불가"
+    },
+    "announce": {
+      "retrying": "모델 API 요청을 다시 시도하는 중",
+      "failed": "모델 API 설정을 불러오지 못했습니다",
+      "loaded": "모델 API 설정을 불러왔습니다",
+      "empty": "모델 API가 설정되지 않았습니다",
+      "loading": "모델 API 설정을 불러오는 중"
     }
   }
 }

@@ -756,7 +756,8 @@
       "voice_input": "Entrada de voz",
       "multica_mcp": "Multica MCP",
       "access": "Acesso de desenvolvedor",
-      "taxonomy": "Etiquetas e propriedades"
+      "taxonomy": "Etiquetas e propriedades",
+      "model_api": "API de modelos"
     },
     "groups": {
       "personal": "Pessoal",
@@ -776,7 +777,8 @@
       "title": "Configuração inicial",
       "groups": {
         "integrations": "Integrações e acesso",
-        "device": "Este dispositivo"
+        "device": "Este dispositivo",
+        "enterprise": "Configuração da empresa"
       },
       "reset_order": "Redefinir para a ordem padrão",
       "reorder_item": "Reordenar {{name}}"
@@ -2888,6 +2890,100 @@
       "issue_labels": "Etiquetas de tarefas",
       "skill_labels": "Etiquetas de skills",
       "properties": "Propriedades"
+    }
+  },
+  "model_api": {
+    "title": "API de modelos",
+    "description": "Consulte a configuração da API de modelos da empresa e a projeção do espaço de trabalho.",
+    "loading": "Carregando a configuração da API de modelos",
+    "load_failed": "Não foi possível carregar a configuração da API de modelos.",
+    "stale_data": "Não foi possível atualizar a configuração da API de modelos. Exibindo os últimos valores carregados.",
+    "retry": "Tentar novamente",
+    "forbidden_title": "Você não tem acesso às configurações da API de modelos",
+    "forbidden_description": "Somente administradores da empresa e proprietários ou administradores do espaço de trabalho podem ver esta configuração.",
+    "empty_title": "A API de modelos não está configurada",
+    "empty_description": "Ainda não existe configuração da API de modelos para este escopo. Um administrador da empresa pode criá-la no console da empresa. Demais membros devem entrar em contato com um administrador da empresa.",
+    "section_enterprise_title": "Configuração da empresa",
+    "section_enterprise_description": "Configuração da API de modelos no nível da empresa, gerenciada por um administrador da empresa.",
+    "section_workspace_title": "Projeção do espaço de trabalho",
+    "section_workspace_description": "A visão somente leitura efetiva para este espaço de trabalho.",
+    "workspace_read_only_notice": "Esta visão é somente leitura. Atualize a configuração da API de modelos no console da empresa.",
+    "meta": {
+      "scope": "Escopo",
+      "status": "Status",
+      "availability": "Disponibilidade",
+      "revision": "Revisão",
+      "generation": "Geração",
+      "reason": "Motivo",
+      "not_set": "Não definido",
+      "yes": "Sim",
+      "no": "Não"
+    },
+    "status": {
+      "enabled": "Ativada",
+      "disabled": "Desativada",
+      "available": "Disponível",
+      "unavailable": "Indisponível"
+    },
+    "scope": {
+      "enterprise": "Empresa",
+      "workspace": "Espaço de trabalho"
+    },
+    "connection": {
+      "base_url": "URL do endpoint",
+      "environment": "Ambiente",
+      "egress_permit": "Saída permitida",
+      "secret": "Segredo",
+      "secret_configured": "Configurado",
+      "secret_not_configured": "Não configurado",
+      "limits": "Limites",
+      "limit_concurrency": "Solicitações simultâneas",
+      "limit_rpm": "Solicitações por minuto",
+      "limit_cost": "Limite de custo por chamada (micros)"
+    },
+    "profiles": {
+      "enabled": "Ativado",
+      "disabled": "Desativado",
+      "empty": "Nenhum perfil configurado.",
+      "model": "Modelo",
+      "steps": "Etapas",
+      "limit_input": "Bytes de entrada",
+      "limit_output": "Tokens de saída",
+      "limit_cost": "Custo por chamada (micros)",
+      "defaults_title": "Perfis padrão",
+      "defaults_empty": "Nenhum perfil padrão definido."
+    },
+    "choices": {
+      "title": "Escolhas por etapa",
+      "description": "Escolhas de perfil que substituem os padrões da empresa neste espaço de trabalho.",
+      "empty": "Nenhuma substituição definida para o espaço de trabalho.",
+      "inherited": "Herdar padrão da empresa",
+      "invalid_title": "Algumas etapas são inválidas",
+      "invalid_steps": "Etapas inválidas"
+    },
+    "steps": {
+      "epic": "Épico",
+      "story": "História",
+      "issue": "Tarefa"
+    },
+    "reasons": {
+      "MISSING": "Não configurada",
+      "DISABLED": "Desativada",
+      "INVALID": "A configuração é inválida",
+      "NO_SECRET": "O segredo não está configurado",
+      "POLICY_DENIED": "Negado pela política de saída",
+      "STALE": "A configuração está desatualizada",
+      "NO_BINDING": "Sem vinculação",
+      "LIMIT": "Limite atingido",
+      "UPSTREAM": "Serviço upstream indisponível",
+      "UNKNOWN": "Indisponível"
+    },
+    "announce": {
+      "retrying": "Tentando novamente a solicitação da API de modelos",
+      "failed": "Não foi possível carregar a configuração da API de modelos",
+      "loaded": "Configuração da API de modelos carregada",
+      "empty": "A API de modelos não está configurada",
+      "loading": "Carregando a configuração da API de modelos"
     }
   }
 }

@@ -1,16 +1,40 @@
 import React from "react";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DragEndEvent } from "@dnd-kit/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Download, HardDrive, Terminal } from "@multica/ui/icons";
+import { ApiClient } from "@multica/core/api/client";
+import { setApiInstance } from "@multica/core/api";
 import { configStore } from "@multica/core/config";
 import { PLUGINS_V1_FLAG } from "@multica/core/feature-flags";
 import { useInitMenuOrderStore } from "@multica/core/navigation";
 import { renderWithI18n } from "../../test/i18n";
 import { AppShellProvider } from "../../layout/app-shell-context";
+import { SpacePanel } from "../../layout/space-panel";
+import { SidebarProvider } from "@multica/ui/components/ui/sidebar";
+
+vi.mock("../../layout/panels/work-panel", () => ({
+  WorkPanel: () => null,
+  KeptRowsRelease: () => null,
+}));
 
 const stub = vi.hoisted(() => (name: string) => () => ({
   [name]: () => <div>{name}</div>,
+}));
+const modelApiAccess = vi.hoisted(() => ({
+  current: {
+    status: "resolved" as "loading" | "resolved",
+    userId: "user-1" as string | null,
+    tenantId: null as string | null,
+    workspaceId: "ws-1" as string | null,
+    canViewTenant: false,
+    canViewWorkspace: false,
+    canViewAny: false,
+  },
+}));
+vi.mock("./model-api-access", () => ({
+  useModelApiAccess: () => modelApiAccess.current,
 }));
 vi.mock("./account-tab", stub("AccountTab"));
 vi.mock("./preferences-tab", stub("PreferencesTab"));
@@ -127,7 +151,7 @@ function deviceTabs(): NonNullable<InitPageProps["extraDeviceTabs"]> {
   ];
 }
 
-function tabOrder(group: "integrations" | "device"): string[] {
+function tabOrder(group: "integrations" | "device" | "enterprise"): string[] {
   return Array.from(
     document.querySelectorAll<HTMLElement>(
       `[data-init-group="${group}"] [data-init-tab]`,
@@ -161,10 +185,20 @@ beforeEach(() => {
   push.mockClear();
   refetchRole.mockClear();
   configStore.getState().setFeatureFlags({});
+  modelApiAccess.current = {
+    status: "resolved",
+    userId: "user-1",
+    tenantId: null,
+    workspaceId: "ws-1",
+    canViewTenant: false,
+    canViewWorkspace: false,
+    canViewAny: false,
+  };
 });
 
 afterEach(() => {
   configStore.getState().setFeatureFlags({});
+  vi.unstubAllGlobals();
 });
 
 describe("InitPage layout", () => {
@@ -544,5 +578,327 @@ describe("InitPage custom order", () => {
       integrations: null,
       device: ["updates", "voice-input", "daemon", "storage"],
     });
+  });
+});
+
+const MODEL_API_TENANT_VIEW = {
+  configured: true,
+  rev: 3,
+  generation: 2,
+  enabled: true,
+  base_url: "https://models.example.test",
+  environment: "production",
+  egress_permit: true,
+  limits: {
+    max_concurrency: 8,
+    max_requests_per_minute: 120,
+    max_cost_per_call_micros: 5000,
+  },
+  default_profiles: { issue: "fast" },
+  profiles: [
+    {
+      id: "fast",
+      label: "Fast",
+      model: "model-fast",
+      steps: ["issue"],
+      enabled: true,
+      max_input_bytes: 12000,
+      max_output_tokens: 2048,
+      max_cost_per_call_micros: 3000,
+    },
+  ],
+  secret_configured: true,
+  available: true,
+  reason: null,
+};
+
+const MODEL_API_WORKSPACE_VIEW = {
+  ...MODEL_API_TENANT_VIEW,
+  rev: 7,
+  generation: 4,
+  egress_permit: undefined,
+  secret_configured: undefined,
+  choice_rev: 9,
+  choices: { issue: "fast", epic: "" },
+  invalid_steps: ["story"],
+};
+
+const MODEL_API_EMPTY_WORKSPACE_VIEW = {
+  configured: false,
+  rev: 0,
+  generation: 0,
+  enabled: false,
+  base_url: "",
+  environment: "",
+  limits: null,
+  default_profiles: {},
+  profiles: [],
+  available: false,
+  reason: "MISSING",
+  choice_rev: 0,
+  choices: {},
+  invalid_steps: [],
+};
+
+function installModelApiFetch(handler: (pathname: string) => Response) {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const pathname = new URL(String(input)).pathname;
+      requests.push(pathname);
+      return handler(pathname);
+    }),
+  );
+  const client = new ApiClient("https://api.example.test");
+  client.setToken("token-1");
+  setApiInstance(client);
+  return requests;
+}
+
+function grantModelApiAccess(
+  overrides: Partial<typeof modelApiAccess.current> = {},
+) {
+  modelApiAccess.current = {
+    status: "resolved",
+    userId: "user-1",
+    tenantId: "t1",
+    workspaceId: "ws-1",
+    canViewTenant: true,
+    canViewWorkspace: true,
+    canViewAny: true,
+    ...overrides,
+  };
+}
+
+function renderWithQuery(ui: React.ReactElement, qc: QueryClient) {
+  return renderWithI18n(
+    <QueryClientProvider client={qc}>
+      <SidebarProvider>{ui}</SidebarProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function renderClassicInit(qc: QueryClient) {
+  return renderWithQuery(
+    <AppShellProvider v1Enabled={false}>
+      <SpacePanel />
+      <InitPage />
+    </AppShellProvider>,
+    qc,
+  );
+}
+
+function renderV1Init(qc: QueryClient) {
+  return renderWithQuery(
+    <AppShellProvider v1Enabled>
+      <InitPage />
+    </AppShellProvider>,
+    qc,
+  );
+}
+
+function groupOrder(): string[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("[data-init-group]"),
+  ).map((el) => el.getAttribute("data-init-group") ?? "");
+}
+
+describe("InitPage enterprise model API entry", () => {
+  it("appends the enterprise group after existing Setup entries in the classic layout", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    grantModelApiAccess();
+    renderClassicInit(qc);
+
+    const nav = screen.getByRole("navigation", { name: "Setup" });
+    expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
+    expect(nav).toHaveAttribute("data-slot", "init-nav");
+    expect(screen.queryByRole("navigation", { name: "Setup" })).not.toBeNull();
+    expect(groupOrder()).toEqual(["integrations", "enterprise"]);
+    expect(tabOrder("integrations")).toEqual([
+      "code",
+      "channels",
+      "mcp",
+      "access",
+    ]);
+    expect(tabOrder("enterprise")).toEqual(["model-api"]);
+    expect(
+      within(nav).getByRole("heading", { level: 2, name: "Enterprise configuration" }),
+    ).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Model API" })).toHaveAttribute(
+      "href",
+      "/acme/init?tab=model-api",
+    );
+  });
+
+  it("appends the enterprise group at the end in the multica_v1 layout without duplicating Setup navigation", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    grantModelApiAccess();
+    renderV1Init(qc);
+
+    expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
+    expect(groupOrder()).toEqual(["integrations", "enterprise"]);
+    expect(tabOrder("integrations")).toEqual([
+      "code",
+      "channels",
+      "mcp",
+      "access",
+    ]);
+    expect(tabOrder("enterprise")).toEqual(["model-api"]);
+    expect(screen.getByRole("link", { name: "Model API" })).toHaveAttribute(
+      "href",
+      "/acme/init?tab=model-api",
+    );
+    expect(document.querySelector('[data-slot="collab-nav"]')).toBeNull();
+  });
+
+  it("enters the read-only cards from a model-api deep link in both layouts", async () => {
+    navigationState.search = "tab=model-api";
+    grantModelApiAccess();
+    const requests = installModelApiFetch((pathname) => {
+      if (pathname === "/api/tenants/t1/model-api") {
+        return Response.json(MODEL_API_TENANT_VIEW);
+      }
+      if (pathname === "/api/workspaces/ws-1/model-api") {
+        return Response.json(MODEL_API_WORKSPACE_VIEW);
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const classic = renderClassicInit(qc);
+    expect(
+      (await screen.findAllByRole("heading", { name: "Model API" })).length,
+    ).toBeGreaterThan(0);
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "Enterprise configuration" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "Workspace projection" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Model API" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(requests.map((path) => new URL(path, "https://x").pathname).sort()).toEqual([
+      "/api/tenants/t1/model-api",
+      "/api/workspaces/ws-1/model-api",
+    ]);
+    classic.unmount();
+
+    requests.length = 0;
+    const v1 = renderV1Init(qc);
+    expect(
+      (await screen.findAllByRole("heading", { name: "Model API" })).length,
+    ).toBeGreaterThan(0);
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "Enterprise configuration" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "Workspace projection" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Model API" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(requests.map((path) => new URL(path, "https://x").pathname).sort()).toEqual([
+      "/api/tenants/t1/model-api",
+      "/api/workspaces/ws-1/model-api",
+    ]);
+    v1.unmount();
+  });
+
+  it("keeps the entry hidden and falls back to the first tab for a denied deep link without requesting configuration", async () => {
+    navigationState.search = "tab=model-api";
+    const requests = installModelApiFetch(() => Response.json(MODEL_API_TENANT_VIEW));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderV1Init(qc);
+
+    expect(screen.getByText("CodeTab")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Enterprise configuration" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Model API" })).toBeNull();
+    await waitFor(() => expect(requests).toEqual([]));
+  });
+
+  it.each([
+    ["classic", "guest/null tenant role", null],
+    ["classic", "conflicting tenant id", "t1"],
+    ["multica_v1", "guest/null tenant role", null],
+    ["multica_v1", "conflicting tenant id", "t1"],
+  ] as const)(
+    "hides the model API entry and sends no request for a denied deep link (%s, %s)",
+    async (layout, _scenario, tenantId) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess({
+        tenantId,
+        canViewTenant: false,
+        canViewWorkspace: false,
+        canViewAny: false,
+      });
+      const requests = installModelApiFetch(() =>
+        Response.json(MODEL_API_TENANT_VIEW),
+      );
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      if (layout === "classic") {
+        renderClassicInit(qc);
+      } else {
+        renderV1Init(qc);
+      }
+
+      expect(screen.getAllByText("CodeTab").length).toBeGreaterThan(0);
+      expect(
+        screen.getByRole("navigation", { name: "Setup" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Model API" })).toBeNull();
+      expect(
+        screen.queryByRole("heading", { name: "Enterprise configuration" }),
+      ).toBeNull();
+      await waitFor(() => expect(requests).toEqual([]));
+    },
+  );
+
+  it("hides the entry while access is undetermined and shows a loading card for the pending deep link", () => {
+    navigationState.search = "tab=model-api";
+    modelApiAccess.current = {
+      status: "loading",
+      userId: "user-1",
+      tenantId: null,
+      workspaceId: "ws-1",
+      canViewTenant: false,
+      canViewWorkspace: false,
+      canViewAny: false,
+    };
+    const requests = installModelApiFetch(() => Response.json(MODEL_API_TENANT_VIEW));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderV1Init(qc);
+
+    expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Enterprise configuration" })).toBeNull();
+    expect(
+      screen.getByRole("status", { name: "Loading model API configuration" }),
+    ).toHaveAttribute("aria-busy", "true");
+    expect(requests).toEqual([]);
+  });
+
+  it("shows the empty state to a workspace administrator when no configuration row exists", async () => {
+    navigationState.search = "tab=model-api";
+    grantModelApiAccess({ canViewTenant: false, canViewWorkspace: true });
+    installModelApiFetch(() => Response.json(MODEL_API_EMPTY_WORKSPACE_VIEW));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderV1Init(qc);
+
+    expect(
+      (await screen.findAllByText("Model API is not configured")).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText("Workspace projection")).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/contact a tenant administrator/).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByText("Secret")).toBeNull();
+    expect(screen.queryByText("Egress permitted")).toBeNull();
   });
 });

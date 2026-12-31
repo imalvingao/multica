@@ -40,6 +40,7 @@ import { AppLink, useNavigation } from "../../navigation";
 import { PanelHeader } from "../../layout/panel-nav";
 import { useSortableRow } from "../../layout/use-sortable-list";
 import { useT } from "../../i18n";
+import type { ModelApiAccess } from "./model-api-access";
 import {
   useVisibleSettingsTabs,
   type InitSettingsGroupMeta,
@@ -52,6 +53,7 @@ export interface InitMenuNavigationModel {
   active: VisibleSettingsTab;
   location: SettingsLocation;
   href: (value: string) => string;
+  modelApiAccess: ModelApiAccess;
 }
 
 /**
@@ -67,10 +69,11 @@ export function useInitMenuNavigation({
   extraDeviceTabs?: readonly SettingsTabMeta[];
 }): InitMenuNavigationModel {
   const navigation = useNavigation();
-  const { initGroups, initTabs, initTabByValue } = useVisibleSettingsTabs({
-    isGuest,
-    extraDeviceTabs,
-  });
+  const { initGroups, initTabs, initTabByValue, modelApiTab, modelApiAccess } =
+    useVisibleSettingsTabs({
+      isGuest,
+      extraDeviceTabs,
+    });
   const savedOrder = useInitMenuOrderStore((s) => s.order);
   const resolvedOrder = useMemo(
     () => resolveInitMenuOrder(savedOrder),
@@ -95,14 +98,27 @@ export function useInitMenuNavigation({
   const hasInitLocation = isInitSettingsTab(urlLocation.tab);
   const fallbackTab = orderedGroups[0]?.entries[0]?.value ?? initTabs[0]?.value ?? "";
   const candidate = hasInitLocation ? urlLocation.tab : fallbackTab;
-  const active = initTabByValue.get(candidate) ?? initTabs[0]!;
-  const location: SettingsLocation = hasInitLocation
+  // While capabilities are undecided the model API entry stays hidden from the
+  // navigation, but a direct deep link keeps its pending shell mounted (the
+  // panel renders a skeleton and sends no request). Resolved-but-denied deep
+  // links fall back to the first visible tab.
+  const pendingModelApi =
+    hasInitLocation &&
+    urlLocation.tab === "model-api" &&
+    modelApiAccess.status === "loading";
+  const active = pendingModelApi
+    ? modelApiTab
+    : (initTabByValue.get(candidate) ?? initTabs[0]!);
+  const keepsLocation =
+    hasInitLocation &&
+    (urlLocation.tab !== "model-api" || active.value === "model-api");
+  const location: SettingsLocation = keepsLocation
     ? urlLocation
     : { tab: active.value, section: null, integration: null };
   const href = (value: string) =>
     initHref(navigation.pathname, navigation.searchParams, value);
 
-  return { orderedGroups, active, location, href };
+  return { orderedGroups, active, location, href, modelApiAccess };
 }
 
 function SortableInitTab({

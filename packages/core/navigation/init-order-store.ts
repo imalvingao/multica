@@ -5,12 +5,13 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { defaultStorage } from "../platform/storage";
 
 /** Categories in the Setup (初始化) navigation. */
-export type InitMenuGroupKey = "integrations" | "device";
+export type InitMenuGroupKey = "integrations" | "device" | "enterprise";
 
-/** Default order of the Setup menu categories. */
+/** Default order of the Setup menu categories (new groups append last). */
 export const INIT_MENU_GROUP_ORDER: readonly InitMenuGroupKey[] = [
   "integrations",
   "device",
+  "enterprise",
 ];
 
 /**
@@ -33,9 +34,13 @@ export const INIT_MENU_DEVICE_TABS = [
   "updates",
 ] as const;
 
+/** Enterprise-governance entries appended after the workspace/device groups. */
+export const INIT_MENU_ENTERPRISE_TABS = ["model-api"] as const;
+
 export const INIT_MENU_GROUP_TABS: Record<InitMenuGroupKey, readonly string[]> = {
   integrations: INIT_MENU_INTEGRATION_TABS,
   device: INIT_MENU_DEVICE_TABS,
+  enterprise: INIT_MENU_ENTERPRISE_TABS,
 };
 
 const INIT_MENU_GROUP_KEYS = new Set<string>(INIT_MENU_GROUP_ORDER);
@@ -44,6 +49,7 @@ const INIT_MENU_GROUP_KEYS = new Set<string>(INIT_MENU_GROUP_ORDER);
 export const INIT_SETTINGS_TAB_VALUES: ReadonlySet<string> = new Set([
   ...INIT_MENU_INTEGRATION_TABS,
   ...INIT_MENU_DEVICE_TABS,
+  ...INIT_MENU_ENTERPRISE_TABS,
 ]);
 
 export function isInitSettingsTab(value: string | null | undefined): boolean {
@@ -91,6 +97,7 @@ export function resolveInitMenuOrder(
   return {
     integrations: resolveInitGroupOrder("integrations", saved?.integrations),
     device: resolveInitGroupOrder("device", saved?.device),
+    enterprise: resolveInitGroupOrder("enterprise", null),
   };
 }
 
@@ -134,6 +141,7 @@ export const useInitMenuOrderStore = create<InitMenuOrderState>()(
     (set) => ({
       order: EMPTY_ORDER,
       setGroupOrder: (group, ids) => {
+        if (group === "enterprise") return;
         const order = resolveInitGroupOrder(group, ids);
         set((state) => ({
           order: {

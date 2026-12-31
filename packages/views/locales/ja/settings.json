@@ -750,7 +750,8 @@
       "voice_input": "音声入力",
       "multica_mcp": "Multica MCP",
       "access": "開発者アクセス",
-      "taxonomy": "ラベルとプロパティ"
+      "taxonomy": "ラベルとプロパティ",
+      "model_api": "モデル API"
     },
     "groups": {
       "personal": "個人",
@@ -769,7 +770,8 @@
       "title": "初期設定",
       "groups": {
         "integrations": "連携 / アクセス",
-        "device": "このデバイス"
+        "device": "このデバイス",
+        "enterprise": "企業基本設定"
       },
       "reset_order": "デフォルトの順序に戻す",
       "reorder_item": "{{name}} の並び替え"
@@ -2864,6 +2866,100 @@
       "issue_labels": "イシューラベル",
       "skill_labels": "スキルラベル",
       "properties": "プロパティ"
+    }
+  },
+  "model_api": {
+    "title": "モデル API",
+    "description": "テナントのモデル API 設定とワークスペースの投影を確認します。",
+    "loading": "モデル API 設定を読み込んでいます",
+    "load_failed": "モデル API 設定を読み込めませんでした。",
+    "stale_data": "モデル API 設定を更新できませんでした。最後に読み込んだ内容を表示しています。",
+    "retry": "再試行",
+    "forbidden_title": "モデル API 設定を表示する権限がありません",
+    "forbidden_description": "この設定はテナント管理者とワークスペースのオーナーまたは管理者のみ表示できます。",
+    "empty_title": "モデル API は設定されていません",
+    "empty_description": "この範囲にはまだモデル API 設定がありません。テナント管理者はテナントコンソールで作成できます。その他のメンバーはテナント管理者にお問い合わせください。",
+    "section_enterprise_title": "企業設定",
+    "section_enterprise_description": "テナント管理者が管理するテナントレベルのモデル API 設定です。",
+    "section_workspace_title": "ワークスペースの投影",
+    "section_workspace_description": "このワークスペースで有効な読み取り専用ビューです。",
+    "workspace_read_only_notice": "このビューは読み取り専用です。モデル API 設定はテナントコンソールで更新してください。",
+    "meta": {
+      "scope": "範囲",
+      "status": "状態",
+      "availability": "可用性",
+      "revision": "リビジョン",
+      "generation": "世代",
+      "reason": "理由",
+      "not_set": "未設定",
+      "yes": "はい",
+      "no": "いいえ"
+    },
+    "status": {
+      "enabled": "有効",
+      "disabled": "無効",
+      "available": "利用可能",
+      "unavailable": "利用不可"
+    },
+    "scope": {
+      "enterprise": "企業",
+      "workspace": "ワークスペース"
+    },
+    "connection": {
+      "base_url": "エンドポイント URL",
+      "environment": "環境",
+      "egress_permit": "外部通信の許可",
+      "secret": "シークレット",
+      "secret_configured": "設定済み",
+      "secret_not_configured": "未設定",
+      "limits": "制限",
+      "limit_concurrency": "同時リクエスト数",
+      "limit_rpm": "1 分あたりのリクエスト数",
+      "limit_cost": "1 回あたりのコスト上限（マイクロ単位）"
+    },
+    "profiles": {
+      "enabled": "有効",
+      "disabled": "無効",
+      "empty": "プロファイルは設定されていません。",
+      "model": "モデル",
+      "steps": "対象ステップ",
+      "limit_input": "入力バイト数",
+      "limit_output": "出力トークン数",
+      "limit_cost": "1 回あたりのコスト（マイクロ単位）",
+      "defaults_title": "既定のプロファイル",
+      "defaults_empty": "既定のプロファイルは設定されていません。"
+    },
+    "choices": {
+      "title": "ステップの選択",
+      "description": "このワークスペースの企業既定値を上書きするプロファイル選択です。",
+      "empty": "ワークスペースの上書きは設定されていません。",
+      "inherited": "企業既定値を継承",
+      "invalid_title": "無効なステップがあります",
+      "invalid_steps": "無効なステップ"
+    },
+    "steps": {
+      "epic": "エピック",
+      "story": "ストーリー",
+      "issue": "課題"
+    },
+    "reasons": {
+      "MISSING": "未設定",
+      "DISABLED": "無効",
+      "INVALID": "設定が無効です",
+      "NO_SECRET": "シークレットが未設定です",
+      "POLICY_DENIED": "外部通信ポリシーにより拒否されました",
+      "STALE": "設定が古くなっています",
+      "NO_BINDING": "バインドがありません",
+      "LIMIT": "上限に達しました",
+      "UPSTREAM": "上流が利用できません",
+      "UNKNOWN": "利用できません"
+    },
+    "announce": {
+      "retrying": "モデル API リクエストを再試行しています",
+      "failed": "モデル API 設定を読み込めませんでした",
+      "loaded": "モデル API 設定を読み込みました",
+      "empty": "モデル API は設定されていません",
+      "loading": "モデル API 設定を読み込んでいます"
     }
   }
 }

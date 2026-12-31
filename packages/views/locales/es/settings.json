@@ -756,7 +756,8 @@
       "voice_input": "Entrada de voz",
       "multica_mcp": "Multica MCP",
       "access": "Acceso para desarrolladores",
-      "taxonomy": "Etiquetas y propiedades"
+      "taxonomy": "Etiquetas y propiedades",
+      "model_api": "API de modelos"
     },
     "groups": {
       "personal": "Personal",
@@ -776,7 +777,8 @@
       "title": "Inicialización",
       "groups": {
         "integrations": "Integraciones y acceso",
-        "device": "Este dispositivo"
+        "device": "Este dispositivo",
+        "enterprise": "Configuración de empresa"
       },
       "reset_order": "Restablecer el orden predeterminado",
       "reorder_item": "Reordenar {{name}}"
@@ -2888,6 +2890,100 @@
       "issue_labels": "Etiquetas de incidencias",
       "skill_labels": "Etiquetas de skills",
       "properties": "Propiedades"
+    }
+  },
+  "model_api": {
+    "title": "API de modelos",
+    "description": "Consulta la configuración de la API de modelos de la empresa y la proyección del espacio de trabajo.",
+    "loading": "Cargando la configuración de la API de modelos",
+    "load_failed": "No se pudo cargar la configuración de la API de modelos.",
+    "stale_data": "No se pudo actualizar la configuración de la API de modelos. Se muestran los últimos valores cargados.",
+    "retry": "Reintentar",
+    "forbidden_title": "No tienes acceso a la configuración de la API de modelos",
+    "forbidden_description": "Solo los administradores de la empresa y los propietarios o administradores del espacio de trabajo pueden ver esta configuración.",
+    "empty_title": "La API de modelos no está configurada",
+    "empty_description": "Todavía no existe una configuración de la API de modelos para este ámbito. Un administrador de la empresa puede crearla en la consola de empresa. Los demás miembros deben ponerse en contacto con un administrador de la empresa.",
+    "section_enterprise_title": "Configuración de empresa",
+    "section_enterprise_description": "Configuración de la API de modelos de nivel empresa gestionada por un administrador de la empresa.",
+    "section_workspace_title": "Proyección del espacio de trabajo",
+    "section_workspace_description": "La vista de solo lectura efectiva para este espacio de trabajo.",
+    "workspace_read_only_notice": "Esta vista es de solo lectura. Actualiza la configuración de la API de modelos en la consola de la empresa.",
+    "meta": {
+      "scope": "Ámbito",
+      "status": "Estado",
+      "availability": "Disponibilidad",
+      "revision": "Revisión",
+      "generation": "Generación",
+      "reason": "Motivo",
+      "not_set": "Sin definir",
+      "yes": "Sí",
+      "no": "No"
+    },
+    "status": {
+      "enabled": "Habilitada",
+      "disabled": "Deshabilitada",
+      "available": "Disponible",
+      "unavailable": "No disponible"
+    },
+    "scope": {
+      "enterprise": "Empresa",
+      "workspace": "Espacio de trabajo"
+    },
+    "connection": {
+      "base_url": "URL del endpoint",
+      "environment": "Entorno",
+      "egress_permit": "Salida permitida",
+      "secret": "Secreto",
+      "secret_configured": "Configurado",
+      "secret_not_configured": "No configurado",
+      "limits": "Límites",
+      "limit_concurrency": "Solicitudes simultáneas",
+      "limit_rpm": "Solicitudes por minuto",
+      "limit_cost": "Límite de coste por llamada (micros)"
+    },
+    "profiles": {
+      "enabled": "Habilitado",
+      "disabled": "Deshabilitado",
+      "empty": "No hay perfiles configurados.",
+      "model": "Modelo",
+      "steps": "Pasos",
+      "limit_input": "Bytes de entrada",
+      "limit_output": "Tokens de salida",
+      "limit_cost": "Coste por llamada (micros)",
+      "defaults_title": "Perfiles predeterminados",
+      "defaults_empty": "No hay perfiles predeterminados definidos."
+    },
+    "choices": {
+      "title": "Selección de pasos",
+      "description": "Selecciones de perfil que sustituyen los valores predeterminados de la empresa para este espacio de trabajo.",
+      "empty": "No hay sustituciones definidas para el espacio de trabajo.",
+      "inherited": "Heredar valor predeterminado de la empresa",
+      "invalid_title": "Algunos pasos no son válidos",
+      "invalid_steps": "Pasos no válidos"
+    },
+    "steps": {
+      "epic": "Épica",
+      "story": "Historia",
+      "issue": "Tarea"
+    },
+    "reasons": {
+      "MISSING": "Sin configurar",
+      "DISABLED": "Deshabilitada",
+      "INVALID": "La configuración no es válida",
+      "NO_SECRET": "El secreto no está configurado",
+      "POLICY_DENIED": "Denegada por la política de salida",
+      "STALE": "La configuración está desactualizada",
+      "NO_BINDING": "Sin vinculación",
+      "LIMIT": "Límite alcanzado",
+      "UPSTREAM": "Servicio upstream no disponible",
+      "UNKNOWN": "No disponible"
+    },
+    "announce": {
+      "retrying": "Reintentando la solicitud de la API de modelos",
+      "failed": "No se pudo cargar la configuración de la API de modelos",
+      "loaded": "Configuración de la API de modelos cargada",
+      "empty": "La API de modelos no está configurada",
+      "loading": "Cargando la configuración de la API de modelos"
     }
   }
 }
