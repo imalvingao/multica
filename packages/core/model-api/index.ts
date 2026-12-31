@@ -1,6 +1,11 @@
 export {
+  createModelApiIdempotencyKey,
+  formatModelApiIfMatch,
   modelApiApi,
 } from "./api";
+export type { ModelApiWriteOptions } from "./api";
+export { modelApiErrorInfo } from "./errors";
+export type { ModelApiErrorInfo } from "./errors";
 export {
   clearModelApiQuery,
   modelApiKeys,
@@ -20,8 +25,12 @@ export {
 export type {
   ModelApiErrorBody,
   ModelApiLimits,
+  ModelApiLimitsInput,
   ModelApiProfile,
+  ModelApiProfileInput,
   ModelApiReason,
+  TenantModelApiSavePayload,
+  TenantModelApiStatePayload,
   TenantModelApiView,
   WorkspaceModelApiView,
 } from "./schema";
