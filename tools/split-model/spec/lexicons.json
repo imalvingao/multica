@@ -1,0 +1,1123 @@
+{
+  "actions": {
+    "alert": [
+      "告警",
+      "预警"
+    ],
+    "allocate": [
+      "拨付"
+    ],
+    "analyze": [
+      "分析"
+    ],
+    "approve": [
+      "审批",
+      "审核",
+      "批准",
+      "批复"
+    ],
+    "archive": [
+      "归档"
+    ],
+    "assign": [
+      "分配",
+      "指派",
+      "分派",
+      "派单",
+      "调度",
+      "授予",
+      "派工"
+    ],
+    "authorize": [
+      "授权"
+    ],
+    "backup": [
+      "备份"
+    ],
+    "batch": [
+      "批量"
+    ],
+    "bind": [
+      "绑定",
+      "关联",
+      "挂载"
+    ],
+    "book": [
+      "预约",
+      "预订",
+      "挂号"
+    ],
+    "cache": [
+      "缓存"
+    ],
+    "calculate": [
+      "计算"
+    ],
+    "calibrate": [
+      "校准",
+      "调节"
+    ],
+    "cancel": [
+      "取消",
+      "撤销",
+      "撤回"
+    ],
+    "checkin": [
+      "签到",
+      "打卡",
+      "入住"
+    ],
+    "checkout": [
+      "退房"
+    ],
+    "classify": [
+      "分类",
+      "分拣"
+    ],
+    "clip": [
+      "裁剪",
+      "截取"
+    ],
+    "close": [
+      "关闭",
+      "办结"
+    ],
+    "collapse": [
+      "收起"
+    ],
+    "collect": [
+      "采集",
+      "收集"
+    ],
+    "collect_debt": [
+      "催收"
+    ],
+    "comment": [
+      "评论",
+      "留言",
+      "回复"
+    ],
+    "config": [
+      "配置",
+      "设置"
+    ],
+    "confirm": [
+      "确认",
+      "签收"
+    ],
+    "control": [
+      "控制",
+      "遥控"
+    ],
+    "copy": [
+      "复制"
+    ],
+    "create": [
+      "创建",
+      "新建",
+      "新增",
+      "添加",
+      "撰写"
+    ],
+    "delete": [
+      "删除",
+      "移除",
+      "清除",
+      "清空"
+    ],
+    "deliver": [
+      "送达",
+      "投递"
+    ],
+    "deploy": [
+      "部署"
+    ],
+    "desensitize": [
+      "脱敏"
+    ],
+    "diagnose": [
+      "问诊",
+      "诊断",
+      "接诊"
+    ],
+    "disable": [
+      "停用",
+      "禁用"
+    ],
+    "dispatch": [
+      "配送",
+      "发货"
+    ],
+    "display": [
+      "展示",
+      "显示",
+      "呈现",
+      "回显"
+    ],
+    "download": [
+      "下载"
+    ],
+    "drag": [
+      "拖拽"
+    ],
+    "edit": [
+      "编辑",
+      "修改",
+      "更新",
+      "调整"
+    ],
+    "encrypt": [
+      "加密"
+    ],
+    "encryptsign": [
+      "签名",
+      "签章"
+    ],
+    "exit": [
+      "退出"
+    ],
+    "expand": [
+      "展开"
+    ],
+    "export": [
+      "导出"
+    ],
+    "filter": [
+      "筛选",
+      "过滤"
+    ],
+    "generate": [
+      "生成"
+    ],
+    "hide": [
+      "隐藏"
+    ],
+    "import": [
+      "导入"
+    ],
+    "input": [
+      "输入",
+      "填写",
+      "录入"
+    ],
+    "inspect": [
+      "巡检"
+    ],
+    "invite": [
+      "邀请"
+    ],
+    "join": [
+      "加入"
+    ],
+    "jump": [
+      "跳转"
+    ],
+    "limit": [
+      "限流"
+    ],
+    "locate": [
+      "定位"
+    ],
+    "lock": [
+      "锁定",
+      "冻结"
+    ],
+    "login": [
+      "登录"
+    ],
+    "manage": [
+      "管理",
+      "维护"
+    ],
+    "mark": [
+      "标记",
+      "标注"
+    ],
+    "match": [
+      "匹配"
+    ],
+    "merge": [
+      "合并"
+    ],
+    "migrate": [
+      "迁移"
+    ],
+    "monitor": [
+      "监控",
+      "监测"
+    ],
+    "move": [
+      "移动",
+      "调拨"
+    ],
+    "notify": [
+      "通知",
+      "提醒",
+      "推送"
+    ],
+    "open": [
+      "开启",
+      "启用"
+    ],
+    "optimize": [
+      "优化",
+      "改善"
+    ],
+    "pay": [
+      "支付",
+      "付款",
+      "结账"
+    ],
+    "pin": [
+      "置顶"
+    ],
+    "prescribe": [
+      "开方",
+      "开具"
+    ],
+    "preview": [
+      "预览"
+    ],
+    "print": [
+      "打印"
+    ],
+    "process": [
+      "处理",
+      "受理"
+    ],
+    "produce": [
+      "投产",
+      "报工"
+    ],
+    "publish": [
+      "发布"
+    ],
+    "query": [
+      "查询",
+      "搜索",
+      "检索",
+      "查看",
+      "浏览"
+    ],
+    "recommend": [
+      "推荐"
+    ],
+    "reconcile": [
+      "清算"
+    ],
+    "record": [
+      "记录",
+      "登记",
+      "上报"
+    ],
+    "recover": [
+      "恢复"
+    ],
+    "redeem": [
+      "核销"
+    ],
+    "refactor": [
+      "重构"
+    ],
+    "refund": [
+      "退款"
+    ],
+    "register": [
+      "注册",
+      "报名"
+    ],
+    "repair": [
+      "维修",
+      "保养"
+    ],
+    "restart": [
+      "重启"
+    ],
+    "retry": [
+      "重试"
+    ],
+    "return": [
+      "返回"
+    ],
+    "review": [
+      "复核",
+      "复诊"
+    ],
+    "save": [
+      "保存",
+      "暂存"
+    ],
+    "scan": [
+      "扫描"
+    ],
+    "schedule": [
+      "排期",
+      "排班",
+      "排房"
+    ],
+    "score": [
+      "打分",
+      "评分"
+    ],
+    "select": [
+      "选择",
+      "勾选",
+      "选取"
+    ],
+    "send": [
+      "发送",
+      "下发"
+    ],
+    "settle": [
+      "结算",
+      "对账"
+    ],
+    "share": [
+      "分享",
+      "转发"
+    ],
+    "sign": [
+      "签署"
+    ],
+    "sort": [
+      "排序"
+    ],
+    "split": [
+      "拆分",
+      "拆单"
+    ],
+    "stats": [
+      "统计",
+      "汇总",
+      "盘点"
+    ],
+    "store": [
+      "存储",
+      "入库",
+      "出库"
+    ],
+    "submit": [
+      "提交",
+      "申报"
+    ],
+    "subscribe": [
+      "订阅",
+      "关注"
+    ],
+    "subscribe_plan": [
+      "续费",
+      "订阅套餐"
+    ],
+    "switch": [
+      "切换"
+    ],
+    "sync": [
+      "同步"
+    ],
+    "topup": [
+      "充值",
+      "发放"
+    ],
+    "track": [
+      "追踪",
+      "跟踪",
+      "随访"
+    ],
+    "transfer": [
+      "转账",
+      "划转"
+    ],
+    "trigger": [
+      "触发"
+    ],
+    "unbind": [
+      "解绑",
+      "取消关联"
+    ],
+    "unlock": [
+      "解锁",
+      "解冻"
+    ],
+    "upgrade": [
+      "升级"
+    ],
+    "upload": [
+      "上传"
+    ],
+    "validate": [
+      "校验",
+      "验证",
+      "检查",
+      "核对",
+      "核验",
+      "检验",
+      "质检"
+    ],
+    "watermark": [
+      "加水印",
+      "水印"
+    ],
+    "withdraw": [
+      "提现"
+    ]
+  },
+  "note": "Self-authored generic Chinese action/object surface lexicons used only as deterministic feature extractors. Canonical ids are feature-level classes; they are not business data and contain no third-party content.",
+  "objects": {
+    "account": [
+      "账号",
+      "账户"
+    ],
+    "agent": [
+      "智能体",
+      "机器人"
+    ],
+    "alarm": [
+      "告警"
+    ],
+    "answer": [
+      "答卷",
+      "答案"
+    ],
+    "api": [
+      "接口"
+    ],
+    "application": [
+      "申请"
+    ],
+    "approval": [
+      "审批单"
+    ],
+    "artifact": [
+      "制品"
+    ],
+    "asset": [
+      "资产"
+    ],
+    "attachment": [
+      "附件"
+    ],
+    "attendance": [
+      "考勤"
+    ],
+    "audit": [
+      "审计"
+    ],
+    "balance": [
+      "余额",
+      "余量"
+    ],
+    "bandwidth": [
+      "带宽"
+    ],
+    "batch": [
+      "批次"
+    ],
+    "bed": [
+      "床位",
+      "病床"
+    ],
+    "bill": [
+      "账单"
+    ],
+    "blacklist": [
+      "黑名单"
+    ],
+    "boundary": [
+      "边界"
+    ],
+    "budget": [
+      "预算"
+    ],
+    "bug": [
+      "缺陷",
+      "故障"
+    ],
+    "build": [
+      "构建"
+    ],
+    "button": [
+      "按钮"
+    ],
+    "campaign": [
+      "活动计划"
+    ],
+    "capacity": [
+      "容量"
+    ],
+    "cart": [
+      "购物车"
+    ],
+    "cert": [
+      "证书"
+    ],
+    "change": [
+      "变更单"
+    ],
+    "channel": [
+      "渠道"
+    ],
+    "chart": [
+      "图表"
+    ],
+    "claim": [
+      "理赔单"
+    ],
+    "class": [
+      "班级"
+    ],
+    "club": [
+      "社团"
+    ],
+    "cluster": [
+      "集群"
+    ],
+    "comment": [
+      "评论",
+      "留言"
+    ],
+    "config": [
+      "配置",
+      "设置"
+    ],
+    "container": [
+      "容器"
+    ],
+    "contract": [
+      "合同",
+      "协议"
+    ],
+    "contract_doc": [
+      "合同文本"
+    ],
+    "conversation": [
+      "对话"
+    ],
+    "cost": [
+      "费用",
+      "成本"
+    ],
+    "coupon": [
+      "优惠券"
+    ],
+    "course": [
+      "课程"
+    ],
+    "credential": [
+      "凭据"
+    ],
+    "customer": [
+      "客户"
+    ],
+    "dashboard": [
+      "看板"
+    ],
+    "data": [
+      "数据"
+    ],
+    "date": [
+      "日期"
+    ],
+    "department": [
+      "科室"
+    ],
+    "dependency": [
+      "依赖"
+    ],
+    "depreciation": [
+      "折旧"
+    ],
+    "detail": [
+      "详情"
+    ],
+    "device": [
+      "设备"
+    ],
+    "dimension": [
+      "维度"
+    ],
+    "directory": [
+      "目录"
+    ],
+    "doc": [
+      "文档",
+      "文章"
+    ],
+    "doctor": [
+      "医生"
+    ],
+    "domain": [
+      "域名"
+    ],
+    "draft": [
+      "草稿"
+    ],
+    "driver": [
+      "司机"
+    ],
+    "employee": [
+      "员工"
+    ],
+    "epic": [
+      "史诗"
+    ],
+    "event": [
+      "事件"
+    ],
+    "event_reg": [
+      "活动"
+    ],
+    "evidence": [
+      "证据"
+    ],
+    "exam": [
+      "考试"
+    ],
+    "expense": [
+      "支出",
+      "报销单"
+    ],
+    "experiment": [
+      "实验"
+    ],
+    "favorite": [
+      "收藏"
+    ],
+    "feed": [
+      "动态"
+    ],
+    "field": [
+      "字段"
+    ],
+    "file": [
+      "文件"
+    ],
+    "firmware": [
+      "固件"
+    ],
+    "flow": [
+      "流程"
+    ],
+    "form": [
+      "表单"
+    ],
+    "gateway": [
+      "网关"
+    ],
+    "goods": [
+      "货物"
+    ],
+    "grade": [
+      "成绩"
+    ],
+    "group": [
+      "群组"
+    ],
+    "guest": [
+      "住客",
+      "客人"
+    ],
+    "history": [
+      "历史"
+    ],
+    "homework": [
+      "作业"
+    ],
+    "host": [
+      "主机"
+    ],
+    "image": [
+      "镜像"
+    ],
+    "incident": [
+      "事件单",
+      "故障单"
+    ],
+    "ingredient": [
+      "食材"
+    ],
+    "inspection": [
+      "巡检"
+    ],
+    "inventory": [
+      "库存"
+    ],
+    "invoice": [
+      "发票"
+    ],
+    "iteration": [
+      "迭代",
+      "冲刺"
+    ],
+    "journal": [
+      "凭证分录"
+    ],
+    "kitchen": [
+      "后厨"
+    ],
+    "knowledge": [
+      "知识库"
+    ],
+    "lead": [
+      "线索",
+      "商机"
+    ],
+    "leave": [
+      "请假"
+    ],
+    "lesson": [
+      "课程表",
+      "课时"
+    ],
+    "level": [
+      "级别",
+      "等级"
+    ],
+    "like": [
+      "点赞"
+    ],
+    "link": [
+      "链接"
+    ],
+    "list": [
+      "列表",
+      "清单"
+    ],
+    "log": [
+      "日志"
+    ],
+    "logistics": [
+      "物流"
+    ],
+    "material": [
+      "物料"
+    ],
+    "material_doc": [
+      "材料"
+    ],
+    "matter": [
+      "事项"
+    ],
+    "medical_record": [
+      "病历"
+    ],
+    "member": [
+      "成员",
+      "人员"
+    ],
+    "menu": [
+      "菜单"
+    ],
+    "menu_item": [
+      "菜品"
+    ],
+    "message": [
+      "消息",
+      "站内信"
+    ],
+    "metric": [
+      "指标"
+    ],
+    "milestone": [
+      "里程碑"
+    ],
+    "model": [
+      "模型"
+    ],
+    "module": [
+      "模块"
+    ],
+    "node": [
+      "节点"
+    ],
+    "notification": [
+      "通知",
+      "提醒"
+    ],
+    "oncall": [
+      "值班"
+    ],
+    "opportunity": [
+      "商机"
+    ],
+    "order": [
+      "订单"
+    ],
+    "organization": [
+      "组织",
+      "部门"
+    ],
+    "package": [
+      "包裹"
+    ],
+    "page": [
+      "页面",
+      "界面"
+    ],
+    "patient": [
+      "患者",
+      "病人"
+    ],
+    "performance": [
+      "性能"
+    ],
+    "permission": [
+      "权限"
+    ],
+    "pipeline": [
+      "流水线"
+    ],
+    "plan": [
+      "计划",
+      "排产计划"
+    ],
+    "policy": [
+      "策略"
+    ],
+    "policy_doc": [
+      "保单"
+    ],
+    "position": [
+      "岗位"
+    ],
+    "prescription": [
+      "处方"
+    ],
+    "product": [
+      "商品"
+    ],
+    "production_line": [
+      "产线"
+    ],
+    "progress": [
+      "进度"
+    ],
+    "project": [
+      "项目"
+    ],
+    "purchase_order": [
+      "采购单"
+    ],
+    "quality": [
+      "质量"
+    ],
+    "quantity": [
+      "数量",
+      "件数"
+    ],
+    "question": [
+      "题目",
+      "试题"
+    ],
+    "queue": [
+      "队列"
+    ],
+    "quota": [
+      "配额"
+    ],
+    "quote": [
+      "报价单"
+    ],
+    "recipe": [
+      "配方"
+    ],
+    "record": [
+      "记录"
+    ],
+    "recycle": [
+      "回收站"
+    ],
+    "region": [
+      "区域",
+      "片区"
+    ],
+    "release": [
+      "发布单"
+    ],
+    "report": [
+      "报告",
+      "报表"
+    ],
+    "requirement": [
+      "需求"
+    ],
+    "resource": [
+      "资源"
+    ],
+    "return_order": [
+      "退货单"
+    ],
+    "revenue": [
+      "收入"
+    ],
+    "risk": [
+      "风险"
+    ],
+    "role": [
+      "角色"
+    ],
+    "room": [
+      "房间"
+    ],
+    "room_status": [
+      "房态"
+    ],
+    "route": [
+      "路线",
+      "线路"
+    ],
+    "route_table": [
+      "路由"
+    ],
+    "rule": [
+      "规则"
+    ],
+    "sample": [
+      "样本"
+    ],
+    "schedule": [
+      "排班"
+    ],
+    "score": [
+      "分数",
+      "得分"
+    ],
+    "screenshot": [
+      "截图"
+    ],
+    "seat": [
+      "座位"
+    ],
+    "secret": [
+      "密钥"
+    ],
+    "sensor": [
+      "传感器"
+    ],
+    "sentinel": [
+      "哨兵"
+    ],
+    "service": [
+      "服务"
+    ],
+    "session": [
+      "会话"
+    ],
+    "shipment": [
+      "发货单"
+    ],
+    "slot": [
+      "号源"
+    ],
+    "snapshot": [
+      "快照"
+    ],
+    "status": [
+      "状态"
+    ],
+    "step": [
+      "步骤"
+    ],
+    "story": [
+      "故事"
+    ],
+    "student": [
+      "学生"
+    ],
+    "supplier": [
+      "供应商"
+    ],
+    "survey": [
+      "问卷",
+      "调研"
+    ],
+    "table": [
+      "餐桌"
+    ],
+    "tag": [
+      "标签"
+    ],
+    "task": [
+      "任务",
+      "待办"
+    ],
+    "task_queue": [
+      "任务队列"
+    ],
+    "tax": [
+      "税额",
+      "税单"
+    ],
+    "teacher": [
+      "教师"
+    ],
+    "team": [
+      "团队"
+    ],
+    "template": [
+      "模板"
+    ],
+    "tenant": [
+      "租户"
+    ],
+    "testcase": [
+      "测试用例",
+      "用例"
+    ],
+    "threshold": [
+      "阈值"
+    ],
+    "ticket": [
+      "工单"
+    ],
+    "time": [
+      "时间",
+      "时段"
+    ],
+    "timeline": [
+      "时间线"
+    ],
+    "token": [
+      "令牌"
+    ],
+    "track": [
+      "轨迹"
+    ],
+    "transaction": [
+      "流水",
+      "交易"
+    ],
+    "user": [
+      "用户"
+    ],
+    "vehicle": [
+      "车辆"
+    ],
+    "venue": [
+      "场地",
+      "场馆"
+    ],
+    "version": [
+      "版本"
+    ],
+    "voucher": [
+      "凭证"
+    ],
+    "warehouse": [
+      "仓库"
+    ],
+    "waybill": [
+      "运单"
+    ],
+    "whitelist": [
+      "白名单"
+    ],
+    "window": [
+      "窗口"
+    ],
+    "workspace": [
+      "工作区",
+      "空间"
+    ]
+  },
+  "version": 1
+}

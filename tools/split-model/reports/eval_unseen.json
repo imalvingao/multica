@@ -1,0 +1,2254 @@
+{
+  "meta": {
+    "clause_threshold": 2375546,
+    "corpus_hashes": {
+      "dev.jsonl": "1a6c8cb08fe768612cf4465e0c1bb4fdb0ff7f8fe1bf0caa1360acc4083ffbea",
+      "heldout.jsonl": "2d6229b1c02fcd479d3c39d9c6e5a1884f31e84e88c06d645ac551f72ab41ec7",
+      "heldout_unseen.jsonl": "750f1b0b9aa646bcbe46646272195cfa964968ec04747336cc99f5c02dfaf74b",
+      "train.jsonl": "481ec6813ef9cb2fbfafe79b158ce69b9a44709dd8280016eaef8e5c5c066b7b"
+    },
+    "dev_metrics": {
+      "clause_examples": 258,
+      "clause_metrics_dev": {
+        "accuracy": 1.0,
+        "f1": 1.0,
+        "fn": 0,
+        "fp": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tn": 27,
+        "total": 87,
+        "tp": 60
+      },
+      "clause_metrics_train": {
+        "accuracy": 0.996124,
+        "f1": 0.997333,
+        "fn": 1,
+        "fp": 0,
+        "precision": 1.0,
+        "recall": 0.994681,
+        "tn": 70,
+        "total": 258,
+        "tp": 187
+      },
+      "dev_samples": 24,
+      "pair_examples": 192,
+      "pair_metrics_dev": {
+        "accuracy": 0.965517,
+        "f1": 0.958333,
+        "fn": 0,
+        "fp": 2,
+        "precision": 0.92,
+        "recall": 1.0,
+        "tn": 33,
+        "total": 58,
+        "tp": 23
+      },
+      "pair_metrics_train": {
+        "accuracy": 0.947917,
+        "f1": 0.935897,
+        "fn": 7,
+        "fp": 3,
+        "precision": 0.960526,
+        "recall": 0.9125,
+        "tn": 109,
+        "total": 192,
+        "tp": 73
+      },
+      "train_samples": 72
+    },
+    "eval_command": "python3 tools/split-model/evaluate_split_model.py --corpus tools/split-model/corpus --weights tools/split-model/weights --out tools/split-model/reports",
+    "feature_scale": 1000,
+    "hyperparameters": {
+      "feature_scale": 1000,
+      "iterations": 1200,
+      "l2": 0.05,
+      "learning_rate": 0.5,
+      "weight_scale": 4096
+    },
+    "pair_threshold": 2057079,
+    "preannotation_commit": "33eade74c973f60f89c4e682460ad3f5b1e9d413",
+    "preannotation_doc": "docs/unseen-heldout-preannotation.md",
+    "summary": {
+      "epic": {
+        "all_passed": false,
+        "grouping_passed": 3,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "issue": {
+        "all_passed": true,
+        "grouping_passed": 10,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "passed": 17,
+      "story": {
+        "all_passed": false,
+        "grouping_passed": 1,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "total": 33
+    },
+    "train_command": "python3 tools/split-model/train_split_model.py --corpus tools/split-model/corpus --out tools/split-model/weights",
+    "unseen_eval_command": "python3 tools/split-model/evaluate_unseen.py --corpus tools/split-model/corpus --weights tools/split-model/weights --out tools/split-model/reports",
+    "weight_scale": 4096,
+    "weights_bytes": 172,
+    "weights_path": "tools/split-model/weights",
+    "weights_sha256": "2d53e5e25bfe2ad8b404964af0ae03107dff5c5134ca23be8bf0244eefe31b6f"
+  },
+  "results": [
+    {
+      "category": "single_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "epic-u01",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "背景:每学期选课期间教务人员需要处理大量报名请求",
+            "支持学生按课程名称查询可选课程",
+            "可按课程编号检索本学期开设课程",
+            "查询结果展示课程剩余名额与上课时间"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程名称查询可选课程",
+                "可按课程编号检索本学期开设课程",
+                "查询结果展示课程剩余名额与上课时间"
+              ],
+              "criteria": [
+                "查询结果只返回状态为开放的课程"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "$source",
+          "parent_title": "选课报名管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程名称查询可选课程",
+                "可按课程编号检索本学期开设课程",
+                "查询结果展示课程剩余名额与上课时间"
+              ],
+              "criteria": [
+                "查询结果只返回状态为开放的课程"
+              ],
+              "reason": "由父文本第2句、第3句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 6548040）",
+              "title": "学生按课程名称查询可选课程"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "education"
+    },
+    {
+      "category": "multi_target",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 1), (2, 3)]:got=[(0,), (1,), (2, 3)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-u02",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持教师创建考试并设置考试时间",
+            "考试开始前可调整试题顺序和分值",
+            "支持学生提交答卷并自动保存草稿",
+            "提交后的答卷由教师评分并登记成绩"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持教师创建考试并设置考试时间",
+                "考试开始前可调整试题顺序和分值"
+              ],
+              "criteria": [
+                "考试时间结束后禁止学生进入考场"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持学生提交答卷并自动保存草稿",
+                "提交后的答卷由教师评分并登记成绩"
+              ],
+              "criteria": [
+                "成绩发布后学生可查看得分"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "在线考试与成绩管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持教师创建考试并设置考试时间"
+              ],
+              "criteria": [
+                "考试时间结束后禁止学生进入考场"
+              ],
+              "reason": "由父文本第1句提取目标（分组置信分 5888856）",
+              "title": "教师创建考试并设置考试时间"
+            },
+            {
+              "clause_texts": [
+                "考试开始前可调整试题顺序和分值"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 6548040）",
+              "title": "考试开始前可调整试题顺序和分值"
+            },
+            {
+              "clause_texts": [
+                "支持学生提交答卷并自动保存草稿",
+                "提交后的答卷由教师评分并登记成绩"
+              ],
+              "criteria": [
+                "成绩发布后学生可查看得分"
+              ],
+              "reason": "由父文本第3句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 7604316）",
+              "title": "学生提交答卷并自动保存草稿"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "education"
+    },
+    {
+      "category": "multi_target_three_distractor_paraphrase",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(1, 2), (4, 5)]:got=[(1,), (2,), (4,), (5,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-u03",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "目标:提升种植计划执行效率",
+            "支持按地块制定种植计划并记录作物品种",
+            "可按季节排期安排播种与施肥任务",
+            "说明:本次不涉及农机采购流程",
+            "支持采集作物生长指标并上报异常",
+            "可按区域汇总各作物生长指标"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按地块制定种植计划并记录作物品种",
+                "可按季节排期安排播种与施肥任务"
+              ],
+              "criteria": [
+                "种植计划保存后同步到负责人"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持采集作物生长指标并上报异常",
+                "可按区域汇总各作物生长指标"
+              ],
+              "criteria": [
+                "指标异常时触发通知"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "农田种植计划与采收管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按地块制定种植计划并记录作物品种"
+              ],
+              "criteria": [
+                "种植计划保存后同步到负责人"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 6573310）",
+              "title": "按地块制定种植计划并记录作物品种"
+            },
+            {
+              "clause_texts": [
+                "可按季节排期安排播种与施肥任务"
+              ],
+              "criteria": [],
+              "reason": "由父文本第3句提取目标（分组置信分 5966546）",
+              "title": "按季节排期安排播种与施肥任务"
+            },
+            {
+              "clause_texts": [
+                "支持采集作物生长指标并上报异常"
+              ],
+              "criteria": [
+                "指标异常时触发通知"
+              ],
+              "reason": "由父文本第5句提取目标（分组置信分 6441328）",
+              "title": "采集作物生长指标并上报异常"
+            },
+            {
+              "clause_texts": [
+                "可按区域汇总各作物生长指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第6句提取目标（分组置信分 4370310）",
+              "title": "按区域汇总各作物生长指标"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "agriculture"
+    },
+    {
+      "category": "distractor_embedded_paraphrase",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 4), (1, 3)]:got=[(0,), (1,), (3,), (4,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-u04",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持采集各区域用电设备运行指标",
+            "支持按账单周期统计用电费用",
+            "说明:本次不涉及电表硬件更换",
+            "可按部门汇总当期用电支出",
+            "可按设备类型收集设备运行数据"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持采集各区域用电设备运行指标",
+                "可按设备类型收集设备运行数据"
+              ],
+              "criteria": [
+                "采集数据缺失时标记异常"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按账单周期统计用电费用",
+                "可按部门汇总当期用电支出"
+              ],
+              "criteria": [
+                "费用报表按月生成"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "用电监测与费用管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持采集各区域用电设备运行指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句提取目标（分组置信分 5338074）",
+              "title": "采集各区域用电设备运行指标"
+            },
+            {
+              "clause_texts": [
+                "支持按账单周期统计用电费用"
+              ],
+              "criteria": [
+                "费用报表按月生成"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 6563810）",
+              "title": "按账单周期统计用电费用"
+            },
+            {
+              "clause_texts": [
+                "可按部门汇总当期用电支出"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 6468810）",
+              "title": "按部门汇总当期用电支出"
+            },
+            {
+              "clause_texts": [
+                "可按设备类型收集设备运行数据"
+              ],
+              "criteria": [
+                "采集数据缺失时标记异常"
+              ],
+              "reason": "由父文本第5句提取目标（分组置信分 4370310）",
+              "title": "按设备类型收集设备运行数据"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "energy"
+    },
+    {
+      "category": "single_target_criteria",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(1, 2, 3)]:got=[(1,), (2,), (3,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-u05",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "目前群众办理事项需要到窗口提交材料",
+            "支持申请人在线填写事项申请表单",
+            "可上传申请材料并校验材料完整性",
+            "提交成功后生成受理编号并发送通知"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持申请人在线填写事项申请表单",
+                "可上传申请材料并校验材料完整性",
+                "提交成功后生成受理编号并发送通知"
+              ],
+              "criteria": [
+                "受理编号提交后不可修改",
+                "材料缺失时提示需补充的具体材料"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "政务事项网上申报",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持申请人在线填写事项申请表单"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 7116804）",
+              "title": "申请人在线填写事项申请表单"
+            },
+            {
+              "clause_texts": [
+                "可上传申请材料并校验材料完整性"
+              ],
+              "criteria": [
+                "材料缺失时提示需补充的具体材料"
+              ],
+              "reason": "由父文本第3句提取目标（分组置信分 7035552）",
+              "title": "上传申请材料并校验材料完整性"
+            },
+            {
+              "clause_texts": [
+                "提交成功后生成受理编号并发送通知"
+              ],
+              "criteria": [
+                "受理编号提交后不可修改"
+              ],
+              "reason": "由父文本第4句提取目标（分组置信分 4903110）",
+              "title": "提交成功后生成受理编号并发送通知"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "public_services"
+    },
+    {
+      "category": "quota_alloc",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "epic-u06",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持学生按课程查询成绩",
+            "可按学期检索已修课程成绩",
+            "成绩查询结果展示课程学分",
+            "支持教师导出成绩报表"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程查询成绩",
+                "可按学期检索已修课程成绩",
+                "成绩查询结果展示课程学分"
+              ],
+              "criteria": [
+                "未登录学生无法查询成绩"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "$source",
+          "parent_title": "课程评价与成绩查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程查询成绩",
+                "可按学期检索已修课程成绩",
+                "成绩查询结果展示课程学分"
+              ],
+              "criteria": [
+                "未登录学生无法查询成绩"
+              ],
+              "reason": "由父文本第1句、第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7035552）",
+              "title": "成绩查询结果展示课程学分"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 1,
+      "step": "epic",
+      "topic": "education"
+    },
+    {
+      "category": "bullet_multi_paraphrase",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2, 3)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-u07",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持仓库管理员办理农产品入库登记",
+            "支持按批次抽查农产品质量",
+            "入库时需要核对批次和数量",
+            "质检结果按批次登记并上报"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理农产品入库登记",
+                "入库时需要核对批次和数量"
+              ],
+              "criteria": [
+                "入库记录保存后可查询"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按批次抽查农产品质量",
+                "质检结果按批次登记并上报"
+              ],
+              "criteria": [
+                "质检不合格批次禁止出库"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "农产品仓储与质检",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理农产品入库登记"
+              ],
+              "criteria": [
+                "入库记录保存后可查询"
+              ],
+              "reason": "由父文本第1句提取目标（分组置信分 5167110）",
+              "title": "仓库管理员办理农产品入库登记"
+            },
+            {
+              "clause_texts": [
+                "支持按批次抽查农产品质量"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 2664258）",
+              "title": "按批次抽查农产品质量"
+            },
+            {
+              "clause_texts": [
+                "入库时需要核对批次和数量",
+                "质检结果按批次登记并上报"
+              ],
+              "criteria": [
+                "质检不合格批次禁止出库"
+              ],
+              "reason": "由父文本第3句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 6900552）",
+              "title": "入库时需要核对批次和数量"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "agriculture"
+    },
+    {
+      "category": "multi_shared_vocab",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0, 2), (1,), (3,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-u08",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按区域监测发电设备运行状态",
+            "支持按级别筛选设备告警记录",
+            "可监控各区域设备运行指标",
+            "可按时间过滤历史告警"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域监测发电设备运行状态",
+                "可监控各区域设备运行指标"
+              ],
+              "criteria": [
+                "监测指标超过阈值时触发告警"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按级别筛选设备告警记录",
+                "可按时间过滤历史告警"
+              ],
+              "criteria": [
+                "告警记录按时间倒序展示"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "设备运维与告警处置",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域监测发电设备运行状态",
+                "可监控各区域设备运行指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7053534）",
+              "title": "监控各区域设备运行指标"
+            },
+            {
+              "clause_texts": [
+                "支持按级别筛选设备告警记录"
+              ],
+              "criteria": [
+                "告警记录按时间倒序展示"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 8218368）",
+              "title": "按级别筛选设备告警记录"
+            },
+            {
+              "clause_texts": [
+                "可按时间过滤历史告警"
+              ],
+              "criteria": [
+                "监测指标超过阈值时触发告警"
+              ],
+              "reason": "由父文本第4句提取目标（分组置信分 5489856）",
+              "title": "按时间过滤历史告警"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "energy"
+    },
+    {
+      "category": "refusal_insufficient_input",
+      "expect_refusal": true,
+      "failures": [],
+      "id": "epic-u09",
+      "mode": "none",
+      "passed": true,
+      "refused": true,
+      "step": "epic",
+      "topic": "public_services"
+    },
+    {
+      "category": "short_single_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "epic-u10",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持向申请人发送事项办理进度通知",
+            "事项审批完成后提醒申请人领取结果"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持向申请人发送事项办理进度通知",
+                "事项审批完成后提醒申请人领取结果"
+              ],
+              "criteria": [
+                "每次发送通知记录发送时间"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "$source",
+          "parent_title": "办事进度通知",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持向申请人发送事项办理进度通知",
+                "事项审批完成后提醒申请人领取结果"
+              ],
+              "criteria": [
+                "每次发送通知记录发送时间"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 5888856）",
+              "title": "向申请人发送事项办理进度通知"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "public_services"
+    },
+    {
+      "category": "multi_target",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2,), (3,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-u11",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按地块生成灌溉计划",
+            "支持管理农资库存并登记出入库",
+            "可按天气调整灌溉排期",
+            "农资库存低于阈值时提醒采购"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按地块生成灌溉计划",
+                "可按天气调整灌溉排期"
+              ],
+              "criteria": [
+                "灌溉计划保存后通知负责人"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持管理农资库存并登记出入库",
+                "农资库存低于阈值时提醒采购"
+              ],
+              "criteria": [
+                "库存盘点结果生成差异报表"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "灌溉计划与物资管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按地块生成灌溉计划"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句提取目标（分组置信分 4200546）",
+              "title": "按地块生成灌溉计划"
+            },
+            {
+              "clause_texts": [
+                "支持管理农资库存并登记出入库"
+              ],
+              "criteria": [
+                "库存盘点结果生成差异报表"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 7080840）",
+              "title": "管理农资库存并登记出入库"
+            },
+            {
+              "clause_texts": [
+                "可按天气调整灌溉排期"
+              ],
+              "criteria": [],
+              "reason": "由父文本第3句提取目标（分组置信分 3234024）",
+              "title": "按天气调整灌溉排期"
+            },
+            {
+              "clause_texts": [
+                "农资库存低于阈值时提醒采购"
+              ],
+              "criteria": [
+                "灌溉计划保存后通知负责人"
+              ],
+              "reason": "由父文本第4句提取目标（分组置信分 4939074）",
+              "title": "农资库存低于阈值时提醒采购"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "agriculture"
+    },
+    {
+      "category": "merged_issue_with_criteria",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u01",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "背景:学生选课时需要确认课程时间",
+            "支持学生按课程名称查询可选课程",
+            "查询结果展示课程剩余名额"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程名称查询可选课程",
+                "查询结果展示课程剩余名额"
+              ],
+              "criteria": [
+                "未选课学生可查看课程简介",
+                "查询结果只返回开放选课的课程"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "学生选课查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程名称查询可选课程",
+                "查询结果展示课程剩余名额"
+              ],
+              "criteria": [
+                "未选课学生可查看课程简介",
+                "查询结果只返回开放选课的课程"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 5723310）",
+              "title": "学生选课查询"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "education"
+    },
+    {
+      "category": "merged_multi_clause_distractor",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u02",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持仓库管理员办理农产品入库登记",
+            "入库时校验农产品批次和数量",
+            "说明:本次不涉及冷链设备采购"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理农产品入库登记",
+                "入库时校验农产品批次和数量"
+              ],
+              "criteria": [
+                "入库记录保存后可查询"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "农产品入库质检",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理农产品入库登记",
+                "入库时校验农产品批次和数量"
+              ],
+              "criteria": [
+                "入库记录保存后可查询"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 6274092）",
+              "title": "农产品入库质检"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "agriculture"
+    },
+    {
+      "category": "merged_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u03",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按区域采集用电设备运行指标",
+            "可收集各区域用电设备监测数据",
+            "采集完成后保存指标用于分析"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集用电设备运行指标",
+                "可收集各区域用电设备监测数据",
+                "采集完成后保存指标用于分析"
+              ],
+              "criteria": [
+                "指标采集失败时记录错误日志"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "用电指标采集",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集用电设备运行指标",
+                "可收集各区域用电设备监测数据",
+                "采集完成后保存指标用于分析"
+              ],
+              "criteria": [
+                "指标采集失败时记录错误日志"
+              ],
+              "reason": "由父文本第1句、第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 6842856）",
+              "title": "用电指标采集"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "energy"
+    },
+    {
+      "category": "merged_bullet",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u04",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持申请人填写事项申请表单",
+            "可在申请表单上传证明材料",
+            "提交前校验申请材料完整性"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持申请人填写事项申请表单",
+                "可在申请表单上传证明材料",
+                "提交前校验申请材料完整性"
+              ],
+              "criteria": [
+                "材料缺失时提示需补充的材料"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "事项申报材料",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持申请人填写事项申请表单",
+                "可在申请表单上传证明材料",
+                "提交前校验申请材料完整性"
+              ],
+              "criteria": [
+                "材料缺失时提示需补充的材料"
+              ],
+              "reason": "由父文本第1句、第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 6157074）",
+              "title": "事项申报材料"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "public_services"
+    },
+    {
+      "category": "merged_distractor",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u05",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持教师发布课程作业",
+            "学生提交作业后教师可评分",
+            "系统需兼容现有课程平台数据"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持教师发布课程作业",
+                "学生提交作业后教师可评分"
+              ],
+              "criteria": [
+                "作业发布后通知选课学生"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "课程作业管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持教师发布课程作业",
+                "学生提交作业后教师可评分"
+              ],
+              "criteria": [
+                "作业发布后通知选课学生"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 6842856）",
+              "title": "课程作业管理"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "education"
+    },
+    {
+      "category": "multi_parent_merged",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u06",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按地块登记种植计划",
+            "可记录播种面积和作物品种"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按地块登记种植计划",
+                "可记录播种面积和作物品种"
+              ],
+              "criteria": [
+                "种植计划保存后通知负责人"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "种植计划",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按地块登记种植计划",
+                "可记录播种面积和作物品种"
+              ],
+              "criteria": [
+                "种植计划保存后通知负责人"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 3407546）",
+              "title": "种植计划"
+            }
+          ],
+          "quota_ok": true
+        },
+        {
+          "clauses": [
+            "支持管理农资库存并登记出入库",
+            "库存低于阈值时提醒采购"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持管理农资库存并登记出入库",
+                "库存低于阈值时提醒采购"
+              ],
+              "criteria": [
+                "库存盘点结果生成差异报表"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st2",
+          "parent_title": "农资库存",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持管理农资库存并登记出入库",
+                "库存低于阈值时提醒采购"
+              ],
+              "criteria": [
+                "库存盘点结果生成差异报表"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 4509110）",
+              "title": "农资库存"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "agriculture"
+    },
+    {
+      "category": "merged_distractor_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u07",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "背景:值班人员需要及时处理设备告警",
+            "支持按级别筛选设备告警记录",
+            "可按告警级别过滤未处理告警",
+            "说明:本次不涉及告警短信费用"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按级别筛选设备告警记录",
+                "可按告警级别过滤未处理告警"
+              ],
+              "criteria": [
+                "告警记录按时间倒序展示"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "设备告警处理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按级别筛选设备告警记录",
+                "可按告警级别过滤未处理告警"
+              ],
+              "criteria": [
+                "告警记录按时间倒序展示"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7425368）",
+              "title": "设备告警处理"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "energy"
+    },
+    {
+      "category": "merged_multi_clause",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u08",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持申请人按受理编号查询办理进度",
+            "查询结果展示当前审批节点",
+            "目标:减少申请人电话咨询次数",
+            "审批完成后展示办结时间"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持申请人按受理编号查询办理进度",
+                "查询结果展示当前审批节点",
+                "审批完成后展示办结时间"
+              ],
+              "criteria": [
+                "受理编号不存在时提示无记录"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "事项办理进度查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持申请人按受理编号查询办理进度",
+                "查询结果展示当前审批节点",
+                "审批完成后展示办结时间"
+              ],
+              "criteria": [
+                "受理编号不存在时提示无记录"
+              ],
+              "reason": "由父文本第1句、第2句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 6287840）",
+              "title": "事项办理进度查询"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "public_services"
+    },
+    {
+      "category": "merged_paraphrase_short",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u09",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持学生按课程查询考试成绩",
+            "可查看已修课程的成绩和学分"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程查询考试成绩",
+                "可查看已修课程的成绩和学分"
+              ],
+              "criteria": [
+                "未登录学生无法查询成绩"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "考试成绩查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程查询考试成绩",
+                "可查看已修课程的成绩和学分"
+              ],
+              "criteria": [
+                "未登录学生无法查询成绩"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 4545074）",
+              "title": "考试成绩查询"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "education"
+    },
+    {
+      "category": "multi_parent_merged",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-u10",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按区域采集用电设备指标",
+            "用电指标超过阈值时自动告警"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集用电设备指标",
+                "用电指标超过阈值时自动告警"
+              ],
+              "criteria": [
+                "采集指标保存后可用于分析"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "用电监测",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集用电设备指标",
+                "用电指标超过阈值时自动告警"
+              ],
+              "criteria": [
+                "采集指标保存后可用于分析"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 4545074）",
+              "title": "用电监测"
+            }
+          ],
+          "quota_ok": true
+        },
+        {
+          "clauses": [
+            "支持按账单周期统计用电费用",
+            "费用报表按部门汇总支出"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按账单周期统计用电费用",
+                "费用报表按部门汇总支出"
+              ],
+              "criteria": [
+                "费用报表按月生成"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st2",
+          "parent_title": "用电账单",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按账单周期统计用电费用",
+                "费用报表按部门汇总支出"
+              ],
+              "criteria": [
+                "费用报表按月生成"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 4146074）",
+              "title": "用电账单"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "energy"
+    },
+    {
+      "category": "refusal_insufficient_input",
+      "expect_refusal": true,
+      "failures": [],
+      "id": "issue-u11",
+      "mode": "none",
+      "passed": true,
+      "refused": true,
+      "step": "issue",
+      "topic": "agriculture"
+    },
+    {
+      "category": "single",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(1, 2)]:got=[(1,), (2,)]"
+      ],
+      "id": "story-u01",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "背景:学生需要随时查看课程学习安排",
+            "支持学生按课程查看学习任务",
+            "可查看课程作业提交截止时间"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程查看学习任务",
+                "可查看课程作业提交截止时间"
+              ],
+              "criteria": [
+                "未选课学生无法查看作业"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "课程学习",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持学生按课程查看学习任务"
+              ],
+              "criteria": [
+                "未选课学生无法查看作业"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 7311074）",
+              "title": "学生按课程查看学习任务"
+            },
+            {
+              "clause_texts": [
+                "可查看课程作业提交截止时间"
+              ],
+              "criteria": [],
+              "reason": "由父文本第3句提取目标（分组置信分 5715856）",
+              "title": "查看课程作业提交截止时间"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "education"
+    },
+    {
+      "category": "multi_target",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 1), (2, 3)]:got=[(0,), (1,), (2,), (3,)]",
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-u02",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按地块登记种植计划",
+            "播种后记录种植面积和品种",
+            "支持按地块安排灌溉任务",
+            "灌溉完成后记录用水数量"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按地块登记种植计划",
+                "播种后记录种植面积和品种"
+              ],
+              "criteria": [
+                "种植计划修改需负责人确认"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按地块安排灌溉任务",
+                "灌溉完成后记录用水数量"
+              ],
+              "criteria": [
+                "灌溉任务保存后通知执行人员"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "种植与灌溉",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按地块登记种植计划"
+              ],
+              "criteria": [
+                "种植计划修改需负责人确认"
+              ],
+              "reason": "由父文本第1句提取目标（分组置信分 4426546）",
+              "title": "按地块登记种植计划"
+            },
+            {
+              "clause_texts": [
+                "播种后记录种植面积和品种"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 6205276）",
+              "title": "播种后记录种植面积和品种"
+            },
+            {
+              "clause_texts": [
+                "支持按地块安排灌溉任务"
+              ],
+              "criteria": [
+                "灌溉任务保存后通知执行人员"
+              ],
+              "reason": "由父文本第3句提取目标（分组置信分 2393224）",
+              "title": "按地块安排灌溉任务"
+            },
+            {
+              "clause_texts": [
+                "灌溉完成后记录用水数量"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 4596310）",
+              "title": "灌溉完成后记录用水数量"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "agriculture"
+    },
+    {
+      "category": "paraphrase_distractor",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(1, 2), (4, 5)]:got=[(1, 2), (4,), (5,)]"
+      ],
+      "id": "story-u03",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "本史诗旨在提升用电监测水平",
+            "支持按区域采集用电设备指标",
+            "可收集各区域用电设备的运行数据",
+            "说明:本次不涉及电价政策调整",
+            "设备指标超过阈值时触发告警",
+            "告警按级别通知值班人员"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集用电设备指标",
+                "可收集各区域用电设备的运行数据"
+              ],
+              "criteria": [
+                "指标数据采集后需校验完整性"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "设备指标超过阈值时触发告警",
+                "告警按级别通知值班人员"
+              ],
+              "criteria": [
+                "告警产生后记录处理状态"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "用电监测告警",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集用电设备指标",
+                "可收集各区域用电设备的运行数据"
+              ],
+              "criteria": [
+                "指标数据采集后需校验完整性"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7368074）",
+              "title": "按区域采集用电设备指标"
+            },
+            {
+              "clause_texts": [
+                "设备指标超过阈值时触发告警"
+              ],
+              "criteria": [
+                "告警产生后记录处理状态"
+              ],
+              "reason": "由父文本第5句提取目标（分组置信分 7804856）",
+              "title": "设备指标超过阈值时触发告警"
+            },
+            {
+              "clause_texts": [
+                "告警按级别通知值班人员"
+              ],
+              "criteria": [],
+              "reason": "由父文本第6句提取目标（分组置信分 5715856）",
+              "title": "告警按级别通知值班人员"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "energy"
+    },
+    {
+      "category": "multi_three_bullet",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 3), (1, 4), (2, 5)]:got=[(0,), (1, 2, 5), (3,), (4,)]",
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-u04",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持申请人填写事项申请表单",
+            "支持工作人员审核申请材料",
+            "支持向申请人发送审批结果通知",
+            "可在表单中上传证明材料",
+            "审核时可退回材料并填写原因",
+            "审批完成后向申请人推送结果"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持申请人填写事项申请表单",
+                "可在表单中上传证明材料"
+              ],
+              "criteria": [
+                "申请表单提交后生成受理编号"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持工作人员审核申请材料",
+                "审核时可退回材料并填写原因"
+              ],
+              "criteria": [
+                "材料退回后申请人可重新提交"
+              ],
+              "target": "t2"
+            },
+            {
+              "clause_texts": [
+                "支持向申请人发送审批结果通知",
+                "审批完成后向申请人推送结果"
+              ],
+              "criteria": [
+                "审批结果通知发送后记录时间"
+              ],
+              "target": "t3"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "事项受理与审批",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持申请人填写事项申请表单"
+              ],
+              "criteria": [
+                "申请表单提交后生成受理编号"
+              ],
+              "reason": "由父文本第1句提取目标（分组置信分 5429074）",
+              "title": "申请人填写事项申请表单"
+            },
+            {
+              "clause_texts": [
+                "支持工作人员审核申请材料",
+                "支持向申请人发送审批结果通知",
+                "审批完成后向申请人推送结果"
+              ],
+              "criteria": [
+                "审批结果通知发送后记录时间",
+                "材料退回后申请人可重新提交"
+              ],
+              "reason": "由父文本第2句、第3句、第6句同目标归并（动作/对象与字符重合度聚类，分组置信分 7727874）",
+              "title": "向申请人发送审批结果通知"
+            },
+            {
+              "clause_texts": [
+                "可在表单中上传证明材料"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 6588310）",
+              "title": "在表单中上传证明材料"
+            },
+            {
+              "clause_texts": [
+                "审核时可退回材料并填写原因"
+              ],
+              "criteria": [],
+              "reason": "由父文本第5句提取目标（分组置信分 6532328）",
+              "title": "审核时可退回材料并填写原因"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "public_services"
+    },
+    {
+      "category": "refusal_insufficient_input",
+      "expect_refusal": true,
+      "failures": [],
+      "id": "story-u05",
+      "mode": "none",
+      "passed": true,
+      "refused": true,
+      "step": "story",
+      "topic": "public_services"
+    },
+    {
+      "category": "quota_alloc",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 1, 2)]:got=[(1, 2)]",
+        "criteria-mismatch:ep1",
+        "quota-target-missing:ep1:t1"
+      ],
+      "id": "story-u06",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持教师发布课程作业",
+            "可设置作业提交截止时间",
+            "学生提交作业后教师可评分",
+            "支持生成班级成绩报表"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持教师发布课程作业",
+                "可设置作业提交截止时间",
+                "学生提交作业后教师可评分"
+              ],
+              "criteria": [
+                "作业发布后通知选课学生"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "作业与考试",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "可设置作业提交截止时间",
+                "学生提交作业后教师可评分"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7893586）",
+              "title": "设置作业提交截止时间"
+            }
+          ],
+          "quota_ok": false
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 1,
+      "step": "story",
+      "topic": "education"
+    },
+    {
+      "category": "multi_parent",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 1)]:got=[(0,), (1,)]",
+        "criteria-mismatch:ep1",
+        "grouping-mismatch:ep2:expected=[(0, 1), (2,)]:got=[(0,), (1,), (2,)]",
+        "criteria-mismatch:ep2"
+      ],
+      "id": "story-u07",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持申请人在线填写事项申请表单",
+            "可上传申请材料并校验完整性"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持申请人在线填写事项申请表单",
+                "可上传申请材料并校验完整性"
+              ],
+              "criteria": [
+                "材料缺失时提示补充"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "事项申报",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持申请人在线填写事项申请表单"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句提取目标（分组置信分 5564074）",
+              "title": "申请人在线填写事项申请表单"
+            },
+            {
+              "clause_texts": [
+                "可上传申请材料并校验完整性"
+              ],
+              "criteria": [
+                "材料缺失时提示补充"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 5147092）",
+              "title": "上传申请材料并校验完整性"
+            }
+          ],
+          "quota_ok": true
+        },
+        {
+          "clauses": [
+            "支持按受理编号查询事项办理进度",
+            "可查看审批节点和办理时间",
+            "支持按日期导出办理记录"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按受理编号查询事项办理进度",
+                "可查看审批节点和办理时间"
+              ],
+              "criteria": [
+                "受理编号不存在时提示无记录"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按日期导出办理记录"
+              ],
+              "criteria": [
+                "导出记录仅包含已办结事项"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep2",
+          "parent_title": "进度查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按受理编号查询事项办理进度"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句提取目标（分组置信分 5546092）",
+              "title": "按受理编号查询事项办理进度"
+            },
+            {
+              "clause_texts": [
+                "可查看审批节点和办理时间"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 7293092）",
+              "title": "查看审批节点和办理时间"
+            },
+            {
+              "clause_texts": [
+                "支持按日期导出办理记录"
+              ],
+              "criteria": [
+                "受理编号不存在时提示无记录",
+                "导出记录仅包含已办结事项"
+              ],
+              "reason": "由父文本第3句提取目标（分组置信分 5147092）",
+              "title": "按日期导出办理记录"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "public_services"
+    },
+    {
+      "category": "distractor",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(1, 3)]:got=[(1,), (3,)]",
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-u08",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "目标:提升设备巡检工作效率",
+            "支持按区域安排设备巡检任务",
+            "系统需兼容现有设备台账接口",
+            "可生成巡检计划并通知负责人"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域安排设备巡检任务",
+                "可生成巡检计划并通知负责人"
+              ],
+              "criteria": [
+                "巡检计划保存后通知值班人员"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "设备巡检管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域安排设备巡检任务"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 7342804）",
+              "title": "按区域安排设备巡检任务"
+            },
+            {
+              "clause_texts": [
+                "可生成巡检计划并通知负责人"
+              ],
+              "criteria": [
+                "巡检计划保存后通知值班人员"
+              ],
+              "reason": "由父文本第4句提取目标（分组置信分 6266638）",
+              "title": "生成巡检计划并通知负责人"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "energy"
+    },
+    {
+      "category": "single_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "story-u09",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按批次登记农产品质检结果",
+            "可记录各批次质量校验结论"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按批次登记农产品质检结果",
+                "可记录各批次质量校验结论"
+              ],
+              "criteria": [
+                "质检不合格的批次禁止入库"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep1",
+          "parent_title": "农产品质检",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按批次登记农产品质检结果",
+                "可记录各批次质量校验结论"
+              ],
+              "criteria": [
+                "质检不合格的批次禁止入库"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 5715856）",
+              "title": "记录各批次质量校验结论"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "agriculture"
+    },
+    {
+      "category": "multi_shared_vocab",
+      "expect_refusal": false,
+      "failures": [
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-u10",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按课程分析学生成绩分布",
+            "支持按班级统计考试平均得分",
+            "可按学期分析课程成绩指标",
+            "可按班级汇总考试成绩数据"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按课程分析学生成绩分布",
+                "可按学期分析课程成绩指标"
+              ],
+              "criteria": [
+                "分析结果按分数段展示图表"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按班级统计考试平均得分",
+                "可按班级汇总考试成绩数据"
+              ],
+              "criteria": [
+                "统计结果导出为报表"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep1",
+          "parent_title": "课程与考试分析",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按课程分析学生成绩分布",
+                "可按学期分析课程成绩指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7279534）",
+              "title": "按学期分析课程成绩指标"
+            },
+            {
+              "clause_texts": [
+                "支持按班级统计考试平均得分",
+                "可按班级汇总考试成绩数据"
+              ],
+              "criteria": [
+                "分析结果按分数段展示图表",
+                "统计结果导出为报表"
+              ],
+              "reason": "由父文本第2句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 7342804）",
+              "title": "按班级统计考试平均得分"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "education"
+    },
+    {
+      "category": "bullet_multi",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 2), (1, 3)]:got=[(0, 1, 2, 3)]",
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-u11",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按级别筛选设备告警",
+            "支持向值班人员发送告警通知",
+            "可按区域过滤未处理告警",
+            "告警处理完成后通知值班人员"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按级别筛选设备告警",
+                "可按区域过滤未处理告警"
+              ],
+              "criteria": [
+                "筛选结果按告警时间排序"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持向值班人员发送告警通知",
+                "告警处理完成后通知值班人员"
+              ],
+              "criteria": [
+                "通知发送后记录接收人员"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "告警处置与通知",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按级别筛选设备告警",
+                "支持向值班人员发送告警通知",
+                "可按区域过滤未处理告警",
+                "告警处理完成后通知值班人员"
+              ],
+              "criteria": [
+                "筛选结果按告警时间排序",
+                "通知发送后记录接收人员"
+              ],
+              "reason": "由父文本第1句、第2句、第3句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 8309368）",
+              "title": "向值班人员发送告警通知"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "energy"
+    }
+  ]
+}

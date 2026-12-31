@@ -14,6 +14,8 @@ import type { MemberRole, MemberWithUser } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { CollabApiProvider } from "./api-context";
+import { createMockSplitClient } from "@multica/core/collab/split";
+import { SplitClientProvider } from "../split";
 import { ActivateSolutionDialog } from "./components/activate-solution-dialog";
 import { EpicDetailPage } from "./components/epic-detail-page";
 import { EpicsPage } from "./components/epics-page";
@@ -66,6 +68,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => {
   return {
     ...actual,
     useWorkspacePaths: () => actual.paths.workspace("acme"),
+    useWorkspaceSlug: () => "acme",
     useCurrentWorkspace: () => mocks.workspace,
   };
 });
@@ -149,6 +152,7 @@ function renderPage(ui: ReactNode, client: CollabClient) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  const splitClient = createMockSplitClient();
   const adapter: NavigationAdapter = {
     push: vi.fn(),
     replace: vi.fn(),
@@ -161,7 +165,9 @@ function renderPage(ui: ReactNode, client: CollabClient) {
   const renderTree = (next: ReactNode) => (
     <QueryClientProvider client={qc}>
       <CollabApiProvider client={client}>
-        <NavigationProvider value={adapter}>{next}</NavigationProvider>
+        <SplitClientProvider client={splitClient}>
+          <NavigationProvider value={adapter}>{next}</NavigationProvider>
+        </SplitClientProvider>
       </CollabApiProvider>
     </QueryClientProvider>
   );
@@ -331,6 +337,13 @@ describe("EpicDetailPage", () => {
     expect(screen.getByText("用户可查看历史方案")).toBeInTheDocument();
     expect(screen.getByText("Enabler story")).toBeInTheDocument();
     expect(screen.getByText("No solution references")).toBeInTheDocument();
+
+    // F2 epic split entry and fixed solution lock for the current active versions.
+    expect(await screen.findByTestId("epic-split-entry")).toBeInTheDocument();
+    const lock = screen.getByTestId("split-solution-lock");
+    const lockedRef = within(lock).getByTestId(`split-solution-lock-${s2.id}`).textContent ?? "";
+    expect(lockedRef).toContain("Product v2");
+    expect(lockedRef).not.toContain("not current");
 
     // Stale references: the story points at a superseded product version.
     expect(screen.getByText("References to non-current versions: 2")).toBeInTheDocument();

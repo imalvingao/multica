@@ -284,6 +284,8 @@
     "./collab/t08/*": "./collab/t08/*.ts",
     "./collab/t10": "./collab/t10/index.ts",
     "./collab/t10/*": "./collab/t10/*.ts",
+    "./collab/split": "./collab/split/index.ts",
+    "./collab/split/*": "./collab/split/*.ts",
     "./collab/nav": "./collab/nav.ts"
   },
   "dependencies": {

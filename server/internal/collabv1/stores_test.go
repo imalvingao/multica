@@ -59,6 +59,17 @@ func TestPGAuditSinkRecordTxUsesCallerTransactionAndReturnsErrors(t *testing.T) 
 	if txExec.args[4] != AuditCategoryCollab || txExec.args[6] != audit.ActorUser || txExec.args[8] != "event" {
 		t.Fatalf("RecordTx defaults = category %v actor_type %v target_type %v", txExec.args[4], txExec.args[6], txExec.args[8])
 	}
+	if txExec.args[10] != audit.ResultFailure {
+		t.Fatalf("RecordTx result = %v, want %v", txExec.args[10], audit.ResultFailure)
+	}
+	failedRec := rec
+	failedRec.Result = "failed"
+	if err := sink.RecordTx(context.Background(), txExec, failedRec); err != nil {
+		t.Fatalf("RecordTx(failed) error = %v", err)
+	}
+	if txExec.args[10] != audit.ResultFailure {
+		t.Fatalf("RecordTx(failed) stored result = %v, want %v", txExec.args[10], audit.ResultFailure)
+	}
 
 	txExec.err = errors.New("tx write failed")
 	if err := sink.RecordTx(context.Background(), txExec, rec); err == nil || !strings.Contains(err.Error(), "tx write failed") {

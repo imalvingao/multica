@@ -100,7 +100,8 @@
     "transitionAction": "Перевести",
     "readOnly": "Только чтение",
     "previous": "Назад",
-    "next": "Далее"
+    "next": "Далее",
+    "colDevStatus": "Статус разработки"
   },
   "create": {
     "title": "Новое требование",

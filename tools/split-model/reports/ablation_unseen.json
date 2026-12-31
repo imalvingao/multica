@@ -1,0 +1,1267 @@
+{
+  "none": {
+    "per_example": [
+      {
+        "failures": [],
+        "id": "epic-u01",
+        "passed": true,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 1), (2, 3)]:got=[(0,), (1,), (2, 3)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u02",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(1, 2), (4, 5)]:got=[(1,), (2,), (4,), (5,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u03",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 4), (1, 3)]:got=[(0,), (1,), (3,), (4,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u04",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(1, 2, 3)]:got=[(1,), (2,), (3,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u05",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "epic-u06",
+        "passed": true,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2, 3)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u07",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0, 2), (1,), (3,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u08",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "epic-u09",
+        "passed": true,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "epic-u10",
+        "passed": true,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u11",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "issue-u01",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u02",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u03",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u04",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u05",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u06",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u07",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u08",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u09",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u10",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u11",
+        "passed": true,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(1, 2)]:got=[(1,), (2,)]"
+        ],
+        "id": "story-u01",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 1), (2, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u02",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(1, 2), (4, 5)]:got=[(1, 2), (4,), (5,)]"
+        ],
+        "id": "story-u03",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 3), (1, 4), (2, 5)]:got=[(0,), (1, 2, 5), (3,), (4,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u04",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [],
+        "id": "story-u05",
+        "passed": true,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 1, 2)]:got=[(1, 2)]",
+          "criteria-mismatch:ep1",
+          "quota-target-missing:ep1:t1"
+        ],
+        "id": "story-u06",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 1)]:got=[(0,), (1,)]",
+          "criteria-mismatch:ep1",
+          "grouping-mismatch:ep2:expected=[(0, 1), (2,)]:got=[(0,), (1,), (2,)]",
+          "criteria-mismatch:ep2"
+        ],
+        "id": "story-u07",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(1, 3)]:got=[(1,), (3,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u08",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [],
+        "id": "story-u09",
+        "passed": true,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u10",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 2), (1, 3)]:got=[(0, 1, 2, 3)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u11",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      }
+    ],
+    "summary": {
+      "epic": {
+        "all_passed": false,
+        "grouping_passed": 3,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "issue": {
+        "all_passed": true,
+        "grouping_passed": 10,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "passed": 17,
+      "story": {
+        "all_passed": false,
+        "grouping_passed": 1,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "total": 33
+    }
+  },
+  "zero-all": {
+    "per_example": [
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u01",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u02",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u03",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u04",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u05",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u06",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u07",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u08",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "epic-u09",
+        "passed": true,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u10",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u11",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u01",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u02",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u03",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u04",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u05",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u06",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u07",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u08",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u09",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u10",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u11",
+        "passed": true,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u01",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u02",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u03",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u04",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [],
+        "id": "story-u05",
+        "passed": true,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u06",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u07",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u08",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u09",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u10",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u11",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      }
+    ],
+    "summary": {
+      "epic": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "issue": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "passed": 3,
+      "story": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "total": 33
+    }
+  },
+  "zero-clause-head": {
+    "per_example": [
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u01",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u02",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u03",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u04",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u05",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u06",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u07",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u08",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "epic-u09",
+        "passed": true,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u10",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "epic-u11",
+        "passed": false,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u01",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u02",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u03",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u04",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u05",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u06",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u07",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u08",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u09",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "issue-u10",
+        "passed": false,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u11",
+        "passed": true,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u01",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u02",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u03",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u04",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [],
+        "id": "story-u05",
+        "passed": true,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u06",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u07",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u08",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u09",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u10",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "unexpected refusal"
+        ],
+        "id": "story-u11",
+        "passed": false,
+        "refused": true,
+        "step": "story"
+      }
+    ],
+    "summary": {
+      "epic": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "issue": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "passed": 3,
+      "story": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "total": 33
+    }
+  },
+  "zero-pair-head": {
+    "per_example": [
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(1, 2, 3)]:got=[(1,), (2,), (3,)]"
+        ],
+        "id": "epic-u01",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 1), (2, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u02",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(1, 2), (4, 5)]:got=[(1,), (2,), (4,), (5,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u03",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 4), (1, 3)]:got=[(0,), (1,), (3,), (4,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u04",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(1, 2, 3)]:got=[(1,), (2,), (3,)]"
+        ],
+        "id": "epic-u05",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 1, 2)]:got=[(2,)]",
+          "criteria-mismatch:$source",
+          "quota-target-missing:$source:t1"
+        ],
+        "id": "epic-u06",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u07",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u08",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "epic-u09",
+        "passed": true,
+        "refused": true,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 1)]:got=[(0,), (1,)]"
+        ],
+        "id": "epic-u10",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:$source"
+        ],
+        "id": "epic-u11",
+        "passed": false,
+        "refused": false,
+        "step": "epic"
+      },
+      {
+        "failures": [],
+        "id": "issue-u01",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u02",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u03",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u04",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u05",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u06",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u07",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u08",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u09",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u10",
+        "passed": true,
+        "refused": false,
+        "step": "issue"
+      },
+      {
+        "failures": [],
+        "id": "issue-u11",
+        "passed": true,
+        "refused": true,
+        "step": "issue"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(1, 2)]:got=[(1,), (2,)]"
+        ],
+        "id": "story-u01",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 1), (2, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u02",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(1, 2), (4, 5)]:got=[(1,), (2,), (4,), (5,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u03",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 3), (1, 4), (2, 5)]:got=[(0,), (1,), (2,), (3,), (4,), (5,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u04",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [],
+        "id": "story-u05",
+        "passed": true,
+        "refused": true,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 1, 2)]:got=[(1,)]",
+          "criteria-mismatch:ep1",
+          "quota-target-missing:ep1:t1"
+        ],
+        "id": "story-u06",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 1)]:got=[(0,), (1,)]",
+          "grouping-mismatch:ep2:expected=[(0, 1), (2,)]:got=[(0,), (1,), (2,)]",
+          "criteria-mismatch:ep2"
+        ],
+        "id": "story-u07",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(1, 3)]:got=[(1,), (3,)]"
+        ],
+        "id": "story-u08",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 1)]:got=[(0,), (1,)]"
+        ],
+        "id": "story-u09",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u10",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      },
+      {
+        "failures": [
+          "grouping-mismatch:ep1:expected=[(0, 2), (1, 3)]:got=[(0,), (1,), (2,), (3,)]",
+          "criteria-mismatch:ep1"
+        ],
+        "id": "story-u11",
+        "passed": false,
+        "refused": false,
+        "step": "story"
+      }
+    ],
+    "summary": {
+      "epic": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "issue": {
+        "all_passed": true,
+        "grouping_passed": 10,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "passed": 13,
+      "story": {
+        "all_passed": false,
+        "grouping_passed": 0,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "total": 33
+    }
+  }
+}

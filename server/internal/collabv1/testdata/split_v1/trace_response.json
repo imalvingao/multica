@@ -1,0 +1,66 @@
+{
+  "nodes": [
+    {
+      "kind": "issue",
+      "id": "90000000-0000-4000-8000-000000000001",
+      "code": "MUL-101",
+      "title": "Filter by project",
+      "rev": 2,
+      "status": "in_progress",
+      "url": "/issues/MUL-101"
+    },
+    {
+      "kind": "story",
+      "id": "80000000-0000-4000-8000-000000000002",
+      "code": "ST-1",
+      "title": "Filter by project",
+      "rev": 1,
+      "status": "active",
+      "url": "/collab/stories/80000000-0000-4000-8000-000000000002"
+    },
+    {
+      "kind": "epic",
+      "id": "80000000-0000-4000-8000-000000000001",
+      "code": "EP-1",
+      "title": "Project filtering",
+      "rev": 1,
+      "status": "active",
+      "url": "/collab/epics/80000000-0000-4000-8000-000000000001"
+    },
+    {
+      "kind": "requirement",
+      "id": "20000000-0000-4000-8000-000000000001",
+      "code": "REQ-1",
+      "title": "Project filtering requirement",
+      "rev": 5,
+      "status": "in_development",
+      "url": "/collab/requirements/20000000-0000-4000-8000-000000000001"
+    }
+  ],
+  "edges": [
+    {
+      "from": "issue/90000000-0000-4000-8000-000000000001",
+      "to": "story/80000000-0000-4000-8000-000000000002",
+      "type": "work_link",
+      "primary": true
+    },
+    {
+      "from": "story/80000000-0000-4000-8000-000000000002",
+      "to": "epic/80000000-0000-4000-8000-000000000001",
+      "type": "epic_story",
+      "primary": true
+    },
+    {
+      "from": "epic/80000000-0000-4000-8000-000000000001",
+      "to": "requirement/20000000-0000-4000-8000-000000000001",
+      "type": "requirement_epic",
+      "primary": true
+    }
+  ],
+  "progress": {
+    "value": "in_progress",
+    "updated_at": "2026-12-31T09:00:00Z",
+    "sync_status": "success"
+  },
+  "next_cursor": ""
+}

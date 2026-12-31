@@ -94,6 +94,14 @@ type StoryDispatchMutation struct {
 	DispatchedAt   time.Time
 }
 
+// StoryPrimaryEdgeLocker locks a story mutation boundary and returns the
+// story's current primary issue id (empty when the story has no primary work
+// link). Legacy generate_issue uses it inside the dispatch transaction so it
+// never creates a second primary issue or overwrites an existing primary edge.
+type StoryPrimaryEdgeLocker interface {
+	LockStoryPrimaryEdge(ctx context.Context, tenantID, storyID string, expectedRev int64) (string, *Error)
+}
+
 // StoryDeliveryStore is the persistence boundary for story CRUD, links,
 // dispatch, and evidence.
 type StoryDeliveryStore interface {
@@ -483,7 +491,7 @@ func (s *MemoryStoryStore) refreshLocalTargetsLocked(tenantID string, iterSet, r
 	}
 }
 
-func (s *MemoryStoryStore) Update(_ context.Context, tenantID, id string, expectedRev int64, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
+func (s *MemoryStoryStore) Update(ctx context.Context, tenantID, id string, expectedRev int64, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
 	if _, epicErr := s.epicForStory(tenantID, id); epicErr != nil {
 		return StoryRecord{}, epicErr
 	}
@@ -524,32 +532,37 @@ func (s *MemoryStoryStore) Update(_ context.Context, tenantID, id string, expect
 	current = cloneStoryRecord(current)
 	s.records[id] = current
 	s.refreshLocalTargetsLocked(tenantID, iterSet, relSet)
-	epicState := ""
-	if prevState != current.State {
-		epicState = storyLinkedEpicState(current)
-	}
+	out := cloneStoryRecord(current)
 	s.mu.Unlock()
-	s.applyEpicState(current.EpicID, tenantID, epicState, actor, now)
-	return cloneStoryRecord(current), nil
+	if prevState != current.State {
+		if sync := s.currentSplitSync(); sync != nil {
+			if err := sync.StoryChanged(ctx, out, "", actor, now); err != nil {
+				return StoryRecord{}, err
+			}
+		}
+	}
+	return out, nil
 }
 
-func (s *MemoryStoryStore) Archive(_ context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (StoryRecord, *Error) {
+func (s *MemoryStoryStore) Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (StoryRecord, *Error) {
 	if _, epicErr := s.epicForStory(tenantID, id); epicErr != nil {
 		return StoryRecord{}, epicErr
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	current, ok := s.records[id]
 	if !ok || current.Scope.TenantID != tenantID {
+		s.mu.Unlock()
 		return StoryRecord{}, ErrNotFound()
 	}
 	if current.Archived() {
+		s.mu.Unlock()
 		return StoryRecord{}, ErrInvalidEdge("story is already archived")
 	}
 	if current.Rev != expectedRev {
+		s.mu.Unlock()
 		return StoryRecord{}, ErrRevConflict("")
 	}
 	iterSet, relSet := s.linkedTargetSetsLocked(tenantID, id)
@@ -562,7 +575,14 @@ func (s *MemoryStoryStore) Archive(_ context.Context, tenantID, id string, expec
 	current = cloneStoryRecord(current)
 	s.records[id] = current
 	s.refreshLocalTargetsLocked(tenantID, iterSet, relSet)
-	return cloneStoryRecord(current), nil
+	out := cloneStoryRecord(current)
+	s.mu.Unlock()
+	if sync := s.currentSplitSync(); sync != nil {
+		if err := sync.StoryChanged(ctx, out, "", actor, now); err != nil {
+			return StoryRecord{}, err
+		}
+	}
+	return out, nil
 }
 
 func (s *MemoryStoryStore) ApplyLinks(_ context.Context, tenantID, storyID string, expectedRev int64, mutation StoryLinkMutation, actor string, now time.Time) (StoryRecord, *Error) {
@@ -713,6 +733,39 @@ func (s *MemoryStoryStore) ApplyLinks(_ context.Context, tenantID, storyID strin
 	return cloneStoryRecord(current), nil
 }
 
+func (s *MemoryStoryStore) LockStoryPrimaryEdge(_ context.Context, tenantID, storyID string, expectedRev int64) (string, *Error) {
+	if _, epicErr := s.epicForStory(tenantID, storyID); epicErr != nil {
+		return "", epicErr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.records[storyID]
+	if !ok || current.Scope.TenantID != tenantID {
+		return "", ErrNotFound()
+	}
+	if current.Archived() {
+		return "", ErrInvalidEdge("story is archived")
+	}
+	if expectedRev > 0 && current.Rev != expectedRev {
+		return "", ErrRevConflict("")
+	}
+	primary := ""
+	count := 0
+	for _, link := range s.links {
+		if link.StoryID != storyID || link.Scope.TenantID != tenantID || link.IssueID == "" || !link.Primary {
+			continue
+		}
+		count++
+		if primary == "" || link.IssueID < primary {
+			primary = link.IssueID
+		}
+	}
+	if count > 1 {
+		return "", ErrInvalidEdge("story has more than one primary issue")
+	}
+	return primary, nil
+}
+
 func (s *MemoryStoryStore) ApplyDispatch(_ context.Context, tenantID, storyID string, expectedRev int64, mutation StoryDispatchMutation, actor string, now time.Time) (StoryRecord, *Error) {
 	if _, epicErr := s.epicForStory(tenantID, storyID); epicErr != nil {
 		return StoryRecord{}, epicErr
@@ -787,6 +840,19 @@ func (s *MemoryStoryStore) ApplyDispatch(_ context.Context, tenantID, storyID st
 	current = cloneStoryRecord(current)
 	s.records[storyID] = current
 	return cloneStoryRecord(current), nil
+}
+
+func (s *MemoryStoryStore) ListIssueLinks(_ context.Context, tenantID, issueID string) ([]WorkLinkRecord, *Error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []WorkLinkRecord{}
+	for _, link := range s.links {
+		if link.Scope.TenantID == tenantID && link.IssueID == issueID {
+			out = append(out, link.clone())
+		}
+	}
+	sortWorkLinkRecords(out)
+	return out, nil
 }
 
 func (s *MemoryStoryStore) ListLinks(_ context.Context, tenantID, storyID string) ([]WorkLinkRecord, *Error) {

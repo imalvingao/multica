@@ -1,0 +1,325 @@
+{
+  "ablations": {
+    "zero-all": {
+      "ablation_zero_mode": "zero-all",
+      "build_manifest": "tools/split-model/wasm/release/ablations/zero-all.json",
+      "build_manifest_sha256": "53577a075f81d8ce94106c88ba64fff027563dad54533f4321ee43ced381a86d",
+      "fabricated_failures_total": 0,
+      "grouping_only_passed": 0,
+      "grouping_passed": 0,
+      "grouping_total": 30,
+      "refusal_passed": 3,
+      "refusal_total": 3,
+      "wasm_bytes": 149820,
+      "wasm_sha256": "f2db5d7ea9607129d65a5722c95acb18803cc8ca4dcc51f9fae7bdc835b43020"
+    },
+    "zero-clause-head": {
+      "ablation_zero_mode": "zero-clause-head",
+      "build_manifest": "tools/split-model/wasm/release/ablations/zero-clause-head.json",
+      "build_manifest_sha256": "76fa6c73a1f82cf9ebb3e4292b71276ccd70801c4c7d16d6f5d26bb6001296dc",
+      "fabricated_failures_total": 0,
+      "grouping_only_passed": 0,
+      "grouping_passed": 0,
+      "grouping_total": 30,
+      "refusal_passed": 3,
+      "refusal_total": 3,
+      "wasm_bytes": 149820,
+      "wasm_sha256": "423b3943432dc4ad9d8020de917f44a856ad2e8b437c147ea67689e9017dca3f"
+    },
+    "zero-pair-head": {
+      "ablation_zero_mode": "zero-pair-head",
+      "build_manifest": "tools/split-model/wasm/release/ablations/zero-pair-head.json",
+      "build_manifest_sha256": "b7d2691935f669c966171b488d2d5dc35ffd6900db56cd56d918d4714bfef6e3",
+      "fabricated_failures_total": 0,
+      "grouping_only_passed": 10,
+      "grouping_passed": 10,
+      "grouping_total": 30,
+      "refusal_passed": 3,
+      "refusal_total": 3,
+      "wasm_bytes": 149820,
+      "wasm_sha256": "45f9269736e9467c3a2150e7c2b0a148160bd953617f0e2a337f87fb67a2cf61"
+    }
+  },
+  "acceptance": {
+    "criterion": "C1",
+    "met": false,
+    "reason": "Per-step >=9/10 grouping is not met: epic 3/10 and story 2/10 grouping-only (3/10 and 1/10 full); issue 10/10 passes trivially because issue always merges each parent into one item. Refusal outputs are empty and rejected by server-side validateRestrictedOutput. See evaluation report and issue comment."
+  },
+  "artifact": {
+    "bytes": 149820,
+    "distribution": "Published as a content-addressed path in this repository; Git object storage keeps the bytes immutable, and the host copy is set read-only (0444).",
+    "exports": [
+      "memory",
+      "alloc",
+      "generate"
+    ],
+    "format": "freestanding wasm32",
+    "has_start": false,
+    "imports": 0,
+    "path": "tools/split-model/wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm",
+    "pinning": "Pin consumers to the exact absolute path and sha256 from this manifest. The restricted registry loader verifies file sha256 and probes exports/ABI before activation. Never overwrite this path; publish a new sha256 directory for any rebuilt artifact.",
+    "sha256": "c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44"
+  },
+  "build": {
+    "base_image": "golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34",
+    "compile_command": "clang --target=wasm32-unknown-unknown -nostdlib -ffreestanding -O2 -fno-builtin -fno-stack-protector -std=c11 -Itools/split-model/wasm -Wl,--no-entry -Wl,--export=alloc -Wl,--export=generate -Wl,--strip-all -Wl,-z,stack-size=65536 tools/split-model/wasm/model.c -o model.wasm",
+    "compile_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-nostdlib",
+      "-ffreestanding",
+      "-O2",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-std=c11",
+      "-Itools/split-model/wasm",
+      "-Wl,--no-entry",
+      "-Wl,--export=alloc",
+      "-Wl,--export=generate",
+      "-Wl,--strip-all",
+      "-Wl,-z,stack-size=65536"
+    ],
+    "compiler": {
+      "clang": "Debian clang version 14.0.6",
+      "lld": "Debian LLD 14.0.6 (compatible with GNU linkers)"
+    },
+    "dockerfile": "tools/split-model/wasm/Dockerfile.build",
+    "dual_build": {
+      "generated_header_matches_committed": true,
+      "identical_manifest": true,
+      "identical_wasm": true,
+      "regenerated_corpus_matches_committed": true,
+      "regenerated_weights_match_committed": true,
+      "runs": [
+        {
+          "command": "git archive 75e2136719c289fba825fe7fb9caa94365f5c9e0 tools/split-model | tar -x -C final-src-1; docker run --rm --network none ... python3 /src/tools/split-model/wasm/build_wasm.py --repo-root /src --out-dir /out --source-commit 75e2136719c289fba825fe7fb9caa94365f5c9e0 --image-digest sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84",
+          "manifest": "tools/split-model/wasm/release/build-1.json",
+          "manifest_sha256": "741c701552cb6c78e25f910c0ca1137dbe52fae1484b8994a909d764c4b61a2f",
+          "run": 1,
+          "wasm_bytes": 149820,
+          "wasm_sha256": "c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44"
+        },
+        {
+          "command": "git archive 75e2136719c289fba825fe7fb9caa94365f5c9e0 tools/split-model | tar -x -C final-src-2; docker run --rm --network none ... python3 /src/tools/split-model/wasm/build_wasm.py --repo-root /src --out-dir /out --source-commit 75e2136719c289fba825fe7fb9caa94365f5c9e0 --image-digest sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84",
+          "manifest": "tools/split-model/wasm/release/build-2.json",
+          "manifest_sha256": "741c701552cb6c78e25f910c0ca1137dbe52fae1484b8994a909d764c4b61a2f",
+          "run": 2,
+          "wasm_bytes": 149820,
+          "wasm_sha256": "c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44"
+        }
+      ]
+    },
+    "image_digest": "sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84",
+    "image_reference": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84",
+    "offline": true,
+    "platform": "linux/arm64",
+    "python_version": "3.11.2",
+    "unicode_version": "14.0.0"
+  },
+  "evaluation": {
+    "ablation_contribution": {
+      "model_contributes_to_grouping": true,
+      "modes_below_production": [
+        "zero-all",
+        "zero-clause-head",
+        "zero-pair-head"
+      ],
+      "production_grouping_only_passed": 15,
+      "production_grouping_passed": 14
+    },
+    "c1_met": false,
+    "execution": {
+      "all_input_unchanged": true,
+      "all_ok": true,
+      "case_count": 33,
+      "failed_cases": [],
+      "grouping_case_count": 30,
+      "max_elapsed_ns": 12572708,
+      "max_generate_ns": 923542,
+      "max_output_bytes": 1195,
+      "max_peak_memory_bytes": 262144,
+      "memory_limit_bytes": 16777216,
+      "refusal_case_count": 3,
+      "timeout_ms": 2000
+    },
+    "fabricated_failures_total": 0,
+    "grouping_only_passed": 15,
+    "grouping_passed": 14,
+    "grouping_total": 30,
+    "limitations": [
+      "Own synthetic corpus; 10 grouping examples per step plus 1 refusal sample per step on the independent unseen set.",
+      "No verified production weights or accuracy guarantee; D6 is an internal minimum threshold only.",
+      "Not production qualified and not a release/deploy authorization.",
+      "Target-change check is one replacement per step; ablation zeros learned weights offline and does not retrain.",
+      "Empty refusal outputs match the 409a reference convention but are rejected by server validateRestrictedOutput after executeRestrictedModule returns.",
+      "Timings and peak memory are from one local macOS arm64 wazero run and are not a latency SLA."
+    ],
+    "per_step": {
+      "epic": {
+        "fabricated_failures": 0,
+        "grouping_only_passed": 3,
+        "grouping_passed": 3,
+        "grouping_total": 10,
+        "meets_9_of_10_full": false,
+        "meets_9_of_10_grouping": false,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "issue": {
+        "fabricated_failures": 0,
+        "grouping_only_passed": 10,
+        "grouping_passed": 10,
+        "grouping_total": 10,
+        "meets_9_of_10_full": true,
+        "meets_9_of_10_grouping": true,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "story": {
+        "fabricated_failures": 0,
+        "grouping_only_passed": 2,
+        "grouping_passed": 1,
+        "grouping_total": 10,
+        "meets_9_of_10_full": false,
+        "meets_9_of_10_grouping": false,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      }
+    },
+    "probe": {
+      "case_count": 36,
+      "generation": "split-wasm-eval-c1da0ec8b17a",
+      "has_start": false,
+      "imports": 0,
+      "max_attempt_elapsed_ns": 12572708,
+      "max_memory_bytes": 16777216,
+      "max_peak_memory_bytes": 262144,
+      "memory_limit_bytes": 16777216,
+      "module_bytes": 149820,
+      "module_digest": "c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44",
+      "module_id": "split-model-wasm",
+      "module_path": "tools/split-model/wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm",
+      "probe_elapsed_ns": 14623875,
+      "probe_ok": true,
+      "registry_fingerprint": "e6628a3fdcf90454cfeb5d38833e771b124a927dca1b2c5c8a01bee6fcf6497f",
+      "registry_usable": true,
+      "timeout_ms": 2000,
+      "total_elapsed_ns": 799689875
+    },
+    "refusal_passed": 3,
+    "refusal_total": 3,
+    "report_json": "tools/split-model/reports/wasm/wasm-eval.json",
+    "report_json_sha256": "38424558cabac1dd54f1aed6be7d0c652a5a0e0e91ecc96cf91eb96a367293fa",
+    "report_md": "tools/split-model/reports/wasm/wasm-eval.md",
+    "requested_probe_budget_ms": 2000,
+    "structure": {
+      "all_inputs_unchanged": true,
+      "parent_coverage_all": true,
+      "refusal_production_rejection": [
+        {
+          "id": "epic-u09",
+          "output_bytes": 0,
+          "production_error": "",
+          "production_match": true,
+          "production_rejected": true,
+          "refused": true,
+          "step": "epic",
+          "validate_error": "restricted output violates split.v1"
+        },
+        {
+          "id": "issue-u11",
+          "output_bytes": 0,
+          "production_error": "",
+          "production_match": true,
+          "production_rejected": true,
+          "refused": true,
+          "step": "issue",
+          "validate_error": "restricted output violates split.v1"
+        },
+        {
+          "id": "story-u05",
+          "output_bytes": 0,
+          "production_error": "",
+          "production_match": true,
+          "production_rejected": true,
+          "refused": true,
+          "step": "story",
+          "validate_error": "restricted output violates split.v1"
+        }
+      ],
+      "structure_ok_all_nonempty": true
+    },
+    "target_change": [
+      {
+        "alt_id": "epic-u02",
+        "base_id": "epic-u01",
+        "output_changed": true,
+        "step": "epic"
+      },
+      {
+        "alt_id": "story-u02",
+        "base_id": "story-u01",
+        "output_changed": true,
+        "step": "story"
+      },
+      {
+        "alt_id": "issue-u02",
+        "base_id": "issue-u01",
+        "output_changed": true,
+        "step": "issue"
+      }
+    ]
+  },
+  "inputs": {
+    "build_image_packages": "See tools/split-model/wasm/release/build-1.json build_image.packages (sorted dpkg inventory).",
+    "corpus_sha256": {
+      "dev.jsonl": "1a6c8cb08fe768612cf4465e0c1bb4fdb0ff7f8fe1bf0caa1360acc4083ffbea",
+      "heldout.jsonl": "2d6229b1c02fcd479d3c39d9c6e5a1884f31e84e88c06d645ac551f72ab41ec7",
+      "heldout_unseen.jsonl": "750f1b0b9aa646bcbe46646272195cfa964968ec04747336cc99f5c02dfaf74b",
+      "train.jsonl": "481ec6813ef9cb2fbfafe79b158ce69b9a44709dd8280016eaef8e5c5c066b7b"
+    },
+    "generated_data_header_sha256": "3cea6ed41694bee24ae64670939af0a2b002237588e90d5027ab67a1ba050d34",
+    "lexicons_sha256": "e6663f08e3e002220852aee0e097e496a7630a61e4fe19eafc71b9ae38221b23",
+    "source_files_sha256": {
+      "tools/split-model/corpus/authoring_heldout.py": "24f922df86fbc9d2bbf825273b422f89c3b95a89c8ac207edd4983bc12bba5a5",
+      "tools/split-model/corpus/authoring_train.py": "d356a75de1e7532b93865bc3ed5de3ebc8b9e6f3e5e1ae653d7f62036e4231fa",
+      "tools/split-model/corpus/authoring_unseen.py": "09d2db39694ffaa1ac075b344d5a653278e1d69d1103ed3dc5849e62fae4cc9e",
+      "tools/split-model/corpus/corpus_common.py": "f90cc872f2a0942c083a10095fcf5e4e619c419d3384ea75d7ce877d07a24209",
+      "tools/split-model/spec/lexicons.json": "e6663f08e3e002220852aee0e097e496a7630a61e4fe19eafc71b9ae38221b23",
+      "tools/split-model/split_features.py": "715cc05cfb4acb1cdf5365fa64a57c0433358bce19956eef2786f377f4cc2f33",
+      "tools/split-model/split_model.py": "241e52b5f7e44bc571645eb91aa53621c3dc478fec353454d543729b9fdce698",
+      "tools/split-model/train_split_model.py": "40c90d80cec230535f05f99e01cb463599b7d1b699a263df3581ceff047a4067",
+      "tools/split-model/wasm/Dockerfile.build": "ba23b8e106767f9de5e0f414c4ee0c1ea050490e6b11c71399ae57931d4c3ecf",
+      "tools/split-model/wasm/build_wasm.py": "99d3f59a83acd690b15b4f1d8a1bc22390a6521a62a8b1c13ef63416a1972a83",
+      "tools/split-model/wasm/gen_wasm_data.py": "4e3e5be0f031e16a0ea877428e4f72708aad69064e6f2490c116eb9f494cc9b5",
+      "tools/split-model/wasm/model.c": "5b11cd656e66a182a3debce831787dd74a4865f556b7d2011816be99a19fe7a5",
+      "tools/split-model/wasm/wasm_core.h": "488027e2f4b4073149998096c8fa4f7719a242e2cf69afd4f973241822e590de",
+      "tools/split-model/wasm/wasm_features.h": "821dfe675c02864682ba23e8457342a5b6156acd58906e0e521589ae37b0773f"
+    },
+    "weights_sha256": {
+      "manifest.json": "3b09a4f32ab694821c1273251c65b7b4ff66747dcd3694f670da4c9cee719ef0",
+      "weights.bin": "2d53e5e25bfe2ad8b404964af0ae03107dff5c5134ca23be8bf0244eefe31b6f",
+      "weights.inc": "22df671b835f61ccb197f35a5800b82b0dd801a62682775d62f6a1350898b8de",
+      "weights.json": "e7f42fa25f58981adc588c860b6b41b256dc0d43d3010aa716f0289465ae76ff"
+    }
+  },
+  "license": {
+    "artifact_license": "Multica License (repository LICENSE: Apache-2.0 Part II subject to Part I additional conditions)",
+    "embedded_derived_data": "NFKC/ccc/composition and whitespace tables generated at build time from Python 3.11.2 unicodedata (Unicode 14.0.0). Build-time tools (clang/LLD/Python/base image) are not linked into the wasm.",
+    "license_file": "LICENSE",
+    "review": "tools/split-model/docs/license-redistribution-review.md",
+    "third_party_code_linked": "none; -nostdlib -ffreestanding, zero wasm imports"
+  },
+  "release_name": "split-model-restricted-wasm-v1",
+  "review_checklist": "tools/split-model/wasm/release/review-checklist.md",
+  "sbom": "tools/split-model/wasm/release/sbom.cyclonedx.json",
+  "sbom_sha256": "e4d8bdfbfd0f4d3a812f2346e7b7ca546574fdc9d18d97b01489d581c996c096",
+  "schema": "split-wasm-release.v1",
+  "source": {
+    "fixed_baseline": "PR #50 branch agent/mini/3b69735f6115 @ 3c4a9b501e54d29ac047e28b3f9735351ba5c961",
+    "input_409a_remote_sha": "2c971512dbbc32099fe89e2d7bd5a1aa76cb3306",
+    "repository": "https://github.com/imalvingao/multica.git",
+    "source_commit": "75e2136719c289fba825fe7fb9caa94365f5c9e0",
+    "source_commit_scope": "Commit containing model.c, wasm_core.h, wasm_features.h, generated_data.h, gen_wasm_data.py, build_wasm.py, Dockerfile.build and the referenced split-model sources; both clean builds were run from git archive of this commit."
+  },
+  "status": "not-production-qualified"
+}

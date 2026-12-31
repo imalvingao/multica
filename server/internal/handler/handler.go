@@ -319,6 +319,12 @@ type Handler struct {
 	// CollabNoticeWorker drains the notice outbox when the collaboration
 	// domain is mounted. main.go runs it under the server worker context.
 	CollabNoticeWorker interface{ Run(context.Context) }
+	// CollabSplitScheduler drives layered split.v1 candidate generation and
+	// consumes the split.generate outbox. main.go runs it under sweepCtx.
+	CollabSplitScheduler *collabv1.SplitScheduler
+	// CollabSplitReplayWorker consumes split.confirm outbox rows with event-ID
+	// dedupe, lease takeover and manual retry support.
+	CollabSplitReplayWorker *collabv1.SplitReplayWorker
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.

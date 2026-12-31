@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/multica-ai/multica/server/internal/collab/shared"
 )
 
@@ -125,11 +127,16 @@ func (f *fakeStoryUpstream) removeIssue(issueID string) {
 type fakeCreatorUpstream struct {
 	*fakeStoryUpstream
 	created []StoryIssue
+	txSeen  pgx.Tx
 }
 
-func (f *fakeCreatorUpstream) CreateUnassignedIssue(_ context.Context, tenantID string, scope Scope, title, description string) (StoryIssue, *Error) {
+func (f *fakeCreatorUpstream) CreateUnassignedIssueTx(_ context.Context, tx pgx.Tx, tenantID, _ string, scope Scope, title, description string) (StoryIssue, *Error) {
+	if tx == nil {
+		return StoryIssue{}, ErrInternal()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.txSeen = tx
 	id := uuid.NewString()
 	issue := StoryIssue{ID: id, TenantID: tenantID, WorkspaceID: scope.WorkspaceID, ProjectID: scope.ProjectID, Title: title, Status: "todo", Number: 900}
 	f.issues[id] = issue
@@ -151,6 +158,11 @@ type storyHarness struct {
 
 func newStoryHarness(t *testing.T) *storyHarness {
 	t.Helper()
+	return newStoryHarnessWithDeps(t, nil)
+}
+
+func newStoryHarnessWithDeps(t *testing.T, configure func(*StoryDeps, *storyHarness)) *storyHarness {
+	t.Helper()
 	rh := newReqHarness(t)
 	h := &storyHarness{
 		reqHarness: rh,
@@ -171,11 +183,15 @@ func newStoryHarness(t *testing.T) *storyHarness {
 	}
 	epicSvc := RegisterEpicRoutes(h.rt, EpicDeps{Epics: h.epicStore, Baselines: h.baseStore, Requirements: h.reqStore, Solutions: h.solStore, Stories: h.storyStore})
 	solSvc := RegisterSolutionRoutes(h.rt, SolutionDeps{Solutions: h.solStore, Epics: h.epicStore, Attachments: h.attStore, Stories: h.storyStore})
-	h.storySvc = RegisterStoryRoutes(h.rt, StoryDeps{
+	deps := StoryDeps{
 		Stories: h.storyStore, Epics: h.epicStore, Solutions: h.solStore,
 		Baselines: h.baseStore, Requirements: h.reqStore, Templates: h.store,
 		Planning: h.planning, Upstream: h.upstream,
-	})
+	}
+	if configure != nil {
+		configure(&deps, h)
+	}
+	h.storySvc = RegisterStoryRoutes(h.rt, deps)
 	epicSvc.Now = now
 	solSvc.Now = now
 	h.storySvc.Now = now
@@ -445,17 +461,19 @@ func TestStoryCreatePatchArchiveStateLinkage(t *testing.T) {
 	assertError(t, rec, http.StatusConflict, CodeRevConflict)
 
 	// Explicit state linkage override is configurable per story and applied on create.
+	// Use the otherwise empty epic so the mapped state is the sole aggregate input.
+	otherEpicID := otherEpic["id"].(string)
 	rec = h.createStory(h.memberA, map[string]any{
-		"scope": scope, "epic": epicID, "title": "Override linkage", "state": "ready",
-		"state_linkage": map[string]string{"ready": "planned"},
+		"scope": scope, "epic": otherEpicID, "title": "Override linkage", "state": "ready",
+		"state_linkage": map[string]string{"ready": "blocked"},
 	})
 	override := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
 	if override["state"] != "ready" {
 		t.Errorf("override story = %#v", override)
 	}
-	epicRec, err = h.epicStore.GetByID(context.Background(), epicID)
-	if err != nil || epicRec.State != "planned" {
-		t.Errorf("epic after override story create = %#v err=%+v", epicRec, err)
+	otherRec, err := h.epicStore.GetByID(context.Background(), otherEpicID)
+	if err != nil || otherRec.State != "blocked" {
+		t.Errorf("epic after override story create = %#v err=%+v", otherRec, err)
 	}
 
 	// Archive soft-deletes and rejects later mutations.
@@ -708,17 +726,19 @@ func TestStoryLinksDispatchEvidenceAndTrace(t *testing.T) {
 	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+genStory["id"].(string)+"/dispatch", h.memberA, jsonBody(map[string]any{
 		"generate_issue": true, "title": "Generated issue", "assignee": map[string]any{"type": "user", "id": h.memberA},
 	}), writeHeaders(h.nextKey("story-dispatch-gen"), "1"))
-	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	e = assertError(t, rec, http.StatusServiceUnavailable, "PORT_UNAVAILABLE")
 	if e.Field != "issue" {
 		t.Errorf("generate issue field = %q", e.Field)
 	}
 }
 
 func TestStoryGenerationPortAndEvidenceGaps(t *testing.T) {
-	h := newStoryHarness(t)
-	creator := &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}
-	h.storySvc.Upstream = creator
-	// Re-register not needed: service reads Upstream field directly.
+	var creator *fakeCreatorUpstream
+	h := newStoryHarnessWithDeps(t, func(deps *StoryDeps, h *storyHarness) {
+		creator = &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}
+		deps.Upstream = creator
+		deps.Tx = &splitB3AFakeTxStarter{tx: &splitB3AFakeTx{}}
+	})
 	scope := h.proj1Scope()
 	_, baselineID := h.seedReqBaseline(t, scope, "Generation requirement", "", "confirmed", false)
 	epic := h.createEpic(t, h.memberA, baselineID)
@@ -912,14 +932,14 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 
 	// Changing only the mapping does not rewrite the epic state or revision.
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{
-		"state_linkage": map[string]string{"done": "closed"},
+		"state_linkage": map[string]string{"done": "done"},
 	}), writeHeaders(h.nextKey("linkage-only"), "1"))
 	mapped := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	epicAfterMapping, _ := h.epicStore.GetByID(context.Background(), epicID)
 	if epicAfterMapping.State != epicBefore.State || epicAfterMapping.Rev != epicBefore.Rev {
 		t.Errorf("mapping-only patch rewrote epic: before=%#v after=%#v", epicBefore, epicAfterMapping)
 	}
-	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "closed" {
+	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "done" {
 		t.Errorf("mapping-only state_linkage = %#v", mapped["state_linkage"])
 	}
 
@@ -928,7 +948,7 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 		writeHeaders(h.nextKey("linkage-done"), "2"))
 	decodeSuccess(t, rec, http.StatusOK)
 	epicAfterDone, _ := h.epicStore.GetByID(context.Background(), epicID)
-	if epicAfterDone.State != "closed" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
+	if epicAfterDone.State != "done" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
 		t.Errorf("epic after mapped story transition = %#v", epicAfterDone)
 	}
 
@@ -947,9 +967,11 @@ func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
 	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"state": "in_progress"}),
 		writeHeaders(h.nextKey("linkage-clear-transition"), "4"))
 	decodeSuccess(t, rec, http.StatusOK)
+	// Without a state_linkage override the default split policy maps
+	// in_progress to active, so the epic projection refreshes.
 	epicAfterClearTransition, _ := h.epicStore.GetByID(context.Background(), epicID)
-	if epicAfterClearTransition.State != epicAfterNull.State || epicAfterClearTransition.Rev != epicAfterNull.Rev {
-		t.Errorf("cleared mapping still projected epic: %#v", epicAfterClearTransition)
+	if epicAfterClearTransition.State != "active" || epicAfterClearTransition.Rev != epicAfterNull.Rev+1 {
+		t.Errorf("cleared mapping did not use the default policy: %#v", epicAfterClearTransition)
 	}
 }
 
@@ -1153,4 +1175,68 @@ func storyContainsString(raw any, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestStoryListCrossProjectFilteringAndRequestAudit(t *testing.T) {
+	h := newStoryHarness(t)
+	scope1 := h.proj1Scope()
+	scope2 := h.proj2Scope()
+	_, baseline1 := h.seedReqBaseline(t, scope1, "Cross-project P1 requirement", "", "confirmed", false)
+	epic1 := h.createEpic(t, h.memberA, baseline1)
+	story1 := requirementData(t, decodeSuccess(t, h.createStory(h.memberA, map[string]any{
+		"scope": scope1, "epic": epic1["id"], "title": "Cross-project P1 story",
+	}), http.StatusCreated))
+
+	_, baseline2 := h.seedReqBaseline(t, scope2, "Cross-project P2 requirement", "", "confirmed", false)
+	epic2Rec := h.do(http.MethodPost, APIPrefix+"/epics", h.memberA, jsonBody(map[string]any{
+		"scope": scope2, "title": "Cross-project P2 epic", "baseline": baseline2,
+	}), map[string]string{HeaderIdempotencyKey: h.nextKey("p2-epic-create")})
+	epic2 := requirementData(t, decodeSuccess(t, epic2Rec, http.StatusCreated))
+	story2 := requirementData(t, decodeSuccess(t, h.createStory(h.memberA, map[string]any{
+		"scope": scope2, "epic": epic2["id"], "title": "Cross-project P2 story",
+	}), http.StatusCreated))
+
+	workspaceScope := h.scope(ScopeKindWorkspace, h.tenantA, h.wsA1, "")
+	listIDs := func() []string {
+		rec := h.do(http.MethodGet, APIPrefix+"/stories?"+h.scopeQuery(workspaceScope), h.memberA, "", nil)
+		items := listItems(t, decodeSuccess(t, rec, http.StatusOK))
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item["id"].(string))
+		}
+		return ids
+	}
+	contains := func(ids []string, id string) bool {
+		for _, got := range ids {
+			if got == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Workspace-scoped list spans both projects before a project deny policy.
+	all := listIDs()
+	if !contains(all, story1["id"].(string)) || !contains(all, story2["id"].(string)) {
+		t.Fatalf("baseline workspace list = %v, want both project stories", all)
+	}
+	// Denying story read on project 2 filters its story out of the same
+	// workspace-scoped list without emitting per-item audits.
+	h.policies.Add(Policy{ID: uuid.NewString(), TenantID: h.tenantA, Scope: scope2, Action: PermStoryRead, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny})
+	h.audit.Reset()
+	filtered := listIDs()
+	if !contains(filtered, story1["id"].(string)) {
+		t.Fatalf("filtered workspace list = %v, missing project 1 story", filtered)
+	}
+	if contains(filtered, story2["id"].(string)) {
+		t.Fatalf("filtered workspace list = %v leaked denied project 2 story", filtered)
+	}
+	records := h.audit.Records()
+	if len(records) != 1 {
+		t.Fatalf("story list audit records = %+v, want one request-level record", records)
+	}
+	rec := records[0]
+	if rec.Action != string(PermStoryRead) || rec.Result != "success" || rec.Metadata["operation"] != "story.list" || rec.Metadata["count"] != len(filtered) {
+		t.Fatalf("story list audit = %+v, want request-level story.list success", rec)
+	}
 }

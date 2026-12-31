@@ -79,6 +79,7 @@ vi.mock("@multica/core/tenant/queries", () => ({
 
 vi.mock("@multica/core/tenant/store", () => ({
   useCurrentTenantId: () => "t1",
+  useTenantGeneration: () => 0,
   tenantQueryKey: (tenantId: string | null | undefined) => ["tenant", tenantId ?? "__none__"],
 }));
 

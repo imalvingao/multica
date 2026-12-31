@@ -100,7 +100,8 @@
     "transitionAction": "Transition",
     "readOnly": "Read only",
     "previous": "Previous",
-    "next": "Next"
+    "next": "Next",
+    "colDevStatus": "Development status"
   },
   "create": {
     "title": "New requirement",

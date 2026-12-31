@@ -1,0 +1,1205 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "tools/split-model/corpus/authoring_heldout.py@24f922df86fbc9d2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "24f922df86fbc9d2bbf825273b422f89c3b95a89c8ac207edd4983bc12bba5a5"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/authoring_heldout.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "24f922df86fbc9d2"
+    },
+    {
+      "bom-ref": "tools/split-model/corpus/authoring_train.py@d356a75de1e7532b",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d356a75de1e7532b93865bc3ed5de3ebc8b9e6f3e5e1ae653d7f62036e4231fa"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/authoring_train.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "d356a75de1e7532b"
+    },
+    {
+      "bom-ref": "tools/split-model/corpus/authoring_unseen.py@09d2db39694ffaa1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "09d2db39694ffaa1ac075b344d5a653278e1d69d1103ed3dc5849e62fae4cc9e"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/authoring_unseen.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "09d2db39694ffaa1"
+    },
+    {
+      "bom-ref": "tools/split-model/corpus/corpus_common.py@f90cc872f2a0942c",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f90cc872f2a0942c083a10095fcf5e4e619c419d3384ea75d7ce877d07a24209"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/corpus_common.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "f90cc872f2a0942c"
+    },
+    {
+      "bom-ref": "tools/split-model/spec/lexicons.json@e6663f08e3e00222",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e6663f08e3e002220852aee0e097e496a7630a61e4fe19eafc71b9ae38221b23"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/spec/lexicons.json",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "e6663f08e3e00222"
+    },
+    {
+      "bom-ref": "tools/split-model/split_features.py@715cc05cfb4acb1c",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "715cc05cfb4acb1cdf5365fa64a57c0433358bce19956eef2786f377f4cc2f33"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/split_features.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "715cc05cfb4acb1c"
+    },
+    {
+      "bom-ref": "tools/split-model/split_model.py@241e52b5f7e44bc5",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "241e52b5f7e44bc571645eb91aa53621c3dc478fec353454d543729b9fdce698"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/split_model.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "241e52b5f7e44bc5"
+    },
+    {
+      "bom-ref": "tools/split-model/train_split_model.py@40c90d80cec23053",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "40c90d80cec230535f05f99e01cb463599b7d1b699a263df3581ceff047a4067"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/train_split_model.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "40c90d80cec23053"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/Dockerfile.build@ba23b8e106767f9d",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ba23b8e106767f9de5e0f414c4ee0c1ea050490e6b11c71399ae57931d4c3ecf"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/Dockerfile.build",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "ba23b8e106767f9d"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/build_wasm.py@99d3f59a83acd690",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "99d3f59a83acd690b15b4f1d8a1bc22390a6521a62a8b1c13ef63416a1972a83"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/build_wasm.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "99d3f59a83acd690"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/gen_wasm_data.py@4e3e5be0f031e16a",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4e3e5be0f031e16a0ea877428e4f72708aad69064e6f2490c116eb9f494cc9b5"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/gen_wasm_data.py",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "4e3e5be0f031e16a"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/model.c@5b11cd656e66a182",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "5b11cd656e66a182a3debce831787dd74a4865f556b7d2011816be99a19fe7a5"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/model.c",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "5b11cd656e66a182"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/wasm_core.h@488027e2f4b40731",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "488027e2f4b4073149998096c8fa4f7719a242e2cf69afd4f973241822e590de"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/wasm_core.h",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "488027e2f4b40731"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/wasm_features.h@821dfe675c028646",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "821dfe675c02864682ba23e8457342a5b6156acd58906e0e521589ae37b0773f"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/wasm_features.h",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-source"
+        }
+      ],
+      "type": "file",
+      "version": "821dfe675c028646"
+    },
+    {
+      "bom-ref": "tools/split-model/corpus/dev.jsonl@1a6c8cb08fe76861",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1a6c8cb08fe768612cf4465e0c1bb4fdb0ff7f8fe1bf0caa1360acc4083ffbea"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/dev.jsonl",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "1a6c8cb08fe76861"
+    },
+    {
+      "bom-ref": "tools/split-model/corpus/heldout.jsonl@2d6229b1c02fcd47",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2d6229b1c02fcd479d3c39d9c6e5a1884f31e84e88c06d645ac551f72ab41ec7"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/heldout.jsonl",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "2d6229b1c02fcd47"
+    },
+    {
+      "bom-ref": "tools/split-model/corpus/heldout_unseen.jsonl@750f1b0b9aa646bc",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "750f1b0b9aa646bcbe46646272195cfa964968ec04747336cc99f5c02dfaf74b"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/heldout_unseen.jsonl",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "750f1b0b9aa646bc"
+    },
+    {
+      "bom-ref": "tools/split-model/corpus/train.jsonl@481ec6813ef9cb2f",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "481ec6813ef9cb2fbfafe79b158ce69b9a44709dd8280016eaef8e5c5c066b7b"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/corpus/train.jsonl",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "481ec6813ef9cb2f"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/generated_data.h@3cea6ed41694bee2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3cea6ed41694bee24ae64670939af0a2b002237588e90d5027ab67a1ba050d34"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/generated_data.h",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "3cea6ed41694bee2"
+    },
+    {
+      "bom-ref": "tools/split-model/weights/manifest.json@3b09a4f32ab69482",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3b09a4f32ab694821c1273251c65b7b4ff66747dcd3694f670da4c9cee719ef0"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/weights/manifest.json",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "3b09a4f32ab69482"
+    },
+    {
+      "bom-ref": "tools/split-model/weights/weights.bin@2d53e5e25bfe2ad8",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2d53e5e25bfe2ad8b404964af0ae03107dff5c5134ca23be8bf0244eefe31b6f"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/weights/weights.bin",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "2d53e5e25bfe2ad8"
+    },
+    {
+      "bom-ref": "tools/split-model/weights/weights.inc@22df671b835f61cc",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "22df671b835f61ccb197f35a5800b82b0dd801a62682775d62f6a1350898b8de"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/weights/weights.inc",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "22df671b835f61cc"
+    },
+    {
+      "bom-ref": "tools/split-model/weights/weights.json@e7f42fa25f58981a",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e7f42fa25f58981adc588c860b6b41b256dc0d43d3010aa716f0289465ae76ff"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/weights/weights.json",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-input"
+        }
+      ],
+      "type": "file",
+      "version": "e7f42fa25f58981a"
+    },
+    {
+      "bom-ref": "tools/split-model/wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm@c1da0ec8b17aebe3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "tools/split-model/wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm",
+      "properties": [
+        {
+          "name": "role",
+          "value": "published-wasm-artifact"
+        },
+        {
+          "name": "wasm-imports",
+          "value": "0"
+        },
+        {
+          "name": "wasm-exports",
+          "value": "memory,alloc,generate"
+        },
+        {
+          "name": "wasm-start-section",
+          "value": "absent"
+        }
+      ],
+      "type": "file",
+      "version": "c1da0ec8b17aebe3"
+    },
+    {
+      "bom-ref": "clang@1:14.0-55.7~deb12u1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "clang",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "application",
+      "version": "1:14.0-55.7~deb12u1"
+    },
+    {
+      "bom-ref": "clang-14@1:14.0.6-12",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "clang-14",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "application",
+      "version": "1:14.0.6-12"
+    },
+    {
+      "bom-ref": "golang@1.27.4 (base image only, not used to compile wasm)",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause (Go base image)"
+          }
+        }
+      ],
+      "name": "golang",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "application",
+      "version": "1.27.4 (base image only, not used to compile wasm)"
+    },
+    {
+      "bom-ref": "libc6-dev@2.36-9+deb12u14",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-2.1-or-later (Debian libc6 copyright; GPL/ISC portions in image docs)"
+          }
+        }
+      ],
+      "name": "libc6-dev",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "2.36-9+deb12u14"
+    },
+    {
+      "bom-ref": "libclang-common-14-dev@1:14.0.6-12",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "libclang-common-14-dev",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "1:14.0.6-12"
+    },
+    {
+      "bom-ref": "libclang-cpp14@1:14.0.6-12",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "libclang-cpp14",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "1:14.0.6-12"
+    },
+    {
+      "bom-ref": "libclang1-14@1:14.0.6-12",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "libclang1-14",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "1:14.0.6-12"
+    },
+    {
+      "bom-ref": "libgc1@1:8.2.2-3",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT-style (libgc)"
+          }
+        }
+      ],
+      "name": "libgc1",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "1:8.2.2-3"
+    },
+    {
+      "bom-ref": "libicu72@72.1-3+deb12u1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Unicode-DFS-2016 (ICU)"
+          }
+        }
+      ],
+      "name": "libicu72",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "72.1-3+deb12u1"
+    },
+    {
+      "bom-ref": "libllvm14@1:14.0.6-12",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "libllvm14",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "1:14.0.6-12"
+    },
+    {
+      "bom-ref": "libobjc-12-dev@12.2.0-14+deb12u1",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPL-3.0-or-later WITH GCC-Runtime-Library-exception"
+          }
+        }
+      ],
+      "name": "libobjc-12-dev",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "12.2.0-14+deb12u1"
+    },
+    {
+      "bom-ref": "libobjc4@12.2.0-14+deb12u1",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPL-3.0-or-later WITH GCC-Runtime-Library-exception"
+          }
+        }
+      ],
+      "name": "libobjc4",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "12.2.0-14+deb12u1"
+    },
+    {
+      "bom-ref": "libxml2@2.9.14+dfsg-1.3~deb12u6",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT (libxml2)"
+          }
+        }
+      ],
+      "name": "libxml2",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "2.9.14+dfsg-1.3~deb12u6"
+    },
+    {
+      "bom-ref": "libz3-4@4.8.12-3.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT (Z3)"
+          }
+        }
+      ],
+      "name": "libz3-4",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "4.8.12-3.1"
+    },
+    {
+      "bom-ref": "lld@1:14.0-55.7~deb12u1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "lld",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "application",
+      "version": "1:14.0-55.7~deb12u1"
+    },
+    {
+      "bom-ref": "lld-14@1:14.0.6-12",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "lld-14",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "application",
+      "version": "1:14.0.6-12"
+    },
+    {
+      "bom-ref": "llvm-14-linker-tools@1:14.0.6-12",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 WITH LLVM-exception"
+          }
+        }
+      ],
+      "name": "llvm-14-linker-tools",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "application",
+      "version": "1:14.0.6-12"
+    },
+    {
+      "bom-ref": "python3@3.11.2-1+b1",
+      "licenses": [
+        {
+          "license": {
+            "name": "PSF-2.0 (Python License)"
+          }
+        }
+      ],
+      "name": "python3",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "3.11.2-1+b1"
+    },
+    {
+      "bom-ref": "python3.11-minimal@3.11.2-6+deb12u9",
+      "licenses": [
+        {
+          "license": {
+            "name": "PSF-2.0 (Python License)"
+          }
+        }
+      ],
+      "name": "python3.11-minimal",
+      "properties": [
+        {
+          "name": "role",
+          "value": "build-toolchain-only"
+        },
+        {
+          "name": "in-build-image",
+          "value": "split-model-build@sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "3.11.2-6+deb12u9"
+    },
+    {
+      "bom-ref": "Unicode Character Database (NFKC/ccc/composition tables)@14.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Unicode License (derived via CPython 3.11.2 unicodedata)"
+          }
+        }
+      ],
+      "name": "Unicode Character Database (NFKC/ccc/composition tables)",
+      "properties": [
+        {
+          "name": "role",
+          "value": "embedded-derived-data"
+        },
+        {
+          "name": "source",
+          "value": "Python 3.11.2 unicodedata at build time; no Python runtime linked"
+        }
+      ],
+      "type": "data",
+      "version": "14.0.0"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "tools/split-model/corpus/authoring_heldout.py@24f922df86fbc9d2",
+        "tools/split-model/corpus/authoring_train.py@d356a75de1e7532b",
+        "tools/split-model/corpus/authoring_unseen.py@09d2db39694ffaa1",
+        "tools/split-model/corpus/corpus_common.py@f90cc872f2a0942c",
+        "tools/split-model/spec/lexicons.json@e6663f08e3e00222",
+        "tools/split-model/split_features.py@715cc05cfb4acb1c",
+        "tools/split-model/split_model.py@241e52b5f7e44bc5",
+        "tools/split-model/train_split_model.py@40c90d80cec23053",
+        "tools/split-model/wasm/Dockerfile.build@ba23b8e106767f9d",
+        "tools/split-model/wasm/build_wasm.py@99d3f59a83acd690",
+        "tools/split-model/wasm/gen_wasm_data.py@4e3e5be0f031e16a",
+        "tools/split-model/wasm/model.c@5b11cd656e66a182",
+        "tools/split-model/wasm/wasm_core.h@488027e2f4b40731",
+        "tools/split-model/wasm/wasm_features.h@821dfe675c028646",
+        "tools/split-model/corpus/dev.jsonl@1a6c8cb08fe76861",
+        "tools/split-model/corpus/heldout.jsonl@2d6229b1c02fcd47",
+        "tools/split-model/corpus/heldout_unseen.jsonl@750f1b0b9aa646bc",
+        "tools/split-model/corpus/train.jsonl@481ec6813ef9cb2f",
+        "tools/split-model/wasm/generated_data.h@3cea6ed41694bee2",
+        "tools/split-model/weights/manifest.json@3b09a4f32ab69482",
+        "tools/split-model/weights/weights.bin@2d53e5e25bfe2ad8",
+        "tools/split-model/weights/weights.inc@22df671b835f61cc",
+        "tools/split-model/weights/weights.json@e7f42fa25f58981a",
+        "tools/split-model/wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm@c1da0ec8b17aebe3",
+        "clang@1:14.0-55.7~deb12u1",
+        "clang-14@1:14.0.6-12",
+        "golang@1.27.4 (base image only, not used to compile wasm)",
+        "libc6-dev@2.36-9+deb12u14",
+        "libclang-common-14-dev@1:14.0.6-12",
+        "libclang-cpp14@1:14.0.6-12",
+        "libclang1-14@1:14.0.6-12",
+        "libgc1@1:8.2.2-3",
+        "libicu72@72.1-3+deb12u1",
+        "libllvm14@1:14.0.6-12",
+        "libobjc-12-dev@12.2.0-14+deb12u1",
+        "libobjc4@12.2.0-14+deb12u1",
+        "libxml2@2.9.14+dfsg-1.3~deb12u6",
+        "libz3-4@4.8.12-3.1",
+        "lld@1:14.0-55.7~deb12u1",
+        "lld-14@1:14.0.6-12",
+        "llvm-14-linker-tools@1:14.0.6-12",
+        "python3@3.11.2-1+b1",
+        "python3.11-minimal@3.11.2-6+deb12u9",
+        "Unicode Character Database (NFKC/ccc/composition tables)@14.0.0"
+      ],
+      "ref": "split-model-wasm@c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "split-model-wasm@c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44",
+      "description": "Freestanding wasm32 split.v1 restricted inference module (zero imports, no start section).",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Multica License"
+          }
+        }
+      ],
+      "name": "split-model-wasm",
+      "properties": [
+        {
+          "name": "artifact-path",
+          "value": "tools/split-model/wasm/dist/sha256/c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44/model.wasm"
+        },
+        {
+          "name": "artifact-bytes",
+          "value": "149820"
+        },
+        {
+          "name": "source-commit",
+          "value": "75e2136719c289fba825fe7fb9caa94365f5c9e0"
+        },
+        {
+          "name": "build-image-digest",
+          "value": "sha256:bdb34514bac00f8a7e40fc3ae1a73de554abd9f52480225e9d8fd874bb8e4a84"
+        },
+        {
+          "name": "third-party-runtime-libraries",
+          "value": "none"
+        },
+        {
+          "name": "acceptance",
+          "value": "C1 not met; not production qualified"
+        }
+      ],
+      "type": "application",
+      "version": "c1da0ec8b17aebe3234e78791155469c0b4b76526f87d7f8904b22fb350a9e44"
+    },
+    "tools": [
+      {
+        "name": "build_wasm.py",
+        "vendor": "split-model",
+        "version": "split-wasm-build.v1"
+      }
+    ]
+  },
+  "serialNumber": "urn:uuid:b861ceae-f63f-505a-8d3c-f47b2d879939",
+  "specVersion": "1.5",
+  "version": 1
+}

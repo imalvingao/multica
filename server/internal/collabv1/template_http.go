@@ -16,8 +16,11 @@ import (
 type TemplateService struct {
 	Store TemplateStore
 	Audit AuditSink
-	Now   func() time.Time
-	authz *Authorizer
+	// Policies optionally validates the template's split policy before it is
+	// activated.
+	Policies SplitPolicyReader
+	Now      func() time.Time
+	authz    *Authorizer
 }
 
 func NewTemplateService(store TemplateStore) *TemplateService {
@@ -388,6 +391,22 @@ func (s *TemplateService) handleActivate(w http.ResponseWriter, r *http.Request)
 	if meta.State != TemplateVersionDraft {
 		WriteError(w, r, invalidTemplateStateError(meta.State, "activated"))
 		return
+	}
+	if s.Policies != nil {
+		tpl, terr := s.Store.GetByID(r.Context(), meta.ID)
+		if terr != nil {
+			WriteError(w, r, terr)
+			return
+		}
+		_, cfg, perr := s.Policies.LatestPolicy(r.Context(), scope.TenantID, meta.ID)
+		if perr != nil {
+			WriteError(w, r, perr)
+			return
+		}
+		if verr := validateSplitPolicyConfigForTemplate(splitResolvePolicy(cfg), &tpl); verr != nil {
+			WriteError(w, r, verr)
+			return
+		}
 	}
 	updated, err := s.Store.UpdateState(r.Context(), scope.TenantID, meta.ID, meta.Rev, TemplateVersionDraft, TemplateVersionActive, id.ActorID(), s.now())
 	if err != nil {

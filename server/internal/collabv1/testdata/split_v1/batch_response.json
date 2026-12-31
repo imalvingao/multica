@@ -1,0 +1,92 @@
+{
+  "id": "40000000-0000-4000-8000-000000000001",
+  "rev": 3,
+  "status": "review",
+  "source": {
+    "kind": "requirement",
+    "id": "20000000-0000-4000-8000-000000000001",
+    "rev": 5
+  },
+  "snapshot_hash": "3f7c9a2e5b1d4c8a9e6f0b2d4a8c1e7f3b5d9a0c2e4f6b8d1a3c5e7f9b0d2a4c",
+  "steps": [
+    {
+      "kind": "epic",
+      "agent_id": "30000000-0000-4000-8000-000000000001"
+    },
+    {
+      "kind": "story",
+      "agent_id": "30000000-0000-4000-8000-000000000002"
+    },
+    {
+      "kind": "issue",
+      "agent_id": null
+    }
+  ],
+  "include_children": false,
+  "nodes": [
+    {
+      "local_id": "e1",
+      "parent_local_id": null,
+      "kind": "epic",
+      "reason": "Deliver project filtering",
+      "fields": {
+        "title": "Project filtering",
+        "description": "Let users narrow lists to one project",
+        "criteria": [
+          "Filtering works on every list view"
+        ],
+        "priority": "high",
+        "owner": {
+          "type": "user",
+          "id": "50000000-0000-4000-8000-000000000001"
+        },
+        "followers": [
+          "50000000-0000-4000-8000-000000000002"
+        ],
+        "solution_refs": [
+          "60000000-0000-4000-8000-000000000001"
+        ],
+        "custom": {}
+      }
+    },
+    {
+      "local_id": "s1",
+      "parent_local_id": "e1",
+      "kind": "story",
+      "reason": "Can be accepted independently",
+      "fields": {
+        "title": "Filter by project",
+        "description": "Limit the list to the active project",
+        "criteria": [
+          "Only records from the active project are returned"
+        ],
+        "type": "user_story",
+        "priority": "high",
+        "owner": {
+          "type": "user",
+          "id": "50000000-0000-4000-8000-000000000001"
+        },
+        "followers": [
+          "50000000-0000-4000-8000-000000000002"
+        ],
+        "solution_refs": [
+          "60000000-0000-4000-8000-000000000001",
+          "60000000-0000-4000-8000-000000000002"
+        ],
+        "custom": {}
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "step": "epic",
+      "attempt": 1,
+      "run_id": "70000000-0000-4000-8000-000000000001",
+      "status": "succeeded",
+      "error_code": ""
+    }
+  ],
+  "violations": [],
+  "tree_hash": "9b2e4f6a8c0d1e3f5a7b9c1d3e5f7a9b0c2d4e6f8a1b3c5d7e9f0a2b4c6d8e0f",
+  "result": null
+}
