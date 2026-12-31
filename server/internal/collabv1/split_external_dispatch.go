@@ -107,6 +107,13 @@ func (b *SplitExternalWorkerBridge) Claim(ctx context.Context) (*splitllm.Job, e
 		}
 		return nil, fmt.Errorf("split external load batch: %s", berr.Code)
 	}
+	if batch.Scope.TenantID != layerJob.TenantID || batch.Scope.WorkspaceID != layerJob.WorkspaceID ||
+		batch.Scope.ProjectID != layerJob.ProjectID {
+		if cerr := b.Queue.CompleteSplitExternalLayer(ctx, layerJob.ID, layerJob.QueueTries); cerr != nil {
+			return nil, fmt.Errorf("split external claim cleanup scope mismatch: %s", cerr.Code)
+		}
+		return nil, nil
+	}
 	idx := splitFindAttemptIndex(batch.Attempts, layerJob.Step, layerJob.Attempt)
 	if idx < 0 {
 		if cerr := b.Queue.CompleteSplitExternalLayer(ctx, layerJob.ID, layerJob.QueueTries); cerr != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"time"
@@ -140,6 +141,14 @@ func (a *Adapter) Invoke(ctx context.Context, inv Invocation) (Result, error) {
 		}
 	}
 	defer cancel()
+	if inv.OnRequestWritten != nil {
+		trace := &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) {
+				inv.OnRequestWritten()
+			},
+		}
+		callCtx = httptrace.WithClientTrace(callCtx, trace)
+	}
 
 	params := openai.ChatCompletionNewParams{
 		Model: shared.ChatModel(inv.Model),

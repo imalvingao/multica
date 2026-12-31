@@ -115,7 +115,7 @@ func (a *SplitExternalConfigAdapter) modelPolicy(ctx context.Context, tenantID, 
 // persisted binding snapshot against the current choices so a deleted or
 // replaced choice can never be used for a new generation.
 func (a *SplitExternalConfigAdapter) UsesWorkspaceModelPolicy() bool {
-	return a != nil && a.ModelPolicy != nil
+	return a != nil && (a.ModelPolicy != nil || a.TenantResolver != nil)
 }
 
 // splitExternalPolicyRev returns the policy revision that external bindings
