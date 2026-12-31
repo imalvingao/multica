@@ -5,7 +5,7 @@ import { Badge } from "@multica/ui/components/ui/badge";
 import {
   splitProjectionFailureEventId,
   splitProjectionPhase,
-  splitTraceQueryOptions,
+  splitClientTraceQueryOptions,
 } from "@multica/core/collab/split";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
@@ -44,7 +44,7 @@ export function SplitRequirementListStatus({
   const scope = useSplitScope(projectId);
   const cacheCtx = useSplitCacheContext(projectId);
   const query = useQuery(
-    splitTraceQueryOptions(client, cacheCtx, {
+    splitClientTraceQueryOptions(client, cacheCtx, {
       kind: "requirement",
       id: requirementId,
       scope,

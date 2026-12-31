@@ -300,7 +300,8 @@
     "rereview": "Volver a revisar con las versiones actuales",
     "rereviewing": "Revisando de nuevo...",
     "discard_restart": "Descartar el borrador anterior y empezar de nuevo",
-    "old_draft_kept": "El borrador anterior {{id}} se conserva para trazabilidad; sus referencias siguen siendo legibles."
+    "old_draft_kept": "El borrador anterior {{id}} se conserva para trazabilidad; sus referencias siguen siendo legibles.",
+    "rereview_blocked": "Este borrador usa pasos de agente de IA y la plantilla requiere agentes, por lo que no puede revisarse de nuevo en el lugar. Descarta el borrador y vuelve a generarlo desde la nueva instantánea."
   },
   "step_choose": "Elige un agente para la capa de {{kind}}",
   "step_switch": "Elige un agente para cada capa o cambia una capa a relleno manual para pausar allí la generación.",

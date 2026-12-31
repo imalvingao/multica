@@ -300,7 +300,8 @@
     "rereview": "Revoir avec les versions actuelles",
     "rereviewing": "Nouvelle revue...",
     "discard_restart": "Abandonner l'ancien brouillon et recommencer",
-    "old_draft_kept": "L'ancien brouillon {{id}} est conservé pour traçabilité ; ses références restent lisibles."
+    "old_draft_kept": "L'ancien brouillon {{id}} est conservé pour traçabilité ; ses références restent lisibles.",
+    "rereview_blocked": "Ce brouillon utilise des étapes d’agent IA et le modèle exige des agents ; il ne peut donc pas être réexaminé sur place. Abandonnez le brouillon et régénérez-le à partir du nouveau snapshot."
   },
   "step_choose": "Choisissez un agent pour la couche {{kind}}",
   "step_switch": "Choisissez un agent pour chaque couche, ou passez une couche en saisie manuelle pour y suspendre la génération.",

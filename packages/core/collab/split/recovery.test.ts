@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { SplitError } from "./api";
+import { SplitError } from "./errors";
 import {
   SPLIT_RETRY_BACKOFF_MS,
   createSplitRetryKeyStore,
@@ -13,7 +13,7 @@ import {
   splitRetryBackoffMs,
   splitTracePollDelay,
 } from "./recovery";
-import type { SplitRetryEventResult } from "./types";
+import type { SplitRetryEventResult } from "./schema";
 
 function splitError(code: string, status: number, retryable = false) {
   return new SplitError({ code, message: code, status, retryable });

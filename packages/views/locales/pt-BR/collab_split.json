@@ -300,7 +300,8 @@
     "rereview": "Revisar com as versões atuais",
     "rereviewing": "Revisando...",
     "discard_restart": "Descartar o rascunho antigo e recomeçar",
-    "old_draft_kept": "O rascunho antigo {{id}} é mantido para rastreabilidade; suas referências continuam legíveis."
+    "old_draft_kept": "O rascunho antigo {{id}} é mantido para rastreabilidade; suas referências continuam legíveis.",
+    "rereview_blocked": "Este rascunho usa etapas de agente de IA e o modelo exige agentes, portanto não pode ser revisado novamente no local. Descarte o rascunho e regenere-o a partir do novo snapshot."
   },
   "step_choose": "Escolha um agente para a camada {{kind}}",
   "step_switch": "Escolha um agente para cada camada ou mude uma camada para preenchimento manual para pausar a geração nela.",

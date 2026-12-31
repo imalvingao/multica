@@ -37,6 +37,8 @@ export function splitBlockerFixKind(
   switch (blocker.code) {
     case "NOT_RD_ALLOWED":
       return blocker.field === "template" ? "template" : "review";
+    case "REVIEW_PENDING":
+      return "review";
     case "HANDOVER_PENDING":
       return "handover";
     case "BASELINE_REQUIRED":

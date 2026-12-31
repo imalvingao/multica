@@ -9,12 +9,10 @@ import { SplitError } from "./errors";
 import { createSplitMockServer } from "./mock";
 import {
   defaultSplitPolicyConfig,
-  type SplitBatch,
   type SplitErrorInfo,
   type SplitOptions,
   type SplitPolicyConfig,
   type SplitPolicyRecord,
-  type SplitRetryEventResult,
   type SplitTrace,
 } from "./schema";
 

@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { Button } from "@multica/ui/components/ui/button";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
@@ -15,6 +14,7 @@ import {
 import type { Epic, SolutionVersion } from "@multica/core/collab/t08";
 import { useCollabScope } from "../t08/api-context";
 import { useSplitT } from "./shared";
+import { SplitEntryButton } from "./split-entry-button";
 import { SplitSolutionLockPanel, splitSolutionRefLabel } from "./solution-lock";
 import {
   SplitSidebar,
@@ -142,14 +142,16 @@ export function EpicSplitHost({ epic, solutions, onCommitted }: EpicSplitHostPro
 
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        onClick={() => setOpen(true)}
-        data-testid="epic-split-entry"
-      >
-        {t(($) => $.title_story)}
-      </Button>
+      <SplitEntryButton
+        kind="epic"
+        id={epic.id}
+        title={epic.title}
+        code={epic.code ?? null}
+        projectId={scope.project_id ?? null}
+        baselineId={epic.baselineId ?? null}
+        buttonTestId="epic-split-entry"
+        onOpen={() => setOpen(true)}
+      />
       {open ? (
         <SplitSidebar
           open={open}

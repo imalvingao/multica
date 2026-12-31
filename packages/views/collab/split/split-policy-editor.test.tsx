@@ -287,7 +287,7 @@ describe("SplitPolicyEditor configuration", () => {
               tenantId: TENANT_ID,
               workspaceId: WORKSPACE_ID,
               projectId: null,
-              version: 1,
+              permissionVersion: 0,
             },
             "tpl-secret",
           ),

@@ -300,7 +300,8 @@
     "rereview": "依目前版本重審",
     "rereviewing": "重審中...",
     "discard_restart": "放棄舊草稿並重新開始",
-    "old_draft_kept": "舊草稿 {{id}} 已保留以便追溯，其引用仍可讀。"
+    "old_draft_kept": "舊草稿 {{id}} 已保留以便追溯，其引用仍可讀。",
+    "rereview_blocked": "該草案包含智慧體步驟且範本要求使用智慧體，無法原地重新審閱。請捨棄該草案並依新快照重新產生。"
   },
   "step_choose": "為{{kind}}層選擇智慧代理",
   "step_switch": "為每一層選擇智慧代理，或將某層切換為手動預填以在該層暫停生成。",

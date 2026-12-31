@@ -300,7 +300,8 @@
     "rereview": "Re-review with current versions",
     "rereviewing": "Re-reviewing...",
     "discard_restart": "Discard the old draft and restart",
-    "old_draft_kept": "Old draft {{id}} is kept for traceability; its references remain readable."
+    "old_draft_kept": "Old draft {{id}} is kept for traceability; its references remain readable.",
+    "rereview_blocked": "This draft uses AI agent steps and the template requires agents, so it cannot be re-reviewed in place. Discard the draft and regenerate it from the new snapshot."
   },
   "step_choose": "Choose an agent for the {{kind}} layer",
   "step_switch": "Pick an agent for each layer, or switch a layer to manual prefill to pause generation there.",

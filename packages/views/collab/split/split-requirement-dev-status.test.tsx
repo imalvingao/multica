@@ -32,17 +32,17 @@ function node(patch: Partial<SplitTraceNode>): SplitTraceNode {
   return {
     kind: "epic",
     id: "node-1",
-    code: null,
-    title: null,
-    rev: null,
-    status: null,
-    url: null,
+    code: "",
+    title: "",
+    rev: 0,
+    status: "",
+    url: "",
     ...patch,
   };
 }
 
 function traceWith(progress: SplitProgress | null, nodes: SplitTraceNode[] = []): SplitTrace {
-  return { nodes, edges: [], progress, next_cursor: null };
+  return { nodes, edges: [], progress, next_cursor: "" };
 }
 
 function renderWithRealClient(ui: ReactElement, client: SplitClient) {

@@ -29,6 +29,8 @@ export function splitBlockerMessage(
       return t(($) => $.blocker.baselineChanged);
     case "HANDOVER_PENDING":
       return t(($) => $.blocker.handoverPending);
+    case "REVIEW_PENDING":
+      return t(($) => $.blocker.REVIEW_PENDING);
     case "NOT_RD_ALLOWED":
       return violation.field === "template"
         ? t(($) => $.blocker.notRdAllowedTemplate)

@@ -25,6 +25,7 @@ describe("split eligibility blockers", () => {
     expect(splitBlockerFixKind({ code: "NOT_RD_ALLOWED", field: "state" })).toBe("review");
     expect(splitBlockerFixKind({ code: "NOT_RD_ALLOWED", field: "" })).toBe("review");
     expect(splitBlockerFixKind({ code: "NOT_RD_ALLOWED", field: "template" })).toBe("template");
+    expect(splitBlockerFixKind({ code: "REVIEW_PENDING", field: "" })).toBe("review");
     expect(splitBlockerFixKind({ code: "HANDOVER_PENDING", field: "handover" })).toBe("handover");
     expect(splitBlockerFixKind({ code: "BASELINE_REQUIRED", field: "baseline" })).toBe("baseline");
     expect(splitBlockerFixKind({ code: "BASELINE_CHANGED", field: "baseline" })).toBe("baseline");

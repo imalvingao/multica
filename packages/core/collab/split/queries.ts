@@ -126,6 +126,33 @@ export function useSplitOptions(
   });
 }
 
+/** Options query backed by an injected {@link SplitClient} (provider fallback or mock). */
+export function splitClientOptionsQueryOptions(
+  client: SplitClient,
+  ctx: SplitQueryContext,
+  kind: SplitSourceKind,
+  id: string,
+  options: { existingPrimaryId?: string | null; enabled?: boolean } = {},
+) {
+  return queryOptions({
+    queryKey: splitKeys.options(ctx, kind, id, options.existingPrimaryId),
+    queryFn: () =>
+      client.getOptions({
+        sourceKind: kind,
+        sourceId: id,
+        existingPrimaryId: options.existingPrimaryId ?? undefined,
+        scope: {
+          scope_kind: ctx.projectId ? "project" : ctx.workspaceId ? "workspace" : "tenant",
+          tenant_id: ctx.tenantId ?? undefined,
+          workspace_id: ctx.workspaceId ?? undefined,
+          project_id: ctx.projectId ?? undefined,
+        },
+      }),
+    enabled: (options.enabled ?? true) && !!kind && !!id,
+    retry: false,
+  });
+}
+
 export function useSplitBatch(
   ctx: SplitQueryContext,
   batchId: string,
@@ -197,7 +224,7 @@ export function splitClientTraceQueryOptions(
   client: Pick<SplitClient, "getTrace">,
   ctx: SplitQueryContext,
   input: {
-    kind: SplitSourceKind | SplitTraceKind;
+    kind: string;
     id: string;
     cursor?: string | null;
     limit?: number | null;

@@ -4,7 +4,6 @@ import {
   createContext,
   useContext,
   useMemo,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { api as defaultApi } from "@multica/core/api";
@@ -79,9 +78,18 @@ export function useSplitScope(projectId?: string | null): SplitScopeQuery {
  * offline-draft keys carry tenant, workspace, project, user and permission
  * version so switching context never reuses another context's candidate tree.
  */
+function useSplitUserId(): string | null {
+  try {
+    return useAuthStore((state) => state.user?.id ?? null);
+  } catch {
+    // Auth store is not registered in isolated component tests.
+    return null;
+  }
+}
+
 export function useSplitQueryContext(projectId?: string | null): SplitQueryContext {
   const workspace = useCurrentWorkspace();
-  const userId = useAuthStore((state) => state.user?.id ?? null);
+  const userId = useSplitUserId();
   const permissionVersion = useTenantGeneration();
   const tenantId = workspace?.tenant_id ?? null;
   const workspaceId = workspace?.id ?? null;

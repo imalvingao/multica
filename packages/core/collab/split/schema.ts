@@ -186,9 +186,9 @@ export const SplitExistingItemSchema = z.object({
   kind: SplitKindSchema,
   id: stringWithDefault(),
   title: stringWithDefault(),
-  code: nullableString,
-  status: nullableString,
-  source: nullableString,
+  code: nullableString.optional(),
+  status: nullableString.optional(),
+  source: nullableString.optional(),
 });
 
 export const SplitOptionsSchema = z.object({

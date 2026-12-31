@@ -1,13 +1,14 @@
 "use client";
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Sparkles } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import {
   splitBlockerFixKinds,
+  splitClientOptionsQueryOptions,
   splitEligibilityHidden,
-  useSplitOptions,
   type SplitBlockerFixKind,
   type SplitPanelTarget,
   type SplitSourceKind,
@@ -15,7 +16,11 @@ import {
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
 import { CollabLink } from "../t10/shared";
-import { useSplitQueryContext, useSplitWorkspaceReady } from "./context";
+import {
+  useSplitClient,
+  useSplitQueryContext,
+  useSplitWorkspaceReady,
+} from "./context";
 import { splitBlockerMessage, splitFixLabel, splitGenericBlockerMessage } from "./messages";
 
 export interface SplitEntryButtonProps {
@@ -27,6 +32,8 @@ export interface SplitEntryButtonProps {
   baselineId?: string | null;
   existingPrimary?: { id: string; title?: string | null; code?: string | null } | null;
   className?: string;
+  /** Test id for the button itself; hosts keep their legacy entry ids. */
+  buttonTestId?: string;
   /** Open the shared split panel; omitted when the caller renders its own. */
   onOpen?: (target: SplitPanelTarget) => void;
 }
@@ -73,19 +80,23 @@ function SplitEntryButtonInner({
   baselineId,
   existingPrimary,
   className,
+  buttonTestId = "split-entry-button",
   onOpen,
   slug,
 }: SplitEntryButtonProps & { slug: string }) {
   const { t } = useT("collab_split");
+  const client = useSplitClient();
   const ctx = useSplitQueryContext(projectId ?? null);
   const reasonId = React.useId();
   const appendMode = kind === "story" && !!existingPrimary?.id;
   const existingPrimaryId = appendMode ? existingPrimary?.id : undefined;
 
-  const optionsQuery = useSplitOptions(ctx, kind, id, {
-    existingPrimaryId,
-    enabled: !!id && !!ctx.workspaceId,
-  });
+  const optionsQuery = useQuery(
+    splitClientOptionsQueryOptions(client, ctx, kind, id, {
+      existingPrimaryId,
+      enabled: !!id && !!ctx.workspaceId,
+    }),
+  );
 
   // Loading, unreadable and failed sources render nothing. In particular the
   // server error text, trace id and any object fields are never surfaced.
@@ -129,7 +140,7 @@ function SplitEntryButtonInner({
         size="sm"
         disabled={blocked}
         onClick={() => onOpen?.(target)}
-        data-testid="split-entry-button"
+        data-testid={buttonTestId}
         title={reason ?? undefined}
         aria-describedby={reason ? reasonId : undefined}
       >

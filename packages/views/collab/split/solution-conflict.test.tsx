@@ -324,8 +324,8 @@ describe("EpicSplitHost (epic detail entry)", () => {
       </QueryClientProvider>,
     );
 
-    const entry = screen.getByTestId("epic-split-entry");
-    expect(entry.textContent).toBe("Create or split stories");
+    const entry = await screen.findByTestId("epic-split-entry");
+    expect(entry.textContent).toBe("Create stories with AI");
     await user.click(entry);
 
     const lock = await screen.findByTestId("split-solution-lock");
@@ -581,5 +581,94 @@ describe("SplitSidebar epic snapshot conflict (AC2)", () => {
     expect(newBatch.steps.map((step) => step.agent_id)).toEqual([null, null]);
     expect(newBatch.nodes[0]?.fields.solution_refs).toEqual([PRODUCT_V2, TECH_V2]);
     expect((screen.getByTestId("split-confirm") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("blocks re-review when the template requires agents and the draft has agent steps, without creating a generating batch", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({
+      snapshotHash: OLD_HASH,
+      steps: [
+        { kind: "story", default_agent_id: "agent-1", manual_allowed: false },
+        { kind: "issue", default_agent_id: "agent-1", manual_allowed: false },
+      ],
+      prefill: {
+        ...emptySplitNodeFields(),
+        title: "Checkout epic",
+        solution_refs: [PRODUCT_V1, TECH_V1],
+      },
+      existing: [],
+    });
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      status: "review",
+      source: { kind: "epic", id: EPIC_ID, rev: 3 },
+      steps: [
+        { kind: "story", agent_id: "agent-1" },
+        { kind: "issue", agent_id: "agent-1" },
+      ],
+      nodes: [storyNode("s1", "User can check out", "user_story", [PRODUCT_V1, TECH_V1])],
+      snapshot_hash: OLD_HASH,
+    });
+    rotateSnapshot(server);
+
+    renderSidebar(server, { batchId: SPLIT_FIXTURE_IDS.batch }, SOLUTIONS_V2);
+    await screen.findByTestId("split-solution-conflict");
+    await user.click(screen.getByTestId("split-solution-ack"));
+
+    const rereview = screen.getByTestId("split-solution-rereview") as HTMLButtonElement;
+    expect(rereview.disabled).toBe(true);
+    expect(screen.getByTestId("split-solution-rereview-blocked")).toHaveTextContent(
+      "This draft uses AI agent steps and the template requires agents",
+    );
+
+    await user.click(rereview);
+    expect(requestsOf(server, "POST", "/batches")).toHaveLength(0);
+    expect(requestsOf(server, "PUT", "/tree")).toHaveLength(0);
+    expect(requestsOf(server, "POST", "/generate")).toHaveLength(0);
+    expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)!.status).toBe("review");
+    expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)!.steps.map((step) => step.agent_id)).toEqual([
+      "agent-1",
+      "agent-1",
+    ]);
+    expect(server.requests.some((request) => request.code === "REV_CONFLICT")).toBe(false);
+  });
+
+  it("blocks re-review for a mixed-step draft when any layer forbids manual editing", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({
+      snapshotHash: OLD_HASH,
+      steps: [
+        { kind: "story", default_agent_id: "agent-1", manual_allowed: false },
+        { kind: "issue", default_agent_id: null, manual_allowed: true },
+      ],
+      prefill: {
+        ...emptySplitNodeFields(),
+        title: "Checkout epic",
+        solution_refs: [PRODUCT_V1, TECH_V1],
+      },
+      existing: [],
+    });
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      status: "review",
+      source: { kind: "epic", id: EPIC_ID, rev: 3 },
+      steps: [
+        { kind: "story", agent_id: "agent-1" },
+        { kind: "issue", agent_id: null },
+      ],
+      nodes: [storyNode("s1", "User can check out", "user_story", [PRODUCT_V1, TECH_V1])],
+      snapshot_hash: OLD_HASH,
+    });
+    rotateSnapshot(server);
+
+    renderSidebar(server, { batchId: SPLIT_FIXTURE_IDS.batch }, SOLUTIONS_V2);
+    await screen.findByTestId("split-solution-conflict");
+    await user.click(screen.getByTestId("split-solution-ack"));
+
+    expect((screen.getByTestId("split-solution-rereview") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("split-solution-rereview-blocked")).toBeInTheDocument();
+    expect(requestsOf(server, "POST", "/batches")).toHaveLength(0);
+    expect(requestsOf(server, "PUT", "/tree")).toHaveLength(0);
+    expect((screen.getByTestId("split-confirm") as HTMLButtonElement).disabled).toBe(true);
   });
 });

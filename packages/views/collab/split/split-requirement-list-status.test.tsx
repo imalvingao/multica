@@ -9,7 +9,7 @@ import { SplitRequirementListStatus } from "./split-requirement-list-status";
 import { renderWithSplit } from "./test-utils";
 
 function traceWith(progress: SplitProgress | null): SplitTrace {
-  return { nodes: [], edges: [], progress, next_cursor: null };
+  return { nodes: [], edges: [], progress, next_cursor: "" };
 }
 
 describe("SplitRequirementListStatus", () => {

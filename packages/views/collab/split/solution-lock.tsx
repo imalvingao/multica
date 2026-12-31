@@ -115,6 +115,8 @@ export interface SplitSolutionConflictCompareProps {
   onReReview: () => void;
   onDiscard: () => void;
   busy?: boolean;
+  /** True when the template requires agent steps, so an agent draft cannot be re-reviewed in place. */
+  rereviewBlocked?: boolean;
 }
 
 /**
@@ -129,6 +131,7 @@ export function SplitSolutionConflictCompare({
   onReReview,
   onDiscard,
   busy = false,
+  rereviewBlocked = false,
 }: SplitSolutionConflictCompareProps) {
   const t = useSplitT();
   return (
@@ -186,7 +189,7 @@ export function SplitSolutionConflictCompare({
           <Button
             type="button"
             size="sm"
-            disabled={!acknowledged || busy}
+            disabled={!acknowledged || busy || rereviewBlocked}
             onClick={onReReview}
             data-testid="split-solution-rereview"
           >
@@ -203,6 +206,14 @@ export function SplitSolutionConflictCompare({
             {t(($) => $.solution.discard_restart)}
           </Button>
         </div>
+        {rereviewBlocked ? (
+          <p
+            className="text-caption text-muted-foreground"
+            data-testid="split-solution-rereview-blocked"
+          >
+            {t(($) => $.solution.rereview_blocked)}
+          </p>
+        ) : null}
       </AlertDescription>
     </Alert>
   );

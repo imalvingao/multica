@@ -575,7 +575,7 @@ describe("split.v1 confirm contract (AC5)", () => {
     });
     expect(trace.nodes[0]?.code).toBe(SPLIT_FIXTURE_IDS.traceIssueCode);
     expect(trace.edges[0]?.primary).toBe(true);
-    expect(trace.progress.value).toBe("in_progress");
+    expect(trace.progress?.value).toBe("in_progress");
     expect(trace.next_cursor).toBe("");
   });
 

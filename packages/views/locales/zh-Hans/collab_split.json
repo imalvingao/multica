@@ -300,7 +300,8 @@
     "rereview": "按当前版本重审",
     "rereviewing": "重审中...",
     "discard_restart": "放弃旧草稿并重新开始",
-    "old_draft_kept": "旧草稿 {{id}} 已保留以便追溯，其引用仍可读。"
+    "old_draft_kept": "旧草稿 {{id}} 已保留以便追溯，其引用仍可读。",
+    "rereview_blocked": "该草案包含智能体步骤且模板要求使用智能体，无法原地重新评审。请放弃该草案并基于新快照重新生成。"
   },
   "step_choose": "为{{kind}}层选择智能体",
   "step_switch": "为每一层选择智能体，或将某层切换为手工预填以在该层暂停生成。",

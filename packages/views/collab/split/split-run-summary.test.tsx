@@ -28,11 +28,11 @@ function node(patch: Partial<SplitTraceNode>): SplitTraceNode {
   return {
     kind: "issue",
     id: "node-1",
-    code: null,
-    title: null,
-    rev: null,
-    status: null,
-    url: null,
+    code: "",
+    title: "",
+    rev: 0,
+    status: "",
+    url: "",
     ...patch,
   };
 }
@@ -79,14 +79,14 @@ const TRACE: SplitTrace = {
     node({
       kind: "issue",
       id: "issue-no-url",
-      title: null,
+      title: "",
       status: "blocked",
-      url: null,
+      url: "",
     }),
   ],
   edges: [],
   progress: { value: "in_progress", updated_at: "2026-12-31T08:00:00Z", sync_status: "ok" },
-  next_cursor: null,
+  next_cursor: "",
 };
 
 function renderWithRealClient(ui: ReactElement, client: SplitClient) {

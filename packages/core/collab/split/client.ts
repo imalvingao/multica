@@ -5,7 +5,6 @@
  * If-Match revision.
  */
 import type { ApiClient } from "../../api/client";
-import { ApiError } from "../../api/errors";
 import { COLLAB_API_BASE, collabQuery, createIdempotencyKey } from "../t08/api";
 import { SplitError, toSplitError } from "./errors";
 import {
@@ -15,7 +14,6 @@ import {
   parseSplitRetryEvent,
   parseSplitTrace,
   type SplitBatch,
-  type SplitErrorInfo,
   type SplitNode,
   type SplitOptions,
   type SplitPolicyConfig,

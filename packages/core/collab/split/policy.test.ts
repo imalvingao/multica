@@ -227,14 +227,14 @@ describe("split template and trace helpers", () => {
       nodes: [
         { kind: "requirement", id: "r1", code: "REQ-1", title: "Req", rev: 1, status: "in_development", url: "/r/r1" },
         { kind: "epic", id: "e1", code: "EP-1", title: "Epic", rev: 1, status: "active", url: "/e/e1" },
-        { kind: "story", id: "s1", code: "ST-1", title: "Story", rev: 1, status: "in_progress", url: null },
+        { kind: "story", id: "s1", code: "ST-1", title: "Story", rev: 1, status: "in_progress", url: "" },
         { kind: "issue", id: "i1", code: "MUL-1", title: "Issue", rev: 1, status: "in_progress", url: "/i/i1" },
-        { kind: "sub_issue", id: "i2", code: "MUL-2", title: "Sub", rev: 1, status: "todo", url: null },
-        { kind: "run", id: "run-1", code: null, title: "Run", rev: null, status: "succeeded", url: null },
+        { kind: "sub_issue", id: "i2", code: "MUL-2", title: "Sub", rev: 1, status: "todo", url: "" },
+        { kind: "run", id: "run-1", code: "", title: "Run", rev: 0, status: "succeeded", url: "" },
       ],
       edges: [],
       progress: { value: "in_progress", updated_at: "2026-12-31T00:00:00Z", sync_status: "ok" },
-      next_cursor: null,
+      next_cursor: "",
     };
     expect(splitTraceLinkedNodes(trace).map((node) => node.id)).toEqual(["e1", "s1", "i1", "i2"]);
     expect(splitTraceRunNodes(trace).map((node) => node.id)).toEqual(["i1", "i2", "run-1"]);

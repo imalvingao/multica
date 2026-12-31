@@ -333,6 +333,15 @@ export function SplitSidebarPanel({
     });
   }, [batch, options, draftSolutionRefs, draftLockedBaseline, solutionVersions]);
   const snapshotConflictPending = !!snapshotConflict;
+  // Re-review uploads the remapped draft into a freshly created batch. The
+  // server only accepts a tree upload while the batch is review/failed, so an
+  // agent-step draft can only be re-reviewed in place when every layer allows
+  // manual editing (the agent steps are dropped to keep the new batch
+  // editable). When the template requires agents, block instead of creating a
+  // generating batch that would reject the tree with 409 REV_CONFLICT.
+  const hasAgentSteps = !!batch?.steps.some((step) => step.agent_id !== null);
+  const rereviewBlocked =
+    !!batch && !!options && hasAgentSteps && !options.steps.every((step) => step.manual_allowed);
   const defaultSolutionRefs =
     source.kind === "epic" ? options?.prefill.solution_refs ?? [] : [];
 
@@ -738,15 +747,14 @@ export function SplitSidebarPanel({
   }
 
   async function handleReReviewSnapshot() {
-    if (!batch || !options || !snapshotConflict || rereviewing) return;
+    if (!batch || !options || !snapshotConflict || rereviewing || rereviewBlocked) return;
     setRereviewing(true);
     setActionError(null);
     // Re-review uploads the remapped draft instead of regenerating it. When the
     // original draft used agent steps and policy allows manual steps, drop the
     // agent so the new batch lands in review and accepts the uploaded tree.
     const keepDraftEditable =
-      batch.steps.some((step) => step.agent_id !== null) &&
-      options.steps.every((step) => step.manual_allowed);
+      hasAgentSteps && options.steps.every((step) => step.manual_allowed);
     const rereviewSteps = keepDraftEditable
       ? batch.steps.map((step) => ({ ...step, agent_id: null }))
       : batch.steps;
@@ -1143,6 +1151,7 @@ export function SplitSidebarPanel({
               onReReview={() => void handleReReviewSnapshot()}
               onDiscard={handleDiscardSnapshotDraft}
               busy={rereviewing || createMutation.isPending}
+              rereviewBlocked={rereviewBlocked}
             />
           ) : null}
 
