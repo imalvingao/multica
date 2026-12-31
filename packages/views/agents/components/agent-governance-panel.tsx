@@ -132,19 +132,19 @@ export function AgentGovernancePanel({
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <dl className="grid gap-2 text-body sm:grid-cols-3">
-          <div className="rounded-card border border-border p-2.5">
+          <div className="rounded-card border border-border p-3">
             <dt className="text-caption text-muted-foreground">
               {t(($) => $.workspace.visibilityLabel)}
             </dt>
             <dd>{t(($) => $.scope.visible)}</dd>
           </div>
-          <div className="rounded-card border border-border p-2.5">
+          <div className="rounded-card border border-border p-3">
             <dt className="text-caption text-muted-foreground">
               {t(($) => $.workspace.invokableLabel)}
             </dt>
             <dd>{active ? t(($) => $.scope.invokable) : t(($) => $.scope.unavailable)}</dd>
           </div>
-          <div className="rounded-card border border-border p-2.5">
+          <div className="rounded-card border border-border p-3">
             <dt className="text-caption text-muted-foreground">
               {t(($) => $.workspace.manageableLabel)}
             </dt>

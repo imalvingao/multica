@@ -290,5 +290,9 @@ describe("web collab acceptances page entry", () => {
     expect(
       mockHolder.current!.records.find((record) => record.id === "acc-project")?.status,
     ).toBe("passed");
-  });
+    // Multi-step selector + scope switch + decision dialog flow. It runs in
+    // ~300ms alone, but jsdom/user-event CPU contention during the parallel
+    // turbo test run stretched it past Vitest's 5s default in CI. Keep the
+    // same assertions with explicit headroom.
+  }, 15_000);
 });

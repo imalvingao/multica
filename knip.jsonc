@@ -17,6 +17,11 @@
   // version (see apps/mobile/CLAUDE.md). Neither is covered by this config.
   "ignoreWorkspaces": ["apps/mobile"],
 
+  // dsh-multica-runtime is a standalone private package with its own
+  // package.json and pnpm-lock.yaml, outside the root pnpm workspace. Its
+  // tests import its own devDependencies, which are not root dependencies.
+  "ignore": ["dsh-multica-runtime/**"],
+
   "workspaces": {
     ".": {
       "entry": ["scripts/*.mjs", "scripts/brand/*.mjs", "scripts/motion/*.mjs"],
@@ -36,12 +41,7 @@
 
     "apps/desktop": {
       // bundle-cli.node-test.mjs runs by hand with node --test.
-      // test/electron-guard.ts is an alias target in vitest.config.ts.
-      "entry": [
-        "eslint.config.mjs",
-        "scripts/*.node-test.mjs",
-        "test/electron-guard.ts"
-      ],
+      "entry": ["eslint.config.mjs", "scripts/*.node-test.mjs"],
       // Consumed by `extends` in tsconfig.node.json / tsconfig.web.json.
       // knip follows `extends` from the default tsconfig.json only.
       "ignoreDependencies": ["@multica/tsconfig"]
@@ -72,20 +72,13 @@
     // export and knip picks that directory back up; the script reads the same
     // manifest, so the two stay in step without overlapping.
     "packages/ui": {
-      // shimmer-text-bundle.mjs is imported by e2e/shimmer-text.spec.ts, which
-      // sits outside every workspace, and hands the fixture to esbuild as an
-      // entry-point path.
-      "entry": [
-        "eslint.config.mjs",
-        "test/shimmer-text-bundle.mjs",
-        "test/shimmer-text-fixture.tsx"
-      ],
+      // test/shimmer-text-fixture.tsx is handed to esbuild as an entry-point
+      // path by test/shimmer-text-bundle.mjs, which e2e/shimmer-text.spec.ts
+      // imports.
+      "entry": ["eslint.config.mjs", "test/shimmer-text-fixture.tsx"],
       "project": ["**/*.{ts,tsx}"]
     },
     "packages/views": {
-      // Passed to vitest as `--reporter=./test/timing-reporter.ts` when
-      // refreshing shard timings (packages/views/test/README.md).
-      "entry": ["test/timing-reporter.ts"],
       "project": ["**/*.{ts,tsx}"]
     },
     "packages/ee": {

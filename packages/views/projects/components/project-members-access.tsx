@@ -220,7 +220,7 @@ function ProjectMembersAccessEditor({ project }: { project: Project }) {
             <p className="p-3 text-caption text-muted-foreground">{t(($) => $.common.empty)}</p>
           ) : (
             currentMembers.map((member) => (
-              <div key={member.user_id} className="flex items-center gap-3 px-3 py-2.5">
+              <div key={member.user_id} className="flex items-center gap-3 px-3 py-2">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-body">
                     {member.name || member.email}
