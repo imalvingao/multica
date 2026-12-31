@@ -66,7 +66,7 @@ func newTestCertificate(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
 }
 
-func startSMTPFixture(t *testing.T, cfg smtpFixture) *smtpFixture {
+func startSMTPFixture(t *testing.T, cfg *smtpFixture) *smtpFixture {
 	t.Helper()
 	cfg.t = t
 	cfg.tlsConfig = &tls.Config{Certificates: []tls.Certificate{newTestCertificate(t)}, MinVersion: tls.VersionTLS12}
@@ -94,7 +94,7 @@ func startSMTPFixture(t *testing.T, cfg smtpFixture) *smtpFixture {
 		_ = l.Close()
 		<-done
 	})
-	return &cfg
+	return cfg
 }
 
 func (s *smtpFixture) hostPort() (string, string) {
@@ -261,7 +261,7 @@ func TestConfigFromEnv_ParsesSharedTLSAndAuthOptions(t *testing.T) {
 func TestSendHTML_StrictTLSRejectsSelfSignedCertificate(t *testing.T) {
 	for _, implicit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("implicit=%v", implicit), func(t *testing.T) {
-			srv := startSMTPFixture(t, smtpFixture{implicit: implicit, startTLS: !implicit})
+			srv := startSMTPFixture(t, &smtpFixture{implicit: implicit, startTLS: !implicit})
 			host, port := srv.hostPort()
 			cfg := Config{
 				Host:        host,
@@ -287,7 +287,7 @@ func TestSendHTML_StrictTLSRejectsSelfSignedCertificate(t *testing.T) {
 }
 
 func TestSendHTML_InsecureOptInDeliversOverSTARTTLS(t *testing.T) {
-	srv := startSMTPFixture(t, smtpFixture{startTLS: true, authMechs: "PLAIN LOGIN", user: "user", pass: "pass"})
+	srv := startSMTPFixture(t, &smtpFixture{startTLS: true, authMechs: "PLAIN LOGIN", user: "user", pass: "pass"})
 	host, port := srv.hostPort()
 	cfg := Config{
 		Host:        host,
@@ -315,7 +315,7 @@ func TestSendHTML_InsecureOptInDeliversOverSTARTTLS(t *testing.T) {
 }
 
 func TestSendPlain_ImplicitTLSAndAuthFallback(t *testing.T) {
-	srv := startSMTPFixture(t, smtpFixture{
+	srv := startSMTPFixture(t, &smtpFixture{
 		implicit:    true,
 		authMechs:   "PLAIN LOGIN",
 		rejectPlain: true,

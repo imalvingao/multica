@@ -56,7 +56,7 @@ func notifyTestCert(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
 }
 
-func startNotifySMTPFixture(t *testing.T, cfg notifySMTPFixture) *notifySMTPFixture {
+func startNotifySMTPFixture(t *testing.T, cfg *notifySMTPFixture) *notifySMTPFixture {
 	t.Helper()
 	cfg.tlsConfig = &tls.Config{Certificates: []tls.Certificate{notifyTestCert(t)}, MinVersion: tls.VersionTLS12}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -83,7 +83,7 @@ func startNotifySMTPFixture(t *testing.T, cfg notifySMTPFixture) *notifySMTPFixt
 		_ = l.Close()
 		<-done
 	})
-	return &cfg
+	return cfg
 }
 
 func (s *notifySMTPFixture) handle(conn net.Conn) {
@@ -206,7 +206,7 @@ func setNotifySMTPEnv(t *testing.T, host, port string) {
 }
 
 func TestDispatcherSendSMTPStrictTLSRejectsSelfSigned(t *testing.T) {
-	srv := startNotifySMTPFixture(t, notifySMTPFixture{startTLS: true, authMechs: "PLAIN LOGIN"})
+	srv := startNotifySMTPFixture(t, &notifySMTPFixture{startTLS: true, authMechs: "PLAIN LOGIN"})
 	host, port, _ := net.SplitHostPort(srv.addr)
 	setNotifySMTPEnv(t, host, port)
 
@@ -227,7 +227,7 @@ func TestDispatcherSendSMTPStrictTLSRejectsSelfSigned(t *testing.T) {
 }
 
 func TestDispatcherSendSMTPInsecureOptInUsesEHLOAndSTARTTLS(t *testing.T) {
-	srv := startNotifySMTPFixture(t, notifySMTPFixture{startTLS: true, authMechs: "PLAIN LOGIN"})
+	srv := startNotifySMTPFixture(t, &notifySMTPFixture{startTLS: true, authMechs: "PLAIN LOGIN"})
 	host, port, _ := net.SplitHostPort(srv.addr)
 	setNotifySMTPEnv(t, host, port)
 	t.Setenv("SMTP_TLS_INSECURE", "true")
@@ -254,7 +254,7 @@ func TestDispatcherSendSMTPInsecureOptInUsesEHLOAndSTARTTLS(t *testing.T) {
 }
 
 func TestDispatcherSendSMTPImplicitTLSAuthFallback(t *testing.T) {
-	srv := startNotifySMTPFixture(t, notifySMTPFixture{
+	srv := startNotifySMTPFixture(t, &notifySMTPFixture{
 		implicit:    true,
 		authMechs:   "PLAIN LOGIN",
 		rejectPlain: true,
