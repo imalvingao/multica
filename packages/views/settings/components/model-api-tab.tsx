@@ -13,6 +13,7 @@ import {
 } from "@multica/core/model-api";
 import { AlertTriangle, Building2, LockKeyhole } from "@multica/ui/icons";
 import { useT } from "../../i18n";
+import { ModelApiEnterpriseEditor } from "./model-api-editor";
 import { useModelApiScope } from "./model-api-scope";
 import {
   SettingsCard,
@@ -83,17 +84,6 @@ function StepLabel({ step }: { step: string }) {
     default:
       return <>{step}</>;
   }
-}
-
-function BooleanLabel({ value }: { value: boolean }) {
-  const { t } = useT("settings");
-  return (
-    <>
-      {value
-        ? t(($) => $.model_api.meta.yes)
-        : t(($) => $.model_api.meta.no)}
-    </>
-  );
 }
 
 interface SummaryModel {
@@ -318,19 +308,19 @@ function LoadingCard() {
       <SettingsSkeletonRow
         title={t(($) => $.model_api.meta.scope)}
         control={
-          <span className="block h-4 w-16 rounded bg-muted" aria-hidden="true" />
+          <span className="block h-4 w-16 rounded-full bg-muted" aria-hidden="true" />
         }
       />
       <SettingsSkeletonRow
         title={t(($) => $.model_api.meta.status)}
         control={
-          <span className="block h-4 w-16 rounded bg-muted" aria-hidden="true" />
+          <span className="block h-4 w-16 rounded-full bg-muted" aria-hidden="true" />
         }
       />
       <SettingsSkeletonRow
         title={t(($) => $.model_api.meta.generation)}
         control={
-          <span className="block h-4 w-10 rounded bg-muted" aria-hidden="true" />
+          <span className="block h-4 w-10 rounded-full bg-muted" aria-hidden="true" />
         }
       />
     </SettingsSkeleton>
@@ -387,6 +377,20 @@ function EnterpriseProjectionSection({
       setRetrying(false);
       setFocusTick((n) => n + 1);
     });
+  };
+
+  const handleSaved = (updated: TenantModelApiView) => {
+    queryClient.setQueryData(modelApiKeys.tenant(userId, tenantId), updated);
+  };
+
+  const handleForbidden = () => {
+    setDenied(true);
+  };
+
+  const handleRefresh = async (): Promise<TenantModelApiView | null> => {
+    const result = await query.refetch();
+    if (result.isError) return null;
+    return result.data ?? null;
   };
 
   if (denied || deniedError) {
@@ -451,28 +455,15 @@ function EnterpriseProjectionSection({
                 <span className="mx-1.5 text-faint-foreground">·</span>
                 <span>{t(($) => $.model_api.empty_description)}</span>
               </SettingsInfoNote>
-            ) : (
-              <SettingsCard>
-                <SettingsRow label={t(($) => $.model_api.connection.base_url)}>
-                  <ReadOnlyValue value={data.base_url} />
-                </SettingsRow>
-                <SettingsRow label={t(($) => $.model_api.connection.environment)}>
-                  <ReadOnlyValue value={data.environment} />
-                </SettingsRow>
-                <SettingsRow label={t(($) => $.model_api.connection.egress_permit)}>
-                  <BooleanLabel value={data.egress_permit} />
-                </SettingsRow>
-                <SettingsRow label={t(($) => $.model_api.connection.secret)}>
-                  <span className="text-label text-foreground">
-                    {data.secret_configured
-                      ? t(($) => $.model_api.connection.secret_configured)
-                      : t(($) => $.model_api.connection.secret_not_configured)}
-                  </span>
-                </SettingsRow>
-                <LimitsRows limits={data.limits} />
-              </SettingsCard>
-            )}
-            {data.configured ? <ProfilesRows view={data} /> : null}
+            ) : null}
+            <ModelApiEnterpriseEditor
+              userId={userId}
+              tenantId={tenantId}
+              view={data}
+              onSaved={handleSaved}
+              onForbidden={handleForbidden}
+              onRefresh={handleRefresh}
+            />
           </>
         ) : null}
       </div>
@@ -499,7 +490,7 @@ function ChoiceRows({
         entries.map(([step, profileId]) => (
           <div
             key={step}
-            className="flex min-h-12 flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-2.5"
+            className="flex min-h-12 flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-2"
             data-testid="model-api-choice"
           >
             <span className="text-label text-foreground">

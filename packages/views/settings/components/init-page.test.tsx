@@ -1,5 +1,6 @@
 import React from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -640,6 +641,50 @@ const MODEL_API_EMPTY_WORKSPACE_VIEW = {
   invalid_steps: [],
 };
 
+const BF_TENANT_VIEW = {
+  ...MODEL_API_TENANT_VIEW,
+  default_profiles: { epic: "fast", story: "fast", issue: "fast" },
+  profiles: [
+    {
+      ...MODEL_API_TENANT_VIEW.profiles[0],
+      steps: ["epic", "story", "issue"],
+    },
+  ],
+};
+
+const INIT_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function installModelApiWriteFetch(
+  handler: (
+    pathname: string,
+    init: RequestInit,
+  ) => Response | Promise<Response>,
+) {
+  const requests: { pathname: string; init: RequestInit }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input)).pathname;
+      const requestInit = init ?? {};
+      requests.push({ pathname, init: requestInit });
+      return handler(pathname, requestInit);
+    }),
+  );
+  const client = new ApiClient("https://api.example.test");
+  client.setToken("token-1");
+  setApiInstance(client);
+  return requests;
+}
+
+function renderInitLayout(layout: "classic" | "multica_v1", qc: QueryClient) {
+  return layout === "classic" ? renderClassicInit(qc) : renderV1Init(qc);
+}
+
+function writeHeaders(init: RequestInit): Record<string, string> {
+  return (init.headers ?? {}) as Record<string, string>;
+}
+
 function installModelApiFetch(handler: (pathname: string) => Response) {
   const requests: string[] = [];
   vi.stubGlobal(
@@ -901,4 +946,409 @@ describe("InitPage enterprise model API entry", () => {
     expect(screen.queryByText("Secret")).toBeNull();
     expect(screen.queryByText("Egress permitted")).toBeNull();
   });
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C01FB edits and saves the enterprise configuration from a model-api deep link in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(BF_TENANT_VIEW);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === "/api/tenants/t1/model-api" && init.method === "PUT") {
+          const body = JSON.parse(String(init.body));
+          return Response.json({
+            ...BF_TENANT_VIEW,
+            ...body,
+            rev: 4,
+            generation: 3,
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+      const user = userEvent.setup();
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { level: 3, name: "Workspace projection" }),
+      ).toBeInTheDocument();
+      const concurrency = screen.getByRole("textbox", {
+        name: "Concurrent requests",
+      });
+      await user.clear(concurrency);
+      await user.type(concurrency, "12");
+      const fastLabel = screen.getByRole("textbox", { name: "Label" });
+      await user.clear(fastLabel);
+      await user.type(fastLabel, "Fast v2");
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      const dialog = await screen.findByTestId("model-api-save-dialog");
+      expect(dialog).toHaveTextContent(
+        "This changes the model API configuration for every workspace in the tenant.",
+      );
+      await user.click(within(dialog).getByTestId("model-api-save-confirm"));
+      await waitFor(() => {
+        expect(
+          requests.filter((request) => request.init.method === "PUT"),
+        ).toHaveLength(1);
+      });
+      const put = requests.find((request) => request.init.method === "PUT")!;
+      expect(put.pathname).toBe("/api/tenants/t1/model-api");
+      expect(writeHeaders(put.init)["If-Match"]).toBe('"3"');
+      expect(writeHeaders(put.init)["Idempotency-Key"]).toMatch(INIT_UUID_RE);
+      const body = JSON.parse(String(put.init.body));
+      expect(body.limits.max_concurrency).toBe(12);
+      expect(body.profiles[0].label).toBe("Fast v2");
+      expect(body.default_profiles).toEqual({
+        epic: "fast",
+        story: "fast",
+        issue: "fast",
+      });
+      expect(
+        await screen.findByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Model API configuration saved");
+      expect(screen.getByText("Profile Fast v2")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Save changes" }),
+      ).toBeDisabled();
+      expect(screen.getAllByText("Workspace projection").length).toBeGreaterThan(0);
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C05F handles a 412 conflict with refresh and compare in the %s layout",
+    async (layout) => {
+      const user = userEvent.setup();
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      const latestView = {
+        ...BF_TENANT_VIEW,
+        rev: 5,
+        generation: 3,
+        limits: { ...BF_TENANT_VIEW.limits, max_concurrency: 10 },
+        profiles: [
+          { ...BF_TENANT_VIEW.profiles[0], label: "Fast server" },
+        ],
+      };
+      let tenantGetCount = 0;
+      let putCount = 0;
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          tenantGetCount += 1;
+          return Response.json(
+            tenantGetCount === 1 ? BF_TENANT_VIEW : latestView,
+          );
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === "/api/tenants/t1/model-api" && init.method === "PUT") {
+          putCount += 1;
+          if (putCount === 1) {
+            return Response.json(
+              {
+                code: "REV_CONFLICT",
+                reason: "revision conflict",
+                request_id: "req-i1",
+              },
+              { status: 412 },
+            );
+          }
+          const body = JSON.parse(String(init.body));
+          return Response.json({
+            ...latestView,
+            ...body,
+            rev: 6,
+            generation: 4,
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const concurrency = screen.getByRole("textbox", {
+        name: "Concurrent requests",
+      });
+      await user.clear(concurrency);
+      await user.type(concurrency, "11");
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      await user.click(await screen.findByTestId("model-api-save-confirm"));
+
+      const conflict = await screen.findByTestId("model-api-conflict");
+      expect(conflict).toHaveTextContent(
+        "Refresh to compare the latest saved configuration with your draft. Your draft has not been overwritten.",
+      );
+      expect(tenantGetCount).toBe(1);
+      expect(concurrency).toHaveValue("11");
+      expect(
+        screen.getByRole("button", { name: "Save changes" }),
+      ).toBeDisabled();
+
+      await user.click(screen.getByTestId("model-api-conflict-refresh"));
+      const compare = await screen.findByTestId("model-api-compare");
+      expect(compare).toHaveTextContent(
+        "Latest saved revision 5. Nothing is saved until you choose.",
+      );
+      const row = screen
+        .getAllByTestId("model-api-compare-row")
+        .find((item) =>
+          within(item)
+            .getAllByRole("cell")[0]!
+            .textContent?.includes("Concurrent requests"),
+        );
+      expect(row).toBeDefined();
+      expect(within(row!).getAllByRole("cell")[1]).toHaveTextContent("10");
+      expect(within(row!).getAllByRole("cell")[2]).toHaveTextContent("11");
+      expect(putCount).toBe(1);
+
+      await user.click(screen.getByTestId("model-api-keep-draft"));
+      expect(screen.queryByTestId("model-api-compare")).not.toBeInTheDocument();
+      expect(concurrency).toHaveValue("11");
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      await user.click(await screen.findByTestId("model-api-save-confirm"));
+      await waitFor(() => expect(putCount).toBe(2));
+      const puts = requests.filter((request) => request.init.method === "PUT");
+      expect(writeHeaders(puts[0]!.init)["If-Match"]).toBe('"3"');
+      expect(writeHeaders(puts[1]!.init)["If-Match"]).toBe('"5"');
+      expect(writeHeaders(puts[1]!.init)["Idempotency-Key"]).toMatch(INIT_UUID_RE);
+      expect(writeHeaders(puts[1]!.init)["Idempotency-Key"]).not.toBe(
+        writeHeaders(puts[0]!.init)["Idempotency-Key"],
+      );
+      expect(
+        await screen.findByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Model API configuration saved");
+    },
+  );
+
+  it.each([
+    ["classic", "missing egress permission", {
+      enabled: false,
+      egress_permit: false,
+      available: false,
+      reason: "DISABLED",
+    }, "Egress is not permitted for this tenant. Allow egress in the connection settings and save before enabling."],
+    ["multica_v1", "missing egress permission", {
+      enabled: false,
+      egress_permit: false,
+      available: false,
+      reason: "DISABLED",
+    }, "Egress is not permitted for this tenant. Allow egress in the connection settings and save before enabling."],
+    ["classic", "egress policy denial", {
+      enabled: false,
+      egress_permit: true,
+      available: false,
+      reason: "POLICY_DENIED",
+    }, "The deployment egress policy denies this endpoint. Enabling is unavailable until the policy allows it."],
+    ["multica_v1", "egress policy denial", {
+      enabled: false,
+      egress_permit: true,
+      available: false,
+      reason: "POLICY_DENIED",
+    }, "The deployment egress policy denies this endpoint. Enabling is unavailable until the policy allows it."],
+  ] as const)(
+    "C06F1 keeps enabling disabled and shows the reason in the %s layout (%s)",
+    async (layout, _scenario, override, blocker) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      const requests = installModelApiWriteFetch((pathname) => {
+        if (pathname === "/api/tenants/t1/model-api") {
+          return Response.json({ ...BF_TENANT_VIEW, ...override });
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByTestId("model-api-enable-blocked")).toHaveTextContent(
+        blocker,
+      );
+      const toggle = screen.getByRole("switch", { name: "Enable model API" });
+      expect(toggle).toHaveAttribute("aria-disabled", "true");
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      fireEvent.click(toggle);
+      expect(
+        screen.queryByTestId("model-api-state-dialog"),
+      ).not.toBeInTheDocument();
+      expect(
+        requests.filter((request) => (request.init.method ?? "GET") !== "GET"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C06FB announces a save failure and retries it in the %s layout",
+    async (layout) => {
+      const user = userEvent.setup();
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      let putCount = 0;
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(BF_TENANT_VIEW);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === "/api/tenants/t1/model-api" && init.method === "PUT") {
+          putCount += 1;
+          if (putCount === 1) {
+            return Response.json(
+              {
+                code: "DEPENDENCY_UNAVAILABLE",
+                reason: "try again shortly",
+                request_id: "req-i2",
+              },
+              { status: 503 },
+            );
+          }
+          const body = JSON.parse(String(init.body));
+          return Response.json({
+            ...BF_TENANT_VIEW,
+            ...body,
+            rev: 4,
+            generation: 3,
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const concurrency = screen.getByRole("textbox", {
+        name: "Concurrent requests",
+      });
+      await user.clear(concurrency);
+      await user.type(concurrency, "12");
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      await user.click(await screen.findByTestId("model-api-save-confirm"));
+      const saveError = await screen.findByTestId("model-api-save-error");
+      expect(saveError).toHaveAttribute("role", "alert");
+      expect(saveError).toHaveTextContent(
+        "The server rejected the configuration: try again shortly",
+      );
+      expect(
+        screen.getByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Could not save model API configuration");
+      expect(concurrency).toHaveValue("12");
+      await user.click(screen.getByTestId("model-api-save-retry"));
+      await waitFor(() => expect(putCount).toBe(2));
+      const puts = requests.filter((request) => request.init.method === "PUT");
+      expect(writeHeaders(puts[1]!.init)["Idempotency-Key"]).toMatch(INIT_UUID_RE);
+      expect(writeHeaders(puts[1]!.init)["Idempotency-Key"]).toBe(
+        writeHeaders(puts[0]!.init)["Idempotency-Key"],
+      );
+      expect(writeHeaders(puts[1]!.init)["If-Match"]).toBe('"3"');
+      expect(String(puts[1]!.init.body)).toBe(String(puts[0]!.init.body));
+      expect(
+        await screen.findByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Model API configuration saved");
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("model-api-save-error"),
+        ).not.toBeInTheDocument();
+      });
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C03FB blocks non-tenant administrators from submitting in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess({
+        canViewTenant: false,
+        canViewWorkspace: true,
+        canViewAny: true,
+      });
+      const requests = installModelApiWriteFetch((pathname) => {
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(
+        await screen.findByText("Inherit enterprise default"),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("model-api-editor")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Save changes" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(requests.map((request) => request.pathname)).toEqual([
+        "/api/workspaces/ws-1/model-api",
+      ]);
+      expect(
+        requests.filter((request) => (request.init.method ?? "GET") !== "GET"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "C03FB sends a single PUT when the save confirmation is double-clicked in the %s layout",
+    async (layout) => {
+      const user = userEvent.setup();
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess();
+      let resolvePut: ((response: Response) => void) | undefined;
+      let putCount = 0;
+      const requests = installModelApiWriteFetch((pathname, init) => {
+        if (pathname === "/api/tenants/t1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(BF_TENANT_VIEW);
+        }
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(MODEL_API_WORKSPACE_VIEW);
+        }
+        if (pathname === "/api/tenants/t1/model-api" && init.method === "PUT") {
+          putCount += 1;
+          return new Promise<Response>((resolve) => {
+            resolvePut = resolve;
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderInitLayout(layout, qc);
+
+      expect(await screen.findByText("Profile Fast")).toBeInTheDocument();
+      const concurrency = screen.getByRole("textbox", {
+        name: "Concurrent requests",
+      });
+      await user.clear(concurrency);
+      await user.type(concurrency, "12");
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      const confirm = await screen.findByTestId("model-api-save-confirm");
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await waitFor(() => expect(putCount).toBe(1));
+      expect(requests.filter((request) => request.init.method === "PUT")).toHaveLength(1);
+      await act(async () => {
+        resolvePut?.(
+          Response.json({
+            ...BF_TENANT_VIEW,
+            limits: { ...BF_TENANT_VIEW.limits, max_concurrency: 12 },
+            rev: 4,
+            generation: 3,
+          }),
+        );
+      });
+      expect(
+        await screen.findByTestId("model-api-editor-announce"),
+      ).toHaveTextContent("Model API configuration saved");
+      expect(putCount).toBe(1);
+    },
+  );
 });
