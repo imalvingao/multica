@@ -77,6 +77,9 @@ type FDMReadResult struct {
 
 // FailureReport is input for recording an observable operational failure.
 type FailureReport struct {
+	// EventID optionally pins the failure event ID for idempotent retries.
+	// Empty keeps the default random UUID behavior.
+	EventID      string
 	Kind         string
 	Source       string
 	Scope        collabv1.Scope
@@ -745,7 +748,12 @@ func (s *Service) ReportFailure(ctx context.Context, report FailureReport) (Even
 	if report.TaskID != "" && !canonicalUUID(report.TaskID) {
 		return EventEnvelope{}, fmt.Errorf("task_id must be a canonical UUID")
 	}
-	eventID := uuid.NewString()
+	eventID := strings.TrimSpace(report.EventID)
+	if eventID == "" {
+		eventID = uuid.NewString()
+	} else if !canonicalUUID(eventID) {
+		return EventEnvelope{}, fmt.Errorf("event_id must be a canonical UUID")
+	}
 	entityType := strings.TrimSpace(report.EntityType)
 	entityID := strings.TrimSpace(report.EntityID)
 	if entityType == "" && entityID == "" {

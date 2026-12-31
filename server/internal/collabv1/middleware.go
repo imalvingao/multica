@@ -193,6 +193,16 @@ func (rt *Router) Register(e Endpoint, loader ResourceLoader, body BodyFactory, 
 	rt.Handle(RouteSpec{Endpoint: e, Loader: loader, BodyProto: body}, h)
 }
 
+// HandleRaw registers a route outside the static endpoint catalog. The route
+// still runs behind the unified identity middleware, but performs its own
+// permission, validation and error-envelope handling.
+func (rt *Router) HandleRaw(method, pattern string, h http.HandlerFunc) {
+	if rt.r == nil {
+		panic("collabv1: router is not mounted")
+	}
+	rt.r.Method(strings.ToUpper(method), pattern, h)
+}
+
 // RegisterEndpoint registers an endpoint by its catalog method and path. It is
 // a convenience for slices that mount catalog rows directly.
 func (rt *Router) RegisterEndpoint(method, path string, loader ResourceLoader, body BodyFactory, h http.HandlerFunc) {

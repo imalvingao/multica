@@ -239,6 +239,18 @@ type Task struct {
 	// Empty or non-task-scoped values are fatal for writable agent tasks; the
 	// daemon must not fall back to its own token. See MUL-3292.
 	AuthToken string `json:"auth_token,omitempty"`
+
+	// SplitCandidate carries the restricted split candidate execution context
+	// (ARC-MUL-372 §3.4). It is kept as raw JSON so every claim decoder
+	// preserves the original field's presence, null shape and duplicate keys;
+	// the daemon locks the restricted execution branch whenever the key was
+	// present, even if the value fails validation.
+	SplitCandidate json.RawMessage `json:"split_candidate,omitempty"`
+
+	// splitCandidateKeyCount counts top-level split_candidate keys seen while
+	// decoding this task. Zero when the key was absent; >1 marks a duplicate
+	// key that must fail closed on the restricted branch.
+	splitCandidateKeyCount int
 }
 
 // ChatAttachmentMeta is the structured attachment metadata the daemon

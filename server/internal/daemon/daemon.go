@@ -645,6 +645,17 @@ type Daemon struct {
 	mu           sync.Mutex
 	workspaces   map[string]*workspaceState
 	runtimeIndex map[string]Runtime // runtimeID -> Runtime for provider lookups
+
+	// Restricted split execution (ARC-MUL-372 §3.4 D1) capability state and
+	// in-flight restricted attempts. Kept separate from ordinary workspaces so
+	// restricted tasks never enter the normal workdir/session/tool paths.
+	restrictedMu               sync.Mutex
+	restrictedStates           map[string]restrictedRuntimeState
+	restrictedActive           map[string]*restrictedActiveExecution
+	restrictedStarts           atomic.Int64
+	restrictedWatchInterval    time.Duration
+	restrictedBeforeCommitHook func()
+	wsSplitAdvertised          atomic.Bool
 	// profileLaunchSpecs maps a custom runtime profile_id -> the absolute
 	// executable path plus fixed launch args resolved for that profile
 	// (MUL-3284). Populated in registerRuntimesForWorkspace when a profile's
@@ -3378,6 +3389,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		return nil, profileSig, ErrNoRuntimesToRegister
 	}
 
+	restrictedSnap := d.prepareRestrictedRegistration(runtimes)
 	req := map[string]any{
 		"workspace_id":      workspaceID,
 		"daemon_id":         d.cfg.DaemonID,
@@ -3394,6 +3406,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 	if err != nil {
 		return nil, "", fmt.Errorf("register runtimes: %w", err)
 	}
+	d.confirmRestrictedRegistration(restrictedSnap, runtimes, resp.Runtimes)
 	if len(resp.Runtimes) == 0 && len(failedProfiles) == 0 {
 		return nil, "", fmt.Errorf("register runtimes: empty response")
 	}
@@ -3426,6 +3439,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 	if len(runtimes) == 0 {
 		return nil, ErrNoRuntimesToRegister
 	}
+	restrictedSnap := d.prepareRestrictedRegistration(runtimes)
 	req := map[string]any{
 		"workspace_id":      workspaceID,
 		"daemon_id":         d.cfg.DaemonID,
@@ -3443,6 +3457,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("register builtin runtimes: %w", err)
 	}
+	d.confirmRestrictedRegistration(restrictedSnap, runtimes, resp.Runtimes)
 	if len(resp.Runtimes) == 0 {
 		return nil, fmt.Errorf("register builtin runtimes: empty response")
 	}
@@ -6899,6 +6914,24 @@ func shouldInterruptAgent(status string, err error) bool {
 // covers the task. Ticks keep the base cadence, so when the connection drops,
 // or a check fails, the watcher polls again within one tick.
 func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollInterval time.Duration, taskLog *slog.Logger) <-chan struct{} {
+	return d.watchTaskCancellationWithInterrupt(ctx, taskID, pollInterval, func(status string, err error) {
+		if err != nil {
+			taskLog.Info("task gone server-side, interrupting agent", "error", err)
+		} else {
+			taskLog.Info("task reached terminal state server-side, interrupting agent", "status", status)
+		}
+	})
+}
+
+// watchRestrictedTaskCancellation is watchTaskCancellation for restricted
+// tasks. Status responses and request errors can contain server response
+// bodies, so the restricted path never logs them; handleRestrictedTask emits
+// a fixed-reason audit entry with correlation fields when cancellation wins.
+func (d *Daemon) watchRestrictedTaskCancellation(ctx context.Context, taskID string, pollInterval time.Duration) <-chan struct{} {
+	return d.watchTaskCancellationWithInterrupt(ctx, taskID, pollInterval, nil)
+}
+
+func (d *Daemon) watchTaskCancellationWithInterrupt(ctx context.Context, taskID string, pollInterval time.Duration, logInterrupt func(status string, err error)) <-chan struct{} {
 	cancelled := make(chan struct{})
 	// Subscribe to the reconcile broadcaster and the task's terminal hints
 	// before launching the inner goroutine. A WS reconnect or hint that fires
@@ -6928,10 +6961,8 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 			if !shouldInterruptAgent(status, err) {
 				return false
 			}
-			if err != nil {
-				taskLog.Info("task gone server-side, interrupting agent", "error", err)
-			} else {
-				taskLog.Info("task reached terminal state server-side, interrupting agent", "status", status)
+			if logInterrupt != nil {
+				logInterrupt(status, err)
 			}
 			close(cancelled)
 			return true
@@ -6995,6 +7026,10 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		}); err != nil {
 			d.logger.Error("fail task callback failed", "task", task.ID, "error", err)
 		}
+		return
+	}
+	if task.hasSplitCandidateKey() {
+		d.handleRestrictedTask(ctx, task, rt, slot, releasePendingEnvMark)
 		return
 	}
 	provider := rt.Provider

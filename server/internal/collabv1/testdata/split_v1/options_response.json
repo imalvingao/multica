@@ -1,0 +1,49 @@
+{
+  "allowed": true,
+  "blockers": [],
+  "source_rev": 5,
+  "baseline_id": "21000000-0000-4000-8000-000000000001",
+  "snapshot_hash": "3f7c9a2e5b1d4c8a9e6f0b2d4a8c1e7f3b5d9a0c2e4f6b8d1a3c5e7f9b0d2a4c",
+  "steps": [
+    {
+      "kind": "epic",
+      "default_agent_id": "30000000-0000-4000-8000-000000000001",
+      "manual_allowed": true
+    },
+    {
+      "kind": "story",
+      "default_agent_id": "30000000-0000-4000-8000-000000000002",
+      "manual_allowed": true
+    },
+    {
+      "kind": "issue",
+      "default_agent_id": "30000000-0000-4000-8000-000000000003",
+      "manual_allowed": true
+    }
+  ],
+  "prefill": {
+    "title": "Project filtering requirement",
+    "description": "Let users narrow lists to one project",
+    "criteria": [
+      "Filtering works on every list view"
+    ],
+    "priority": "high",
+    "owner": {
+      "type": "user",
+      "id": "50000000-0000-4000-8000-000000000001"
+    },
+    "followers": [
+      "50000000-0000-4000-8000-000000000002"
+    ],
+    "solution_refs": [],
+    "custom": {}
+  },
+  "existing": [
+    {
+      "kind": "epic",
+      "id": "80000000-0000-4000-8000-000000000001",
+      "title": "Project filtering"
+    }
+  ],
+  "policy_rev": 1
+}
