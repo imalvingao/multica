@@ -1,0 +1,2137 @@
+{
+  "meta": {
+    "clause_threshold": 2375546,
+    "corpus_hashes": {
+      "dev.jsonl": "1a6c8cb08fe768612cf4465e0c1bb4fdb0ff7f8fe1bf0caa1360acc4083ffbea",
+      "heldout.jsonl": "2d6229b1c02fcd479d3c39d9c6e5a1884f31e84e88c06d645ac551f72ab41ec7",
+      "train.jsonl": "481ec6813ef9cb2fbfafe79b158ce69b9a44709dd8280016eaef8e5c5c066b7b"
+    },
+    "eval_command": "python3 tools/split-model/evaluate_split_model.py --corpus tools/split-model/corpus --weights tools/split-model/weights --out tools/split-model/reports",
+    "feature_scale": 1000,
+    "hyperparameters": {
+      "feature_scale": 1000,
+      "iterations": 1200,
+      "l2": 0.05,
+      "learning_rate": 0.5,
+      "weight_scale": 4096
+    },
+    "pair_threshold": 2057079,
+    "summary": {
+      "epic": {
+        "all_passed": false,
+        "grouping_passed": 4,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "issue": {
+        "all_passed": true,
+        "grouping_passed": 10,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "passed": 22,
+      "story": {
+        "all_passed": false,
+        "grouping_passed": 5,
+        "grouping_total": 10,
+        "refusal_passed": 1,
+        "refusal_total": 1
+      },
+      "total": 33
+    },
+    "train_command": "python3 tools/split-model/train_split_model.py --corpus tools/split-model/corpus --out tools/split-model/weights",
+    "weight_scale": 4096,
+    "weights_bytes": 172,
+    "weights_path": "tools/split-model/weights",
+    "weights_sha256": "2d53e5e25bfe2ad8b404964af0ae03107dff5c5134ca23be8bf0244eefe31b6f"
+  },
+  "results": [
+    {
+      "category": "single_paraphrase",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(1, 2, 3)]:got=[(1, 2), (3,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-h01",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "背景:客户希望随时了解包裹配送进度",
+            "支持按运单号查询包裹当前的配送状态",
+            "可按运单号检索运单的实时轨迹信息",
+            "查询结果需要展示最新签收记录"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹当前的配送状态",
+                "可按运单号检索运单的实时轨迹信息",
+                "查询结果需要展示最新签收记录"
+              ],
+              "criteria": [
+                "查询结果按时间倒序展示",
+                "输入不存在的运单号时提示无记录"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "运单跟踪需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹当前的配送状态",
+                "可按运单号检索运单的实时轨迹信息"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7667586）",
+              "title": "按运单号查询包裹当前的配送状态"
+            },
+            {
+              "clause_texts": [
+                "查询结果需要展示最新签收记录"
+              ],
+              "criteria": [
+                "查询结果按时间倒序展示",
+                "输入不存在的运单号时提示无记录"
+              ],
+              "reason": "由父文本第4句提取目标（分组置信分 4903110）",
+              "title": "查询结果需要展示最新签收记录"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "logistics"
+    },
+    {
+      "category": "multi_target",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "epic-h02",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持仓库管理员办理货物入库并记录批次信息",
+            "货物出库时需要校验批次与数量",
+            "支持按线路分配车辆和司机",
+            "可调度司机执行当日配送任务"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理货物入库并记录批次信息",
+                "货物出库时需要校验批次与数量"
+              ],
+              "criteria": [
+                "入库记录保存后立即可查"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按线路分配车辆和司机",
+                "可调度司机执行当日配送任务"
+              ],
+              "criteria": [
+                "分配车辆后通知司机"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "$source",
+          "parent_title": "仓储出入库与车辆调度需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理货物入库并记录批次信息",
+                "货物出库时需要校验批次与数量"
+              ],
+              "criteria": [
+                "入库记录保存后立即可查"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 7667586）",
+              "title": "货物出库时需要校验批次与数量"
+            },
+            {
+              "clause_texts": [
+                "支持按线路分配车辆和司机",
+                "可调度司机执行当日配送任务"
+              ],
+              "criteria": [
+                "分配车辆后通知司机"
+              ],
+              "reason": "由父文本第3句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 7053534）",
+              "title": "按线路分配车辆和司机"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "logistics"
+    },
+    {
+      "category": "multi_target_three_distractor_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "epic-h03",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "本需求旨在提升设备运行监测效率",
+            "支持按区域采集传感器指标数据",
+            "可按设备类型收集传感器上报的指标",
+            "当指标超过阈值时自动触发告警",
+            "支持按级别筛选告警记录",
+            "支持远程下发固件升级任务",
+            "固件升级完成后重启设备"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标数据",
+                "可按设备类型收集传感器上报的指标"
+              ],
+              "criteria": [],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "当指标超过阈值时自动触发告警",
+                "支持按级别筛选告警记录"
+              ],
+              "criteria": [
+                "告警产生后通知值班人员"
+              ],
+              "target": "t2"
+            },
+            {
+              "clause_texts": [
+                "支持远程下发固件升级任务",
+                "固件升级完成后重启设备"
+              ],
+              "criteria": [
+                "升级失败时恢复原有固件版本"
+              ],
+              "target": "t3"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "$source",
+          "parent_title": "设备监测告警需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标数据",
+                "可按设备类型收集传感器上报的指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7667586）",
+              "title": "按设备类型收集传感器上报的指标"
+            },
+            {
+              "clause_texts": [
+                "当指标超过阈值时自动触发告警",
+                "支持按级别筛选告警记录"
+              ],
+              "criteria": [
+                "告警产生后通知值班人员"
+              ],
+              "reason": "由父文本第4句、第5句同目标归并（动作/对象与字符重合度聚类，分组置信分 8155098）",
+              "title": "按级别筛选告警记录"
+            },
+            {
+              "clause_texts": [
+                "支持远程下发固件升级任务",
+                "固件升级完成后重启设备"
+              ],
+              "criteria": [
+                "升级失败时恢复原有固件版本"
+              ],
+              "reason": "由父文本第6句、第7句同目标归并（动作/对象与字符重合度聚类，分组置信分 7003822）",
+              "title": "远程下发固件升级任务"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "iot"
+    },
+    {
+      "category": "distractor_embedded_paraphrase",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 4), (1, 3)]:got=[(0,), (1,), (3,), (4,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-h04",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持患者按科室预约挂号",
+            "支持按日期和医生筛选号源",
+            "说明:本次不涉及医保结算接口改造",
+            "可按医生排班过滤可预约时段",
+            "预约成功后向患者发送通知"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持患者按科室预约挂号",
+                "预约成功后向患者发送通知"
+              ],
+              "criteria": [
+                "预约成功后向患者发送通知"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按日期和医生筛选号源",
+                "可按医生排班过滤可预约时段"
+              ],
+              "criteria": [
+                "筛选结果按日期升序排列"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "预约挂号需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持患者按科室预约挂号"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句提取目标（分组置信分 4769310）",
+              "title": "患者按科室预约挂号"
+            },
+            {
+              "clause_texts": [
+                "支持按日期和医生筛选号源"
+              ],
+              "criteria": [
+                "筛选结果按日期升序排列"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 7132574）",
+              "title": "按日期和医生筛选号源"
+            },
+            {
+              "clause_texts": [
+                "可按医生排班过滤可预约时段"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 8139138）",
+              "title": "按医生排班过滤可预约时段"
+            },
+            {
+              "clause_texts": [
+                "预约成功后向患者发送通知"
+              ],
+              "criteria": [
+                "预约成功后向患者发送通知"
+              ],
+              "reason": "由父文本第5句提取目标（分组置信分 5471874）",
+              "title": "预约成功后向患者发送通知"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "healthcare"
+    },
+    {
+      "category": "single_target_criteria",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(1, 2, 3)]:got=[(1, 2), (3,)]"
+      ],
+      "id": "epic-h05",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "目前运营团队需要定期整理数据报表",
+            "支持在报表页面按日期筛选数据",
+            "筛选后的数据可以导出为表格文件",
+            "导出任务完成后发送提醒"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持在报表页面按日期筛选数据",
+                "筛选后的数据可以导出为表格文件",
+                "导出任务完成后发送提醒"
+              ],
+              "criteria": [
+                "导出文件只包含筛选日期范围内的数据",
+                "未授权成员无法导出报表数据"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "报表导出需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持在报表页面按日期筛选数据",
+                "筛选后的数据可以导出为表格文件"
+              ],
+              "criteria": [
+                "导出文件只包含筛选日期范围内的数据",
+                "未授权成员无法导出报表数据"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7116804）",
+              "title": "在报表页面按日期筛选数据"
+            },
+            {
+              "clause_texts": [
+                "导出任务完成后发送提醒"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 5471874）",
+              "title": "导出任务完成后发送提醒"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "analytics"
+    },
+    {
+      "category": "quota_alloc",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "epic-h06",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按线路分配车辆和司机",
+            "可按线路调度车辆执行配送任务",
+            "分配完成后通知司机接收任务",
+            "支持导出报表"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按线路分配车辆和司机",
+                "可按线路调度车辆执行配送任务",
+                "分配完成后通知司机接收任务"
+              ],
+              "criteria": [
+                "车辆分配后司机收到任务通知"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "$source",
+          "parent_title": "车辆调度与签收需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按线路分配车辆和司机",
+                "可按线路调度车辆执行配送任务",
+                "分配完成后通知司机接收任务"
+              ],
+              "criteria": [
+                "车辆分配后司机收到任务通知"
+              ],
+              "reason": "由父文本第1句、第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7667586）",
+              "title": "按线路调度车辆执行配送任务"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 1,
+      "step": "epic",
+      "topic": "logistics"
+    },
+    {
+      "category": "bullet_multi_paraphrase",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0, 2), (1,), (3,)]"
+      ],
+      "id": "epic-h07",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持批量下发设备配置",
+            "实时监测传感器指标变化",
+            "可批量下发配置到指定设备",
+            "指标异常时触发告警通知"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持批量下发设备配置",
+                "可批量下发配置到指定设备"
+              ],
+              "criteria": [],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "实时监测传感器指标变化",
+                "指标异常时触发告警通知"
+              ],
+              "criteria": [],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "设备远程运维需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持批量下发设备配置",
+                "可批量下发配置到指定设备"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7451334）",
+              "title": "批量下发配置到指定设备"
+            },
+            {
+              "clause_texts": [
+                "实时监测传感器指标变化"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 6413040）",
+              "title": "实时监测传感器指标变化"
+            },
+            {
+              "clause_texts": [
+                "指标异常时触发告警通知"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 5905638）",
+              "title": "指标异常时触发告警通知"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "iot"
+    },
+    {
+      "category": "multi_shared_vocab",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0, 2), (1,), (3,)]",
+        "criteria-mismatch:$source"
+      ],
+      "id": "epic-h08",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持管理员为成员分配看板权限",
+            "支持按区域分析销售数据指标",
+            "可邀请成员并授予看板查看权限",
+            "可按维度统计各区域指标数据"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持管理员为成员分配看板权限",
+                "可邀请成员并授予看板查看权限"
+              ],
+              "criteria": [
+                "成员未授权时无法查看看板"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按区域分析销售数据指标",
+                "可按维度统计各区域指标数据"
+              ],
+              "criteria": [
+                "指标数据按维度汇总展示"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "看板权限与分析需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持管理员为成员分配看板权限",
+                "可邀请成员并授予看板查看权限"
+              ],
+              "criteria": [
+                "成员未授权时无法查看看板"
+              ],
+              "reason": "由父文本第1句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 8155098）",
+              "title": "邀请成员并授予看板查看权限"
+            },
+            {
+              "clause_texts": [
+                "支持按区域分析销售数据指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 7116804）",
+              "title": "按区域分析销售数据指标"
+            },
+            {
+              "clause_texts": [
+                "可按维度统计各区域指标数据"
+              ],
+              "criteria": [
+                "指标数据按维度汇总展示"
+              ],
+              "reason": "由父文本第4句提取目标（分组置信分 4939074）",
+              "title": "按维度统计各区域指标数据"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "analytics"
+    },
+    {
+      "category": "refusal_insufficient_input",
+      "expect_refusal": true,
+      "failures": [],
+      "id": "epic-h09",
+      "mode": "none",
+      "passed": true,
+      "refused": true,
+      "step": "epic",
+      "topic": "logistics"
+    },
+    {
+      "category": "short_single_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "epic-h10",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持向患者发送复诊提醒",
+            "可按预约时间提醒患者复诊"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持向患者发送复诊提醒",
+                "可按预约时间提醒患者复诊"
+              ],
+              "criteria": [
+                "提醒发送后记录通知时间"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "$source",
+          "parent_title": "复诊提醒需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持向患者发送复诊提醒",
+                "可按预约时间提醒患者复诊"
+              ],
+              "criteria": [
+                "提醒发送后记录通知时间"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 6040638）",
+              "title": "按预约时间提醒患者复诊"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "healthcare"
+    },
+    {
+      "category": "multi_target",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:$source:expected=[(0, 2), (1, 3)]:got=[(0, 2), (1,), (3,)]"
+      ],
+      "id": "epic-h11",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按日期生成分析报告",
+            "支持订阅看板并按时段推送",
+            "可生成指定日期的数据报表",
+            "可按渠道订阅指标周报"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按日期生成分析报告",
+                "可生成指定日期的数据报表"
+              ],
+              "criteria": [
+                "生成报告后自动发送给管理员"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持订阅看板并按时段推送",
+                "可按渠道订阅指标周报"
+              ],
+              "criteria": [
+                "订阅看板后新数据推送提醒"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "$source",
+          "parent_title": "订阅推送需求",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按日期生成分析报告",
+                "可生成指定日期的数据报表"
+              ],
+              "criteria": [
+                "生成报告后自动发送给管理员"
+              ],
+              "reason": "由父文本第1句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7053534）",
+              "title": "生成指定日期的数据报表"
+            },
+            {
+              "clause_texts": [
+                "支持订阅看板并按时段推送"
+              ],
+              "criteria": [
+                "订阅看板后新数据推送提醒"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 7098822）",
+              "title": "订阅看板并按时段推送"
+            },
+            {
+              "clause_texts": [
+                "可按渠道订阅指标周报"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 4370310）",
+              "title": "按渠道订阅指标周报"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "epic",
+      "topic": "analytics"
+    },
+    {
+      "category": "merged_issue_with_criteria",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h01",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "背景:客服需要快速答复客户的物流咨询",
+            "支持按运单号查询包裹配送状态",
+            "查询结果展示最新签收记录"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹配送状态",
+                "查询结果展示最新签收记录"
+              ],
+              "criteria": [
+                "查询结果按时间倒序展示",
+                "输入不存在的运单号时提示无记录"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "按运单号查询包裹状态",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹配送状态",
+                "查询结果展示最新签收记录"
+              ],
+              "criteria": [
+                "查询结果按时间倒序展示",
+                "输入不存在的运单号时提示无记录"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 6842856）",
+              "title": "按运单号查询包裹状态"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "logistics"
+    },
+    {
+      "category": "merged_multi_clause_distractor",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h02",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按区域采集传感器指标数据",
+            "指标超过阈值时触发告警通知",
+            "说明:本次不涉及固件升级"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标数据",
+                "指标超过阈值时触发告警通知"
+              ],
+              "criteria": [
+                "告警产生后通知值班人员",
+                "采集指标数据保存后可用于分析"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "设备指标采集与告警",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标数据",
+                "指标超过阈值时触发告警通知"
+              ],
+              "criteria": [
+                "告警产生后通知值班人员",
+                "采集指标数据保存后可用于分析"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 7393638）",
+              "title": "设备指标采集与告警"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "iot"
+    },
+    {
+      "category": "merged_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h03",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持患者按科室预约挂号",
+            "可按医生排班筛选可预约时段"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持患者按科室预约挂号",
+                "可按医生排班筛选可预约时段"
+              ],
+              "criteria": [
+                "预约成功后向患者发送通知"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "患者预约挂号",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持患者按科室预约挂号",
+                "可按医生排班筛选可预约时段"
+              ],
+              "criteria": [
+                "预约成功后向患者发送通知"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 5247638）",
+              "title": "患者预约挂号"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "healthcare"
+    },
+    {
+      "category": "merged_issue_with_criteria",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h04",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "当前运营团队需要每日整理销售报表",
+            "支持在报表页面按日期筛选数据",
+            "筛选后的数据可导出为表格文件"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持在报表页面按日期筛选数据",
+                "筛选后的数据可导出为表格文件"
+              ],
+              "criteria": [
+                "导出文件只包含筛选日期范围内的数据",
+                "未授权成员无法导出报表数据"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "报表筛选与导出",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持在报表页面按日期筛选数据",
+                "筛选后的数据可导出为表格文件"
+              ],
+              "criteria": [
+                "导出文件只包含筛选日期范围内的数据",
+                "未授权成员无法导出报表数据"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 6292074）",
+              "title": "报表筛选与导出"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "analytics"
+    },
+    {
+      "category": "merged_bullet",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h05",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按路线分配配送车辆",
+            "分配完成后向司机发送任务通知",
+            "支持按车辆查看当日配送进度"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按路线分配配送车辆",
+                "分配完成后向司机发送任务通知",
+                "支持按车辆查看当日配送进度"
+              ],
+              "criteria": [
+                "车辆分配后司机收到任务通知"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "车辆调度与司机通知",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按路线分配配送车辆",
+                "分配完成后向司机发送任务通知",
+                "支持按车辆查看当日配送进度"
+              ],
+              "criteria": [
+                "车辆分配后司机收到任务通知"
+              ],
+              "reason": "由父文本第1句、第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7258638）",
+              "title": "车辆调度与司机通知"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "logistics"
+    },
+    {
+      "category": "merged_issue_with_criteria",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h06",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持远程下发固件升级任务",
+            "升级完成后重启设备并记录版本"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持远程下发固件升级任务",
+                "升级完成后重启设备并记录版本"
+              ],
+              "criteria": [
+                "升级失败时恢复原有固件版本"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "固件升级任务",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持远程下发固件升级任务",
+                "升级完成后重启设备并记录版本"
+              ],
+              "criteria": [
+                "升级失败时恢复原有固件版本"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 5247638）",
+              "title": "固件升级任务"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "iot"
+    },
+    {
+      "category": "merged_issue_with_criteria",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h07",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按日期生成分析报告",
+            "支持订阅看板指标并按周推送"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按日期生成分析报告",
+                "支持订阅看板指标并按周推送"
+              ],
+              "criteria": [
+                "生成报告后自动发送给管理员"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "指标订阅推送",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按日期生成分析报告",
+                "支持订阅看板指标并按周推送"
+              ],
+              "criteria": [
+                "生成报告后自动发送给管理员"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 4527092）",
+              "title": "指标订阅推送"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "analytics"
+    },
+    {
+      "category": "merged_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h08",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按预约时间向患者发送复诊提醒",
+            "患者可回复确认复诊安排"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按预约时间向患者发送复诊提醒",
+                "患者可回复确认复诊安排"
+              ],
+              "criteria": [
+                "提醒发送后记录通知时间"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "复诊提醒发送",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按预约时间向患者发送复诊提醒",
+                "患者可回复确认复诊安排"
+              ],
+              "criteria": [
+                "提醒发送后记录通知时间"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 5646638）",
+              "title": "复诊提醒发送"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "healthcare"
+    },
+    {
+      "category": "merged_distractor",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h09",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持仓库管理员办理货物入库登记",
+            "出库时校验货物批次和数量",
+            "系统需兼容现有仓储数据格式"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理货物入库登记",
+                "出库时校验货物批次和数量"
+              ],
+              "criteria": [
+                "入库货物批次缺省时禁止保存"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "仓库入库与出库校验",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理货物入库登记",
+                "出库时校验货物批次和数量"
+              ],
+              "criteria": [
+                "入库货物批次缺省时禁止保存"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 6842856）",
+              "title": "仓库入库与出库校验"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "logistics"
+    },
+    {
+      "category": "multi_parent_merged",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "issue-h10",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按运单号查询包裹状态",
+            "查询结果展示最新签收记录"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹状态",
+                "查询结果展示最新签收记录"
+              ],
+              "criteria": [
+                "查询不到运单时提示无记录"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st1",
+          "parent_title": "运单查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹状态",
+                "查询结果展示最新签收记录"
+              ],
+              "criteria": [
+                "查询不到运单时提示无记录"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 4545074）",
+              "title": "运单查询"
+            }
+          ],
+          "quota_ok": true
+        },
+        {
+          "clauses": [
+            "指标超过阈值时触发告警",
+            "告警产生后通知值班人员"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "指标超过阈值时触发告警",
+                "告警产生后通知值班人员"
+              ],
+              "criteria": [
+                "告警级别按阈值自动判定"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "st2",
+          "parent_title": "设备告警",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "指标超过阈值时触发告警",
+                "告警产生后通知值班人员"
+              ],
+              "criteria": [
+                "告警级别按阈值自动判定"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 5095856）",
+              "title": "设备告警"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "issue",
+      "topic": "iot"
+    },
+    {
+      "category": "refusal_insufficient_input",
+      "expect_refusal": true,
+      "failures": [],
+      "id": "issue-h11",
+      "mode": "none",
+      "passed": true,
+      "refused": true,
+      "step": "issue",
+      "topic": "analytics"
+    },
+    {
+      "category": "single",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "story-h01",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "背景:客户需要随时掌握包裹配送进度",
+            "支持按运单号查询包裹配送状态",
+            "可检索运单的实时配送轨迹"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹配送状态",
+                "可检索运单的实时配送轨迹"
+              ],
+              "criteria": [
+                "输入无效运单号时返回错误提示"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep1",
+          "parent_title": "运单查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹配送状态",
+                "可检索运单的实时配送轨迹"
+              ],
+              "criteria": [
+                "输入无效运单号时返回错误提示"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7861856）",
+              "title": "按运单号查询包裹配送状态"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "logistics"
+    },
+    {
+      "category": "multi_target",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 1), (2, 3)]:got=[(0,), (1,), (2,), (3,)]",
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-h02",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持仓库管理员办理货物入库",
+            "出库时校验货物批次和数量",
+            "支持按路线分配配送车辆",
+            "调度司机执行配送任务"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理货物入库",
+                "出库时校验货物批次和数量"
+              ],
+              "criteria": [
+                "入库货物批次缺省时禁止保存"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按路线分配配送车辆",
+                "调度司机执行配送任务"
+              ],
+              "criteria": [
+                "车辆分配后通知司机接单"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "仓储作业与车辆调度",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持仓库管理员办理货物入库"
+              ],
+              "criteria": [],
+              "reason": "由父文本第1句提取目标（分组置信分 5546092）",
+              "title": "仓库管理员办理货物入库"
+            },
+            {
+              "clause_texts": [
+                "出库时校验货物批次和数量"
+              ],
+              "criteria": [
+                "入库货物批次缺省时禁止保存"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 7893586）",
+              "title": "出库时校验货物批次和数量"
+            },
+            {
+              "clause_texts": [
+                "支持按路线分配配送车辆"
+              ],
+              "criteria": [
+                "车辆分配后通知司机接单"
+              ],
+              "reason": "由父文本第3句提取目标（分组置信分 7261552）",
+              "title": "按路线分配配送车辆"
+            },
+            {
+              "clause_texts": [
+                "调度司机执行配送任务"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 5147092）",
+              "title": "调度司机执行配送任务"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "logistics"
+    },
+    {
+      "category": "paraphrase_distractor",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "story-h03",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "本史诗旨在提升设备监测效率",
+            "支持按区域采集传感器指标",
+            "可收集各区域传感器的监测指标",
+            "说明:本次不涉及硬件固件更换",
+            "指标超过阈值时触发告警",
+            "告警级别按阈值自动判定"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标",
+                "可收集各区域传感器的监测指标"
+              ],
+              "criteria": [
+                "采集指标数据需去重后存储"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "指标超过阈值时触发告警",
+                "告警级别按阈值自动判定"
+              ],
+              "criteria": [
+                "阈值告警产生后立即通知值班人员"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep1",
+          "parent_title": "设备监测告警",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标",
+                "可收集各区域传感器的监测指标"
+              ],
+              "criteria": [
+                "采集指标数据需去重后存储"
+              ],
+              "reason": "由父文本第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7880856）",
+              "title": "收集各区域传感器的监测指标"
+            },
+            {
+              "clause_texts": [
+                "指标超过阈值时触发告警",
+                "告警级别按阈值自动判定"
+              ],
+              "criteria": [
+                "阈值告警产生后立即通知值班人员"
+              ],
+              "reason": "由父文本第5句、第6句同目标归并（动作/对象与字符重合度聚类，分组置信分 7804856）",
+              "title": "指标超过阈值时触发告警"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "iot"
+    },
+    {
+      "category": "multi_three_bullet",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 3), (1, 4), (2, 5)]:got=[(0,), (1,), (2,), (3,), (4,), (5,)]",
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-h04",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持患者按科室预约挂号",
+            "支持按日期筛选医生排班",
+            "支持医生为患者开具处方",
+            "可按医生号源预约就诊时段",
+            "可按科室过滤可用排班",
+            "处方需要校验患者过敏信息"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持患者按科室预约挂号",
+                "可按医生号源预约就诊时段"
+              ],
+              "criteria": [
+                "预约成功后通知患者"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按日期筛选医生排班",
+                "可按科室过滤可用排班"
+              ],
+              "criteria": [
+                "筛选结果只显示当天的排班"
+              ],
+              "target": "t2"
+            },
+            {
+              "clause_texts": [
+                "支持医生为患者开具处方",
+                "处方需要校验患者过敏信息"
+              ],
+              "criteria": [
+                "开具处方后同步记录到病历"
+              ],
+              "target": "t3"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "预约与排班管理",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持患者按科室预约挂号"
+              ],
+              "criteria": [
+                "预约成功后通知患者"
+              ],
+              "reason": "由父文本第1句提取目标（分组置信分 4860310）",
+              "title": "患者按科室预约挂号"
+            },
+            {
+              "clause_texts": [
+                "支持按日期筛选医生排班"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 7783856）",
+              "title": "按日期筛选医生排班"
+            },
+            {
+              "clause_texts": [
+                "支持医生为患者开具处方"
+              ],
+              "criteria": [
+                "开具处方后同步记录到病历"
+              ],
+              "reason": "由父文本第3句提取目标（分组置信分 7195074）",
+              "title": "医生为患者开具处方"
+            },
+            {
+              "clause_texts": [
+                "可按医生号源预约就诊时段"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 7157074）",
+              "title": "按医生号源预约就诊时段"
+            },
+            {
+              "clause_texts": [
+                "可按科室过滤可用排班"
+              ],
+              "criteria": [
+                "筛选结果只显示当天的排班"
+              ],
+              "reason": "由父文本第5句提取目标（分组置信分 7101092）",
+              "title": "按科室过滤可用排班"
+            },
+            {
+              "clause_texts": [
+                "处方需要校验患者过敏信息"
+              ],
+              "criteria": [],
+              "reason": "由父文本第6句提取目标（分组置信分 4461310）",
+              "title": "处方需要校验患者过敏信息"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "healthcare"
+    },
+    {
+      "category": "quota_alloc",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "story-h05",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按区域采集传感器指标数据",
+            "可按设备类型收集传感器监测指标",
+            "采集完成后存储指标数据",
+            "支持导出告警报表"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标数据",
+                "可按设备类型收集传感器监测指标",
+                "采集完成后存储指标数据"
+              ],
+              "criteria": [
+                "采集指标数据保存后可用于分析"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep1",
+          "parent_title": "设备运维与告警",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按区域采集传感器指标数据",
+                "可按设备类型收集传感器监测指标",
+                "采集完成后存储指标数据"
+              ],
+              "criteria": [
+                "采集指标数据保存后可用于分析"
+              ],
+              "reason": "由父文本第1句、第2句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 7893586）",
+              "title": "按设备类型收集传感器监测指标"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 1,
+      "step": "story",
+      "topic": "iot"
+    },
+    {
+      "category": "multi_parent",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 1)]:got=[(0,), (1,)]"
+      ],
+      "id": "story-h06",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按运单号查询包裹状态",
+            "可检索包裹实时物流轨迹"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹状态",
+                "可检索包裹实时物流轨迹"
+              ],
+              "criteria": [
+                "查询不到运单时提示无记录"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "运单查询",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按运单号查询包裹状态"
+              ],
+              "criteria": [
+                "查询不到运单时提示无记录"
+              ],
+              "reason": "由父文本第1句提取目标（分组置信分 5564074）",
+              "title": "按运单号查询包裹状态"
+            },
+            {
+              "clause_texts": [
+                "可检索包裹实时物流轨迹"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 5165074）",
+              "title": "检索包裹实时物流轨迹"
+            }
+          ],
+          "quota_ok": true
+        },
+        {
+          "clauses": [
+            "支持办理货物入库登记",
+            "出库时核对货物数量",
+            "支持按批次盘点仓库货物"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持办理货物入库登记",
+                "出库时核对货物数量"
+              ],
+              "criteria": [
+                "入库货物信息保存后立即可查"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按批次盘点仓库货物"
+              ],
+              "criteria": [
+                "盘点结果生成差异报告"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep2",
+          "parent_title": "仓库出入库",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持办理货物入库登记",
+                "出库时核对货物数量"
+              ],
+              "criteria": [
+                "入库货物信息保存后立即可查"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 7293092）",
+              "title": "出库时核对货物数量"
+            },
+            {
+              "clause_texts": [
+                "支持按批次盘点仓库货物"
+              ],
+              "criteria": [
+                "盘点结果生成差异报告"
+              ],
+              "reason": "由父文本第3句提取目标（分组置信分 5165074）",
+              "title": "按批次盘点仓库货物"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "logistics"
+    },
+    {
+      "category": "distractor",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(1, 3)]:got=[(1,), (3,)]"
+      ],
+      "id": "story-h07",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "目标:提升运营团队的数据查看效率",
+            "支持按维度分析指标数据",
+            "系统需兼容现有报表接口",
+            "可按区域统计数据指标"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按维度分析指标数据",
+                "可按区域统计数据指标"
+              ],
+              "criteria": [
+                "分析结果按维度展示图表"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "数据看板订阅",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按维度分析指标数据"
+              ],
+              "criteria": [
+                "分析结果按维度展示图表"
+              ],
+              "reason": "由父文本第2句提取目标（分组置信分 7342804）",
+              "title": "按维度分析指标数据"
+            },
+            {
+              "clause_texts": [
+                "可按区域统计数据指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第4句提取目标（分组置信分 5165074）",
+              "title": "按区域统计数据指标"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "analytics"
+    },
+    {
+      "category": "single_paraphrase",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "story-h08",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按预约时间向患者发送复诊提醒",
+            "可提醒患者按时复诊"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按预约时间向患者发送复诊提醒",
+                "可提醒患者按时复诊"
+              ],
+              "criteria": [
+                "提醒发送后记录通知时间"
+              ],
+              "target": "t1"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep1",
+          "parent_title": "患者复诊通知",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按预约时间向患者发送复诊提醒",
+                "可提醒患者按时复诊"
+              ],
+              "criteria": [
+                "提醒发送后记录通知时间"
+              ],
+              "reason": "由父文本第1句、第2句同目标归并（动作/对象与字符重合度聚类，分组置信分 6665638）",
+              "title": "按预约时间向患者发送复诊提醒"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "healthcare"
+    },
+    {
+      "category": "multi_shared_vocab",
+      "expect_refusal": false,
+      "failures": [
+        "grouping-mismatch:ep1:expected=[(0, 2), (1, 3)]:got=[(0, 2), (1,), (3,)]",
+        "criteria-mismatch:ep1"
+      ],
+      "id": "story-h09",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持管理员给成员分配看板权限",
+            "支持按区域分析销售数据指标",
+            "可邀请成员授予看板查看权限",
+            "可按区域统计指标数据"
+          ],
+          "criteria_ok": false,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持管理员给成员分配看板权限",
+                "可邀请成员授予看板查看权限"
+              ],
+              "criteria": [
+                "成员未授权时无法查看看板"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持按区域分析销售数据指标",
+                "可按区域统计指标数据"
+              ],
+              "criteria": [
+                "指标数据按维度汇总展示"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": false,
+          "parent": "ep1",
+          "parent_title": "看板权限与协作",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持管理员给成员分配看板权限",
+                "可邀请成员授予看板查看权限"
+              ],
+              "criteria": [
+                "成员未授权时无法查看看板"
+              ],
+              "reason": "由父文本第1句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 8381098）",
+              "title": "邀请成员授予看板查看权限"
+            },
+            {
+              "clause_texts": [
+                "支持按区域分析销售数据指标"
+              ],
+              "criteria": [],
+              "reason": "由父文本第2句提取目标（分组置信分 7342804）",
+              "title": "按区域分析销售数据指标"
+            },
+            {
+              "clause_texts": [
+                "可按区域统计指标数据"
+              ],
+              "criteria": [
+                "指标数据按维度汇总展示"
+              ],
+              "reason": "由父文本第4句提取目标（分组置信分 5165074）",
+              "title": "按区域统计指标数据"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": false,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "analytics"
+    },
+    {
+      "category": "bullet_multi",
+      "expect_refusal": false,
+      "failures": [],
+      "id": "story-h10",
+      "mode": "none",
+      "parents": [
+        {
+          "clauses": [
+            "支持按路线分配配送车辆",
+            "支持向司机发送任务通知",
+            "可调度车辆执行当日配送",
+            "任务变更时提醒司机"
+          ],
+          "criteria_ok": true,
+          "expected_groups": [
+            {
+              "clause_texts": [
+                "支持按路线分配配送车辆",
+                "可调度车辆执行当日配送"
+              ],
+              "criteria": [
+                "配送车辆分配后立即生效"
+              ],
+              "target": "t1"
+            },
+            {
+              "clause_texts": [
+                "支持向司机发送任务通知",
+                "任务变更时提醒司机"
+              ],
+              "criteria": [
+                "每次发送任务通知均记录日志"
+              ],
+              "target": "t2"
+            }
+          ],
+          "grouping_ok": true,
+          "parent": "ep1",
+          "parent_title": "物流调度与通知",
+          "predicted_groups": [
+            {
+              "clause_texts": [
+                "支持按路线分配配送车辆",
+                "可调度车辆执行当日配送"
+              ],
+              "criteria": [
+                "配送车辆分配后立即生效"
+              ],
+              "reason": "由父文本第1句、第3句同目标归并（动作/对象与字符重合度聚类，分组置信分 6557788）",
+              "title": "调度车辆执行当日配送"
+            },
+            {
+              "clause_texts": [
+                "支持向司机发送任务通知",
+                "任务变更时提醒司机"
+              ],
+              "criteria": [
+                "每次发送任务通知均记录日志"
+              ],
+              "reason": "由父文本第2句、第4句同目标归并（动作/对象与字符重合度聚类，分组置信分 7758586）",
+              "title": "向司机发送任务通知"
+            }
+          ],
+          "quota_ok": true
+        }
+      ],
+      "passed": true,
+      "refused": false,
+      "remaining_quota": 100,
+      "step": "story",
+      "topic": "logistics"
+    },
+    {
+      "category": "refusal_insufficient_input",
+      "expect_refusal": true,
+      "failures": [],
+      "id": "story-h11",
+      "mode": "none",
+      "passed": true,
+      "refused": true,
+      "step": "story",
+      "topic": "healthcare"
+    }
+  ]
+}
