@@ -244,7 +244,62 @@
     "call_template": "Versão do modelo",
     "call_agent": "Agente vinculado",
     "call_generation": "Geração da configuração",
-    "reselect_staged": "O perfil selecionado será usado na próxima nova tentativa ou geração desta camada."
+    "reselect_staged": "O perfil selecionado será usado na próxima nova tentativa ou geração desta camada.",
+    "attempt_cancelled": "Cancelada",
+    "attempt_superseded": "Substituída",
+    "call_refreshing": "Atualizando...",
+    "call_rejection": "Motivo da rejeição",
+    "call_discard": "Motivo do descarte",
+    "call_template_digest": "Resumo do template",
+    "call_policy_rev": "Versão da política",
+    "call_deadline": "Prazo",
+    "call_usage": "Uso de tokens",
+    "call_usage_value": "{{input}} de entrada / {{output}} de saída",
+    "call_duration": "Duração",
+    "call_duration_value": "{{ms}} ms",
+    "call_events": "Eventos da chamada",
+    "call_events_empty": "Nenhum evento de chamada registrado ainda.",
+    "call_load_error": "Não foi possível carregar os detalhes da chamada.",
+    "reselect_hint": "Escolha outro perfil de modelo na lista de camadas acima e tente novamente esta camada.",
+    "manual_entry_title": "Fallback manual",
+    "manual_entry_hint": "Troque esta camada para preenchimento manual. Nada é enviado ao provedor do modelo.",
+    "event_nodes": "{{count}} nós",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "A tentativa já havia terminado, então o resultado tardio foi rejeitado.",
+      "ATTEMPT_TIMED_OUT": "A tentativa expirou, então o resultado tardio foi rejeitado.",
+      "ATTEMPT_CANCELLED": "A tentativa foi cancelada.",
+      "ATTEMPT_SUPERSEDED": "A tentativa foi substituída por uma mais recente.",
+      "IDENTITY_MISMATCH": "O resultado não correspondia à identidade da tentativa e foi rejeitado.",
+      "ATTEMPT_MISMATCH": "A tarefa não correspondia à tentativa e foi rejeitada.",
+      "SCOPE_MISMATCH": "O escopo da tarefa não correspondia ao lote e foi rejeitado.",
+      "BATCH_MISSING": "O lote não existe mais.",
+      "ATTEMPT_NOT_FOUND": "Tentativa não encontrada.",
+      "EXTERNAL_JOB": "Um worker local recusou uma tarefa externa; nada foi enviado.",
+      "EXTERNAL_ATTEMPT": "Um worker local recusou uma tentativa externa; nada foi enviado.",
+      "SPLIT_LLM_UNAVAILABLE": "A geração com modelo externo está indisponível. Verifique a configuração do workspace e tente novamente."
+    },
+    "discard": {
+      "dropped_duplicate": "Resultado duplicado descartado",
+      "dropped_late": "Resultado tardio descartado",
+      "dropped_cancelled": "Resultado descartado após cancelamento",
+      "dropped_superseded": "Resultado de tentativa substituída descartado",
+      "dropped_mismatch": "Resultado descartado por escopo ou identidade divergente",
+      "dropped_stale": "Resultado obsoleto descartado"
+    },
+    "event": {
+      "layer_dispatched": "Enviado",
+      "layer_saved": "Salvo",
+      "layer_retried": "Repetido",
+      "layer_failed": "Falhou",
+      "layer_timeout": "Tempo esgotado",
+      "layer_result_dropped": "Resultado descartado"
+    },
+    "result": {
+      "success": "Sucesso",
+      "failed": "Falhou",
+      "denied": "Negado"
+    },
+    "call_refresh": "Atualizar detalhes da chamada"
   },
   "offline": {
     "title": "Você está offline",
@@ -431,5 +486,8 @@
   "step_profile_manual": "Preenchimento manual (nenhum perfil é enviado)",
   "step_profile_unavailable": "O perfil desta etapa não é mais elegível. Atualize as opções e escolha um perfil ou continue manualmente.",
   "start_external_unavailable": "A geração externa está indisponível até que as opções sejam carregadas com a configuração atual. Continue manualmente ou atualize.",
-  "step_profile_generation_changed": "A configuração mudou (geração {{current}} para {{latest}}). Escolha um perfil e tente novamente para usar a geração atual."
+  "step_profile_generation_changed": "A configuração mudou (geração {{current}} para {{latest}}). Escolha um perfil e tente novamente para usar a geração atual.",
+  "step_profile_locked": "O perfil só pode ser alterado em uma camada não executada ou cuja última tentativa falhou.",
+  "server_update_notice": "O lote mudou em outro lugar enquanto você editava. Suas edições foram mantidas; compare antes de salvar.",
+  "server_update_compare": "Comparar e atualizar"
 }

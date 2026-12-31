@@ -9,6 +9,8 @@ import { COLLAB_API_BASE, collabQuery, createIdempotencyKey } from "../t08/api";
 import { SplitError, toSplitError } from "./errors";
 import {
   parseSplitBatch,
+  parseSplitCallDetail,
+  parseSplitCallList,
   parseSplitOptions,
   parseSplitPolicy,
   parseSplitRetryEvent,
@@ -16,6 +18,8 @@ import {
   wireSplitStepsForExecutor,
   type SplitBatch,
   type SplitBindingInput,
+  type SplitCallDetail,
+  type SplitCallList,
   type SplitExecutor,
   type SplitNode,
   type SplitOptions,
@@ -93,6 +97,15 @@ export interface SplitClient {
   cancel(id: string, options?: SplitBatchWriteOptions): Promise<SplitBatch>;
   confirm(id: string, input: SplitConfirmInput, options?: SplitBatchWriteOptions): Promise<SplitBatch>;
   getTrace(params: SplitTraceParams): Promise<SplitTrace>;
+  listBatchCalls(
+    batchId: string,
+    options?: { scope?: SplitScopeQuery | null },
+  ): Promise<SplitCallList>;
+  getBatchCall(
+    batchId: string,
+    callRef: string,
+    options?: { scope?: SplitScopeQuery | null },
+  ): Promise<SplitCallDetail>;
   getPolicy(templateId: string): Promise<SplitPolicyRecord>;
   putPolicy(
     templateId: string,
@@ -310,6 +323,34 @@ export function createSplitClient(http: SplitHttpClient): SplitClient {
         limit: params.limit ?? undefined,
       });
       return requestJson(query, undefined, parseSplitTrace, "GET /split/trace");
+    },
+
+    async listBatchCalls(
+      batchId: string,
+      options: { scope?: SplitScopeQuery | null } = {},
+    ): Promise<SplitCallList> {
+      const query = withQuery(
+        `${base}/batches/${encodeURIComponent(batchId)}/calls`,
+        scopeQuery(options.scope),
+      );
+      return requestJson(query, undefined, parseSplitCallList, "GET /split/batches/{id}/calls");
+    },
+
+    async getBatchCall(
+      batchId: string,
+      callRef: string,
+      options: { scope?: SplitScopeQuery | null } = {},
+    ): Promise<SplitCallDetail> {
+      const query = withQuery(
+        `${base}/batches/${encodeURIComponent(batchId)}/calls/${encodeURIComponent(callRef)}`,
+        scopeQuery(options.scope),
+      );
+      return requestJson(
+        query,
+        undefined,
+        parseSplitCallDetail,
+        "GET /split/batches/{id}/calls/{callRef}",
+      );
     },
 
     async getPolicy(templateId: string): Promise<SplitPolicyRecord> {

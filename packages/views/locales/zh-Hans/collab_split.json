@@ -244,7 +244,62 @@
     "call_template": "模板版本",
     "call_agent": "绑定归属",
     "call_generation": "配置代次",
-    "reselect_staged": "重新选择的档案将在该层下次重试或生成时使用。"
+    "reselect_staged": "重新选择的档案将在该层下次重试或生成时使用。",
+    "attempt_cancelled": "已取消",
+    "attempt_superseded": "已被取代",
+    "call_refreshing": "刷新中...",
+    "call_rejection": "拒绝原因",
+    "call_discard": "丢弃原因",
+    "call_template_digest": "模板摘要",
+    "call_policy_rev": "策略版本",
+    "call_deadline": "截止时间",
+    "call_usage": "Token 用量",
+    "call_usage_value": "输入 {{input}} / 输出 {{output}} tokens",
+    "call_duration": "耗时",
+    "call_duration_value": "{{ms}} 毫秒",
+    "call_events": "调用事件",
+    "call_events_empty": "暂无调用事件记录。",
+    "call_load_error": "无法加载调用详情。",
+    "reselect_hint": "请在上方图层列表中选择其他模型档案，然后重试本层。",
+    "manual_entry_title": "手工兜底",
+    "manual_entry_hint": "将本层切换为手工预填，不会向模型服务发送任何内容。",
+    "event_nodes": "{{count}} 个节点",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "该尝试已结束，迟到的结果已被拒绝。",
+      "ATTEMPT_TIMED_OUT": "该尝试已超时，迟到的结果已被拒绝。",
+      "ATTEMPT_CANCELLED": "该尝试已取消。",
+      "ATTEMPT_SUPERSEDED": "该尝试已被新的尝试取代。",
+      "IDENTITY_MISMATCH": "结果与尝试身份不匹配，已被拒绝。",
+      "ATTEMPT_MISMATCH": "作业与尝试不匹配，已被拒绝。",
+      "SCOPE_MISMATCH": "作业作用域与批次不匹配，已被拒绝。",
+      "BATCH_MISSING": "批次已不存在。",
+      "ATTEMPT_NOT_FOUND": "未找到该尝试。",
+      "EXTERNAL_JOB": "本地 worker 拒绝了外部作业，未发送任何内容。",
+      "EXTERNAL_ATTEMPT": "本地 worker 拒绝了外部尝试，未发送任何内容。",
+      "SPLIT_LLM_UNAVAILABLE": "外部模型生成不可用。请检查工作区配置后重试。"
+    },
+    "discard": {
+      "dropped_duplicate": "已丢弃重复结果",
+      "dropped_late": "已丢弃迟到结果",
+      "dropped_cancelled": "已丢弃取消后的结果",
+      "dropped_superseded": "已丢弃被取代尝试的结果",
+      "dropped_mismatch": "已丢弃作用域或身份不匹配的结果",
+      "dropped_stale": "已丢弃过期结果"
+    },
+    "event": {
+      "layer_dispatched": "已派发",
+      "layer_saved": "已保存",
+      "layer_retried": "已重试",
+      "layer_failed": "失败",
+      "layer_timeout": "超时",
+      "layer_result_dropped": "结果已丢弃"
+    },
+    "result": {
+      "success": "成功",
+      "failed": "失败",
+      "denied": "已拒绝"
+    },
+    "call_refresh": "刷新调用详情"
   },
   "offline": {
     "title": "当前处于断网状态",
@@ -431,5 +486,8 @@
   "step_profile_manual": "手工预填（不发送档案）",
   "step_profile_unavailable": "该步骤的档案已不可用。请刷新选项并重新选择档案，或改为手工继续。",
   "start_external_unavailable": "外部生成当前不可用，请等待选项加载到最新配置，或改为手工继续。",
-  "step_profile_generation_changed": "配置已变更（代次 {{current}} 至 {{latest}}）。请重新选择档案并重试，以使用当前代次。"
+  "step_profile_generation_changed": "配置已变更（代次 {{current}} 至 {{latest}}）。请重新选择档案并重试，以使用当前代次。",
+  "step_profile_locked": "仅未执行或最新一次尝试失败的图层可以更换模型档案。",
+  "server_update_notice": "你编辑期间批次已在其他位置更新。你的修改已保留，请先对比再保存。",
+  "server_update_compare": "对比并刷新"
 }

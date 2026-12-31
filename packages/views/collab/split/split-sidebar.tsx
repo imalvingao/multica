@@ -51,6 +51,7 @@ import {
   splitContextKey,
   splitErrorCode,
   splitKeys,
+  splitLatestAttempt,
   splitLatestFailedAttempt,
   splitStepIsManual,
   splitStepsPausedAt,
@@ -63,12 +64,15 @@ import {
   useGenerateSplit,
   useSaveSplitTree,
   useSplitBatch,
+  useSplitBatchCalls,
   useSplitOptions,
   validateSplitTree,
   type SplitAttempt,
   type SplitBatch,
   type SplitBatchCreateInput,
   type SplitBindingInput,
+  type SplitCallDetail,
+  type SplitCallList,
   type SplitEditableNode,
   type SplitKind,
   type SplitOfflineDraft,
@@ -94,10 +98,15 @@ import {
   SplitOfflineRestoredNotice,
 } from "./offline-recovery";
 import {
+  formatSplitTime,
   kindLabel,
   sourceLabel,
   SplitErrorAlert,
   SplitSection,
+  splitCallDiscardMessage,
+  splitCallEventMessage,
+  splitCallReasonMessage,
+  splitCallResultMessage,
   splitErrorMessage,
   splitGenerationErrorMessage,
   useSplitT,
@@ -287,6 +296,11 @@ export function SplitSidebarPanel({
     Record<string, { profile_id: string; agent_id: string }>
   >({});
   const [selectedCallKey, setSelectedCallKey] = React.useState<string | null>(null);
+  const [serverUpdateNotice, setServerUpdateNotice] = React.useState(false);
+  const [callRefreshPending, setCallRefreshPending] = React.useState(false);
+  const [callRefreshError, setCallRefreshError] = React.useState<unknown>(null);
+  const appliedServerRef = React.useRef<{ batchId: string; hash: string } | null>(null);
+  const callsSignatureRef = React.useRef("");
   const stepChoicesKeyRef = React.useRef("");
   const confirmKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
   const contextRef = React.useRef(context);
@@ -304,6 +318,11 @@ export function SplitSidebarPanel({
     setOldDraftKept(null);
     setRebindProfiles({});
     setSelectedCallKey(null);
+    setServerUpdateNotice(false);
+    setCallRefreshError(null);
+    setCallRefreshPending(false);
+    appliedServerRef.current = null;
+    callsSignatureRef.current = "";
   }, [batchIdProp]);
 
   const optionsQuery = useSplitOptions(context, source.kind, source.id, { existingPrimaryId });
@@ -317,6 +336,35 @@ export function SplitSidebarPanel({
     : options?.executor === "external";
   const externalOptionsReady =
     !externalMode || (typeof options?.generation === "number" && options.generation >= 1);
+  const callAttempts = (batch?.attempts ?? []).filter((attempt) => !!attempt.call_id);
+  const hasCallAttempts = callAttempts.length > 0;
+  const callsQuery = useSplitBatchCalls(context, batch?.id ?? "", {
+    enabled: externalMode && !!batch && hasCallAttempts,
+  });
+  const callDetails = callsQuery.data?.calls ?? [];
+  const callsSignature = batch && hasCallAttempts
+    ? `${batch.id}:${batch.rev}:${batch.status}:${batch.attempts
+        .map(
+          (attempt) =>
+            `${attempt.step}-${attempt.attempt}-${attempt.status}-${attempt.error_code ?? ""}-${attempt.call_id ?? ""}`,
+        )
+        .join(",")}`
+    : "";
+  // Refresh the call-detail list when a batch poll reports new attempt state,
+  // without firing a duplicate request on the initial mount.
+  React.useEffect(() => {
+    if (!callsSignature) {
+      callsSignatureRef.current = "";
+      return;
+    }
+    if (callsSignatureRef.current && callsSignatureRef.current !== callsSignature && batch) {
+      void queryClient.invalidateQueries({
+        queryKey: splitKeys.calls(contextRef.current, batch.id),
+      });
+    }
+    callsSignatureRef.current = callsSignature;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callsSignature]);
 
   const solutionLock = React.useMemo(
     () =>
@@ -413,14 +461,37 @@ export function SplitSidebarPanel({
     [batch?.steps, startSteps],
   );
   const resetKey = batch
-    ? `${batch.id}:${batch.rev}:${batch.status}:${batch.nodes.length}`
+    ? `${batch.id}:${batch.rev}:${batch.status}:${batch.nodes.length}:${batch.tree_hash}`
     : "none";
 
   // Sync the editable tree with each newly persisted server revision. Local
-  // edits keep the same reset key, so they are never wiped by polling.
+  // edits keep the same reset key, so they are never wiped by polling. When the
+  // server revision moves while the editor holds unsynced edits (concurrent
+  // edits, late generation results), the local tree wins and the user compares
+  // before anything is written back.
   React.useEffect(() => {
     if (!batch) return;
     const editable = toEditableNodes(batch.nodes);
+    const serverHash = hashSplitTree(editable, batch.steps, batch.include_children);
+    const applied = appliedServerRef.current;
+    const localHash = hashSplitTree(treeState.nodes, steps, includeChildren);
+    const localUnsynced =
+      !!applied &&
+      applied.batchId === batch.id &&
+      localHash !== applied.hash &&
+      localHash !== serverHash &&
+      (serverUpdateNotice || !conflictLocal);
+    if (localUnsynced) {
+      setOriginalNodes(editable);
+      setServerUpdateNotice(true);
+      setConflictLocal((current) =>
+        serverUpdateNotice
+          ? { nodes: treeState.nodes, includeChildren, selectedId }
+          : current ?? { nodes: treeState.nodes, includeChildren, selectedId },
+      );
+      setDraft(loadSplitOfflineDraft(contextRef.current, batch.id));
+      return;
+    }
     setOriginalNodes(editable);
     setTreeState(createSplitTreeState(editable));
     setSelectedId((previous) =>
@@ -430,6 +501,8 @@ export function SplitSidebarPanel({
     );
     setIncludeChildren(batch.include_children);
     setDraft(loadSplitOfflineDraft(contextRef.current, batch.id));
+    appliedServerRef.current = { batchId: batch.id, hash: serverHash };
+    setServerUpdateNotice(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
 
@@ -798,6 +871,12 @@ export function SplitSidebarPanel({
 
   async function handleSave() {
     if (!batch) return;
+    // A server revision arrived while local edits were unsynced: compare
+    // first instead of silently overwriting the newer server tree.
+    if (serverUpdateNotice && conflictLocal && !conflictRefreshed) {
+      await handleRefreshConflict();
+      return;
+    }
     setActionError(null);
     setConflictError(null);
     try {
@@ -813,6 +892,7 @@ export function SplitSidebarPanel({
       });
       setConflictLocal(null);
       setConflictRefreshed(false);
+      setServerUpdateNotice(false);
       refreshDraft();
       setRestoredNotice(false);
     } catch (error) {
@@ -825,6 +905,10 @@ export function SplitSidebarPanel({
 
   async function handleConfirm() {
     if (!batch || snapshotConflictPending) return;
+    if (dirty && serverUpdateNotice && conflictLocal && !conflictRefreshed) {
+      await handleRefreshConflict();
+      return;
+    }
     setActionError(null);
     setConflictError(null);
     try {
@@ -1144,11 +1228,28 @@ export function SplitSidebarPanel({
     setConflictRefreshed(false);
     setConflictError(null);
     setActionError(null);
+    setServerUpdateNotice(false);
     setRestoredNotice(false);
     setDiscardedNotice(false);
   }
 
   function handleUseServerConflict() {
+    if (batch) {
+      const editable = toEditableNodes(batch.nodes);
+      setOriginalNodes(editable);
+      setTreeState(createSplitTreeState(editable));
+      setSelectedId(
+        selectedId && editable.some((node) => node.local_id === selectedId)
+          ? selectedId
+          : editable[0]?.local_id ?? null,
+      );
+      setIncludeChildren(batch.include_children);
+      appliedServerRef.current = {
+        batchId: batch.id,
+        hash: hashSplitTree(editable, batch.steps, batch.include_children),
+      };
+      setServerUpdateNotice(false);
+    }
     setConflictLocal(null);
     setConflictRefreshed(false);
     setConflictError(null);
@@ -1194,6 +1295,62 @@ export function SplitSidebarPanel({
         : null)
     : null;
 
+  function callDetailFor(attempt: SplitAttempt | undefined): SplitCallDetail | null {
+    if (!attempt) return null;
+    return (
+      callDetails.find(
+        (call) =>
+          (!!attempt.call_id && call.call_id === attempt.call_id) ||
+          (call.step === attempt.step && call.attempt === attempt.attempt),
+      ) ?? null
+    );
+  }
+
+  const activeCallDetail = callDetailFor(activeCallAttempt);
+  const failedCallDetail = callDetailFor(failedAttempt);
+  const failedRejectionCode =
+    failedCallDetail?.rejection_reason ||
+    failedCallDetail?.reason_code ||
+    failedAttempt?.error_code ||
+    "";
+  const failedDiscardReason = failedCallDetail?.discard_reason || "";
+  const activeCallRef =
+    activeCallDetail?.call_id ||
+    activeCallAttempt?.call_id ||
+    activeCallDetail?.attempt_id ||
+    "";
+
+  async function handleRefreshCallDetail() {
+    if (!batch || !activeCallRef) return;
+    setCallRefreshPending(true);
+    setCallRefreshError(null);
+    try {
+      const fresh = await collabSplitApi.getBatchCall(batch.id, activeCallRef, {
+        tenantId: context.tenantId,
+      });
+      queryClient.setQueryData<SplitCallList>(
+        splitKeys.calls(contextRef.current, batch.id),
+        (current) => {
+          const calls = current?.calls ?? [];
+          const index = calls.findIndex(
+            (call) =>
+              (!!fresh.call_id && call.call_id === fresh.call_id) ||
+              call.step === fresh.step && call.attempt === fresh.attempt,
+          );
+          const nextCalls =
+            index >= 0
+              ? calls.map((call, i) => (i === index ? fresh : call))
+              : [...calls, fresh];
+          return { batch_id: current?.batch_id || batch.id, calls: nextCalls };
+        },
+      );
+    } catch (error) {
+      setCallRefreshError(error);
+    } finally {
+      setCallRefreshPending(false);
+    }
+  }
+
   function externalStepReady(step: SplitStep | undefined): boolean {
     if (!externalMode) return true;
     if (!step || !externalOptionsReady) return false;
@@ -1212,7 +1369,29 @@ export function SplitSidebarPanel({
     if (attempt.status === "pending") return t(($) => $.generate.attempt_pending);
     if (attempt.status === "running") return t(($) => $.generate.attempt_running);
     if (attempt.status === "succeeded") return t(($) => $.generate.attempt_succeeded);
+    if (attempt.status === "cancelled") return t(($) => $.generate.attempt_cancelled);
+    if (attempt.status === "superseded") return t(($) => $.generate.attempt_superseded);
     return t(($) => $.generate.attempt_failed, { code: attempt.error_code || "-" });
+  }
+
+  function callStatusText(call: SplitCallDetail | null, attempt: SplitAttempt): string {
+    const status = call?.status || attempt.status;
+    if (status === "pending") return t(($) => $.generate.attempt_pending);
+    if (status === "running") return t(($) => $.generate.attempt_running);
+    if (status === "succeeded") return t(($) => $.generate.attempt_succeeded);
+    if (status === "cancelled") return t(($) => $.generate.attempt_cancelled);
+    if (status === "superseded") return t(($) => $.generate.attempt_superseded);
+    return t(($) => $.generate.attempt_failed, {
+      code: call?.error_code || attempt.error_code || "-",
+    });
+  }
+
+  function callErrorText(call: SplitCallDetail | null, attempt: SplitAttempt | undefined): string {
+    const code = call?.error_code || attempt?.error_code || "";
+    if (code) return splitGenerationErrorMessage(t, code);
+    const reason = call?.rejection_reason || call?.reason_code || "";
+    if (reason) return splitCallReasonMessage(t, reason);
+    return "—";
   }
 
   const body = (
@@ -1696,6 +1875,13 @@ export function SplitSidebarPanel({
                       attempt.step === step.kind &&
                       (attempt.status === "pending" || attempt.status === "running"),
                   );
+                  const latestStepAttempt = batch
+                    ? splitLatestAttempt(batch.attempts, step.kind)
+                    : undefined;
+                  // External mode only allows changing the profile of a layer
+                  // that has not run yet or whose latest attempt failed.
+                  const stepSwapAllowed =
+                    !latestStepAttempt || latestStepAttempt.status === "failed";
                   const unavailable = !!option && (option.agent_available === false || profiles.length === 0);
                   const canEditStep =
                     !!batch &&
@@ -1710,6 +1896,7 @@ export function SplitSidebarPanel({
                     !conflictPending;
                   const selectable =
                     canEditStep &&
+                    stepSwapAllowed &&
                     profiles.length > 0 &&
                     !unavailable &&
                     (manualCurrent ? manualAllowedFor(step.kind) : true);
@@ -1842,6 +2029,14 @@ export function SplitSidebarPanel({
                           {blockerLabel(t, option?.blocker?.code ?? "NO_ELIGIBLE_PROFILE")}
                         </p>
                       ) : null}
+                      {canEditStep && !stepSwapAllowed && profiles.length > 0 ? (
+                        <p
+                          className="text-caption text-muted-foreground"
+                          data-testid={`split-batch-profile-locked-${step.kind}`}
+                        >
+                          {t(($) => $.step_profile_locked)}
+                        </p>
+                      ) : null}
                       {!!options && step.profile_id && !currentProfile ? (
                         <p
                           className="text-caption text-muted-foreground"
@@ -1894,6 +2089,14 @@ export function SplitSidebarPanel({
 
           {(batch.status === "draft" || batch.status === "failed") && agentBatchSteps.length > 0 ? (
             <SplitSection title={t(($) => $.generate.title)}>
+              {externalMode && failedAttempt && (stepOptionsForKind(failedAttempt.step)?.profiles?.length ?? 0) > 0 ? (
+                <p
+                  className="text-caption text-muted-foreground"
+                  data-testid="split-reselect-hint"
+                >
+                  {t(($) => $.generate.reselect_hint)}
+                </p>
+              ) : null}
               {batch.status === "failed" ? (
                 <div
                   className="flex flex-col gap-2 rounded-md border border-destructive/40 px-3 py-2"
@@ -1901,12 +2104,28 @@ export function SplitSidebarPanel({
                 >
                   <p className="text-caption text-destructive">
                     {t(($) => $.generate.failed, {
-                      code: failedAttempt?.error_code || "-",
+                      code:
+                        failedCallDetail?.error_code || failedAttempt?.error_code || "-",
                     })}
                   </p>
                   <p className="text-caption text-muted-foreground">
-                    {splitGenerationErrorMessage(t, failedAttempt?.error_code)}
+                    {splitGenerationErrorMessage(
+                      t,
+                      failedCallDetail?.error_code || failedAttempt?.error_code,
+                    )}
                   </p>
+                  {failedRejectionCode ? (
+                    <p className="text-caption" data-testid="split-rejection-reason">
+                      {t(($) => $.generate.call_rejection)}:{" "}
+                      {splitCallReasonMessage(t, failedRejectionCode)}
+                    </p>
+                  ) : null}
+                  {failedDiscardReason ? (
+                    <p className="text-caption" data-testid="split-rejection-discard">
+                      {t(($) => $.generate.call_discard)}:{" "}
+                      {splitCallDiscardMessage(t, failedDiscardReason)}
+                    </p>
+                  ) : null}
                   {failedAttempt && runHrefFor(failedAttempt) ? (
                     <CollabLink
                       href={runHrefFor(failedAttempt)!}
@@ -1935,47 +2154,32 @@ export function SplitSidebarPanel({
               ) : (
                 <p className="text-caption text-muted-foreground">{t(($) => $.generate.timeout_hint)}</p>
               )}
-              <div className="flex flex-wrap gap-2">
-                {batch.status === "failed" && failedAttempt ? (
-                  <>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={
-                        generateMutation.isPending ||
-                        saveMutation.isPending ||
-                        switchingManual ||
-                        confirmMutation.isPending ||
-                        !externalStepReady(failedAgentStep)
-                      }
-                      onClick={() => void handleGenerate(
-                        failedAgentStep ?? agentBatchSteps[0]!,
-                        failedAttempt.attempt,
-                      )}
-                      data-testid={`split-generate-${failedAttempt.step}`}
-                    >
-                      {generateMutation.isPending
-                        ? t(($) => $.generate.starting)
-                        : t(($) => $.generate.retry)}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={
-                        generateMutation.isPending ||
-                        saveMutation.isPending ||
-                        switchingManual ||
-                        confirmMutation.isPending
-                      }
-                      onClick={() => void handleSwitchToManual(failedAttempt.step)}
-                      data-testid="split-switch-manual"
-                    >
-                      {switchingManual ? t(($) => $.generate.switching_manual) : t(($) => $.generate.manual)}
-                    </Button>
-                  </>
-                ) : (
-                  agentBatchSteps.map((step) => (
+              {batch.status === "failed" && failedAttempt ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={
+                      generateMutation.isPending ||
+                      saveMutation.isPending ||
+                      switchingManual ||
+                      confirmMutation.isPending ||
+                      !externalStepReady(failedAgentStep)
+                    }
+                    onClick={() => void handleGenerate(
+                      failedAgentStep ?? agentBatchSteps[0]!,
+                      failedAttempt.attempt,
+                    )}
+                    data-testid={`split-generate-${failedAttempt.step}`}
+                  >
+                    {generateMutation.isPending
+                      ? t(($) => $.generate.starting)
+                      : t(($) => $.generate.retry)}
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {agentBatchSteps.map((step) => (
                     <Button
                       key={step.kind}
                       type="button"
@@ -1992,10 +2196,42 @@ export function SplitSidebarPanel({
                         ? t(($) => $.generate.starting)
                         : t(($) => $.generate.start)}
                     </Button>
-                  ))
-                )}
-              </div>
+                  ))}
+                </div>
+              )}
             </SplitSection>
+          ) : null}
+
+          {batch.status === "failed" && failedAttempt ? (
+            <div
+              className="flex flex-col gap-1 rounded-md border px-3 py-2"
+              data-testid="split-manual-entry"
+            >
+              <p className="text-caption font-medium">
+                {t(($) => $.generate.manual_entry_title)}
+              </p>
+              <p className="text-caption text-muted-foreground">
+                {t(($) => $.generate.manual_entry_hint)}
+              </p>
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    generateMutation.isPending ||
+                    saveMutation.isPending ||
+                    switchingManual ||
+                    confirmMutation.isPending ||
+                    (externalMode && !manualAllowedFor(failedAttempt.step))
+                  }
+                  onClick={() => void handleSwitchToManual(failedAttempt.step)}
+                  data-testid="split-switch-manual"
+                >
+                  {switchingManual ? t(($) => $.generate.switching_manual) : t(($) => $.generate.manual)}
+                </Button>
+              </div>
+            </div>
           ) : null}
 
           {batchPausedLayer && (batch.status === "review" || batch.status === "generating") ? (
@@ -2059,6 +2295,41 @@ export function SplitSidebarPanel({
 
           {externalMode && activeCallAttempt ? (
             <SplitSection title={t(($) => $.generate.call_title)} data-testid="split-call-detail">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={callRefreshPending || !activeCallRef}
+                  onClick={() => void handleRefreshCallDetail()}
+                  data-testid="split-call-refresh"
+                >
+                  {callRefreshPending
+                    ? t(($) => $.generate.call_refreshing)
+                    : t(($) => $.generate.call_refresh)}
+                </Button>
+              </div>
+              {callRefreshError ? (
+                <p className="text-caption text-destructive" data-testid="split-call-refresh-error">
+                  {splitErrorMessage(t, callRefreshError)}
+                </p>
+              ) : null}
+              {callsQuery.isError ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-caption text-destructive" data-testid="split-call-load-error">
+                    {t(($) => $.generate.call_load_error)}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void callsQuery.refetch()}
+                    data-testid="split-call-load-retry"
+                  >
+                    {t(($) => $.generate.call_link)}
+                  </Button>
+                </div>
+              ) : null}
               <dl className="grid gap-1 text-caption sm:grid-cols-[auto_1fr]">
                 <dt className="text-muted-foreground">{t(($) => $.generate.attempt_label)}</dt>
                 <dd data-testid="split-call-attempt">
@@ -2069,14 +2340,28 @@ export function SplitSidebarPanel({
                 </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_id)}</dt>
                 <dd className="font-mono" data-testid="split-call-id">
-                  {activeCallAttempt.call_id}
+                  {activeCallDetail?.call_id || activeCallAttempt.call_id}
                 </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_status)}</dt>
-                <dd data-testid="split-call-status">{attemptStatusText(activeCallAttempt)}</dd>
+                <dd data-testid="split-call-status">
+                  {callStatusText(activeCallDetail, activeCallAttempt)}
+                </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_error)}</dt>
                 <dd data-testid="split-call-error">
-                  {activeCallAttempt.error_code
-                    ? splitGenerationErrorMessage(t, activeCallAttempt.error_code)
+                  {callErrorText(activeCallDetail, activeCallAttempt)}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_rejection)}</dt>
+                <dd data-testid="split-call-rejection">
+                  {activeCallDetail?.rejection_reason
+                    ? splitCallReasonMessage(t, activeCallDetail.rejection_reason)
+                    : activeCallDetail?.reason_code
+                      ? splitCallReasonMessage(t, activeCallDetail.reason_code)
+                      : "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_discard)}</dt>
+                <dd data-testid="split-call-discard">
+                  {activeCallDetail?.discard_reason
+                    ? splitCallDiscardMessage(t, activeCallDetail.discard_reason)
                     : "—"}
                 </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_profile)}</dt>
@@ -2087,26 +2372,126 @@ export function SplitSidebarPanel({
                 </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_model)}</dt>
                 <dd data-testid="split-call-model">
-                  {activeCallStep?.model || activeCallProfile?.model || "—"}
+                  {activeCallDetail?.model ||
+                    activeCallStep?.model ||
+                    activeCallProfile?.model ||
+                    "—"}
                 </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_template)}</dt>
                 <dd data-testid="split-call-template-version">
                   {activeCallProfile?.template_version || "—"}
                 </dd>
+                <dt className="text-muted-foreground">
+                  {t(($) => $.generate.call_template_digest)}
+                </dt>
+                <dd className="font-mono" data-testid="split-call-template-digest">
+                  {activeCallDetail?.template_digest || "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_policy_rev)}</dt>
+                <dd data-testid="split-call-policy-rev">
+                  {activeCallDetail && activeCallDetail.policy_rev > 0
+                    ? activeCallDetail.policy_rev
+                    : "—"}
+                </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_agent)}</dt>
                 <dd data-testid="split-call-agent">
-                  {boundAgentLabel(activeCallStep?.agent_id)}
+                  {boundAgentLabel(activeCallDetail?.agent_id || activeCallStep?.agent_id)}
                 </dd>
                 <dt className="text-muted-foreground">{t(($) => $.generate.call_generation)}</dt>
                 <dd data-testid="split-call-generation">
-                  {activeCallStep?.generation ?? batch.generation ?? "—"}
+                  {activeCallDetail?.generation ||
+                    activeCallStep?.generation ||
+                    batch.generation ||
+                    "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_deadline)}</dt>
+                <dd data-testid="split-call-deadline">
+                  {formatSplitTime(activeCallDetail?.deadline) || "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_duration)}</dt>
+                <dd data-testid="split-call-duration">
+                  {activeCallDetail && activeCallDetail.duration_ms > 0
+                    ? t(($) => $.generate.call_duration_value, {
+                        ms: activeCallDetail.duration_ms,
+                      })
+                    : "—"}
+                </dd>
+                <dt className="text-muted-foreground">{t(($) => $.generate.call_usage)}</dt>
+                <dd data-testid="split-call-usage">
+                  {activeCallDetail?.usage_known
+                    ? t(($) => $.generate.call_usage_value, {
+                        input: activeCallDetail.input_tokens,
+                        output: activeCallDetail.output_tokens,
+                      })
+                    : "—"}
                 </dd>
               </dl>
+              {activeCallDetail ? (
+                <div className="flex flex-col gap-1" data-testid="split-call-events">
+                  <p className="text-caption text-muted-foreground">
+                    {t(($) => $.generate.call_events)}
+                  </p>
+                  {activeCallDetail.events.length === 0 ? (
+                    <p className="text-caption text-muted-foreground">
+                      {t(($) => $.generate.call_events_empty)}
+                    </p>
+                  ) : (
+                    <ol className="flex flex-col gap-1 text-caption">
+                      {activeCallDetail.events.map((callEvent, index) => {
+                        const parts = [splitCallEventMessage(t, callEvent.event)];
+                        if (callEvent.result) {
+                          parts.push(splitCallResultMessage(t, callEvent.result));
+                        }
+                        if (callEvent.disposition) {
+                          parts.push(splitCallDiscardMessage(t, callEvent.disposition));
+                        }
+                        if (callEvent.reason_code) {
+                          parts.push(splitCallReasonMessage(t, callEvent.reason_code));
+                        }
+                        if (callEvent.discard_reason) {
+                          parts.push(splitCallDiscardMessage(t, callEvent.discard_reason));
+                        }
+                        return (
+                          <li
+                            key={`${callEvent.event}-${index}`}
+                            className="flex flex-wrap gap-2"
+                            data-testid={`split-call-event-${index}`}
+                          >
+                            <span>{parts.filter(Boolean).join(" · ")}</span>
+                            {callEvent.occurred_at ? (
+                              <span className="text-muted-foreground">
+                                {formatSplitTime(callEvent.occurred_at)}
+                              </span>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+              ) : null}
             </SplitSection>
           ) : null}
 
           {batch.status !== "committed" && batch.status !== "generating" ? (
             <>
+              {serverUpdateNotice && !conflictPending ? (
+                <div
+                  className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-caption"
+                  data-testid="split-server-update-notice"
+                >
+                  <span>{t(($) => $.server_update_notice)}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void handleRefreshConflict()}
+                    data-testid="split-server-update-compare"
+                  >
+                    {t(($) => $.server_update_compare)}
+                  </Button>
+                </div>
+              ) : null}
               <SplitTreeEditor
                 sourceKind={source.kind}
                 existingPrimaryId={existingPrimaryId}
@@ -2192,7 +2577,8 @@ export function SplitSidebarPanel({
                   editableStatus &&
                   !conflictPending &&
                   !snapshotConflictPending &&
-                  !rereviewing
+                  !rereviewing &&
+                  !(serverUpdateNotice && !conflictRefreshed)
                 }
                 confirming={confirmMutation.isPending || savingForConfirm}
                 conflictError={conflictError}

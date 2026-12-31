@@ -244,7 +244,62 @@
     "call_template": "Template version",
     "call_agent": "Bound agent",
     "call_generation": "Configuration generation",
-    "reselect_staged": "The selected profile is used on the next retry or generation for this layer."
+    "reselect_staged": "The selected profile is used on the next retry or generation for this layer.",
+    "attempt_cancelled": "Cancelled",
+    "attempt_superseded": "Superseded",
+    "call_refreshing": "Refreshing...",
+    "call_rejection": "Rejection reason",
+    "call_discard": "Discard reason",
+    "call_template_digest": "Template digest",
+    "call_policy_rev": "Policy version",
+    "call_deadline": "Deadline",
+    "call_usage": "Token usage",
+    "call_usage_value": "{{input}} in / {{output}} out tokens",
+    "call_duration": "Duration",
+    "call_duration_value": "{{ms}} ms",
+    "call_events": "Call events",
+    "call_events_empty": "No call events recorded yet.",
+    "call_load_error": "Could not load call details.",
+    "reselect_hint": "Choose another model profile in the layer list above, then retry this layer.",
+    "manual_entry_title": "Manual fallback",
+    "manual_entry_hint": "Switch this layer to manual prefill. Nothing is sent to the model provider.",
+    "event_nodes": "{{count}} nodes",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "The attempt had already finished, so the late result was rejected.",
+      "ATTEMPT_TIMED_OUT": "The attempt timed out, so the late result was rejected.",
+      "ATTEMPT_CANCELLED": "The attempt was cancelled.",
+      "ATTEMPT_SUPERSEDED": "The attempt was superseded by a newer attempt.",
+      "IDENTITY_MISMATCH": "The result did not match the attempt identity and was rejected.",
+      "ATTEMPT_MISMATCH": "The job did not match the attempt and was rejected.",
+      "SCOPE_MISMATCH": "The job scope did not match the batch and was rejected.",
+      "BATCH_MISSING": "The batch no longer exists.",
+      "ATTEMPT_NOT_FOUND": "The attempt was not found.",
+      "EXTERNAL_JOB": "A local worker refused an external job; nothing was sent.",
+      "EXTERNAL_ATTEMPT": "A local worker refused an external attempt; nothing was sent.",
+      "SPLIT_LLM_UNAVAILABLE": "External model generation is unavailable. Check the workspace configuration and try again."
+    },
+    "discard": {
+      "dropped_duplicate": "Dropped duplicate result",
+      "dropped_late": "Dropped late result",
+      "dropped_cancelled": "Dropped result after cancel",
+      "dropped_superseded": "Dropped result from a superseded attempt",
+      "dropped_mismatch": "Dropped result with mismatched scope or identity",
+      "dropped_stale": "Dropped stale result"
+    },
+    "event": {
+      "layer_dispatched": "Dispatched",
+      "layer_saved": "Saved",
+      "layer_retried": "Retried",
+      "layer_failed": "Failed",
+      "layer_timeout": "Timed out",
+      "layer_result_dropped": "Result dropped"
+    },
+    "result": {
+      "success": "Success",
+      "failed": "Failed",
+      "denied": "Denied"
+    },
+    "call_refresh": "Refresh call detail"
   },
   "offline": {
     "title": "You are offline",
@@ -431,5 +486,8 @@
   "step_profile_manual": "Manual prefill (no profile is sent)",
   "step_profile_unavailable": "This step's profile is no longer eligible. Refresh options and choose a profile or continue manually.",
   "start_external_unavailable": "External generation is unavailable until options load with a current configuration. Continue manually or refresh.",
-  "step_profile_generation_changed": "Configuration changed (generation {{current}} to {{latest}}). Choose a profile and retry to use the current generation."
+  "step_profile_generation_changed": "Configuration changed (generation {{current}} to {{latest}}). Choose a profile and retry to use the current generation.",
+  "step_profile_locked": "The profile can only be changed for a layer that has not run yet or whose latest attempt failed.",
+  "server_update_notice": "The batch changed elsewhere while you were editing. Your edits were kept; compare before saving.",
+  "server_update_compare": "Compare and refresh"
 }

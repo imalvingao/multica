@@ -244,7 +244,62 @@
     "call_template": "範本版本",
     "call_agent": "綁定歸屬",
     "call_generation": "設定代次",
-    "reselect_staged": "重新選擇的檔案將於該層下次重試或產生時使用。"
+    "reselect_staged": "重新選擇的檔案將於該層下次重試或產生時使用。",
+    "attempt_cancelled": "已取消",
+    "attempt_superseded": "已被取代",
+    "call_refreshing": "重新整理中...",
+    "call_rejection": "拒絕原因",
+    "call_discard": "捨棄原因",
+    "call_template_digest": "範本摘要",
+    "call_policy_rev": "策略版本",
+    "call_deadline": "截止時間",
+    "call_usage": "Token 用量",
+    "call_usage_value": "輸入 {{input}} / 輸出 {{output}} tokens",
+    "call_duration": "耗時",
+    "call_duration_value": "{{ms}} 毫秒",
+    "call_events": "呼叫事件",
+    "call_events_empty": "尚無呼叫事件紀錄。",
+    "call_load_error": "無法載入呼叫詳情。",
+    "reselect_hint": "請在上方圖層清單中選擇其他模型檔案，然後重試本層。",
+    "manual_entry_title": "手動備援",
+    "manual_entry_hint": "將本層切換為手動預填，不會向模型服務傳送任何內容。",
+    "event_nodes": "{{count}} 個節點",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "此嘗試已結束，遲到的結果已被拒絕。",
+      "ATTEMPT_TIMED_OUT": "此嘗試已逾時，遲到的結果已被拒絕。",
+      "ATTEMPT_CANCELLED": "此嘗試已取消。",
+      "ATTEMPT_SUPERSEDED": "此嘗試已被新的嘗試取代。",
+      "IDENTITY_MISMATCH": "結果與嘗試身分不符，已被拒絕。",
+      "ATTEMPT_MISMATCH": "作業與嘗試不符，已被拒絕。",
+      "SCOPE_MISMATCH": "作業作用域與批次不符，已被拒絕。",
+      "BATCH_MISSING": "批次已不存在。",
+      "ATTEMPT_NOT_FOUND": "找不到此嘗試。",
+      "EXTERNAL_JOB": "本機 worker 拒絕了外部作業，未傳送任何內容。",
+      "EXTERNAL_ATTEMPT": "本機 worker 拒絕了外部嘗試，未傳送任何內容。",
+      "SPLIT_LLM_UNAVAILABLE": "外部模型生成不可用。請檢查工作區設定後重試。"
+    },
+    "discard": {
+      "dropped_duplicate": "已捨棄重複結果",
+      "dropped_late": "已捨棄遲到結果",
+      "dropped_cancelled": "已捨棄取消後的結果",
+      "dropped_superseded": "已捨棄被取代嘗試的結果",
+      "dropped_mismatch": "已捨棄作用域或身分不符的結果",
+      "dropped_stale": "已捨棄過期結果"
+    },
+    "event": {
+      "layer_dispatched": "已派發",
+      "layer_saved": "已儲存",
+      "layer_retried": "已重試",
+      "layer_failed": "失敗",
+      "layer_timeout": "逾時",
+      "layer_result_dropped": "結果已捨棄"
+    },
+    "result": {
+      "success": "成功",
+      "failed": "失敗",
+      "denied": "已拒絕"
+    },
+    "call_refresh": "重新整理呼叫詳情"
   },
   "offline": {
     "title": "目前處於離線狀態",
@@ -431,5 +486,8 @@
   "step_profile_manual": "手動預填（不傳送檔案）",
   "step_profile_unavailable": "此步驟的檔案已不可用。請重新整理選項並重新選擇檔案，或改為手動繼續。",
   "start_external_unavailable": "外部產生目前不可用，請等待選項載入最新設定，或改為手動繼續。",
-  "step_profile_generation_changed": "設定已變更（代次 {{current}} 至 {{latest}}）。請重新選擇檔案並重試，以使用目前代次。"
+  "step_profile_generation_changed": "設定已變更（代次 {{current}} 至 {{latest}}）。請重新選擇檔案並重試，以使用目前代次。",
+  "step_profile_locked": "僅未執行或最新一次嘗試失敗的圖層可以更換模型檔案。",
+  "server_update_notice": "你編輯期間批次已在其他位置更新。你的修改已保留，請先比對再儲存。",
+  "server_update_compare": "比對並重新整理"
 }

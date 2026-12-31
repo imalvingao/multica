@@ -13,6 +13,8 @@ import {
   type SplitBatch,
   type SplitBatchStatus,
   type SplitBlocker,
+  type SplitCallDetail,
+  type SplitCallEvent,
   type SplitExistingItem,
   type SplitExecutor,
   type SplitKind,
@@ -327,6 +329,8 @@ export interface SplitMockOptions {
   llmUnavailable?: boolean;
   /** Simulates workspace policy denying every external profile binding (403). */
   bindingDenied?: boolean;
+  /** Simulates the call detail read failing (500). */
+  callsUnavailable?: boolean;
   prefill?: SplitNodeFields;
   existing?: SplitExistingItem[];
   policyRev?: number;
@@ -395,6 +399,9 @@ export interface MockSplitServer {
   setOptions(patch: Partial<SplitOptions>): void;
   getBatch(id: string): SplitBatch | null;
   seedBatch(input?: SeedSplitBatchInput): SplitBatch;
+  /** Seeds explicit call detail rows for one batch (simulates C-S3 responses). */
+  seedCallDetails(batchId: string, calls: SplitCallDetail[]): void;
+  setCallsUnavailable(value: boolean): void;
   createdObjects(): MockSplitCreatedObject[];
   completeGeneration(id: string, nodes?: SplitNode[]): SplitBatch;
   /**
@@ -751,6 +758,8 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
 
   let options = buildDefaultOptions(config);
   let llmUnavailable = config.llmUnavailable ?? false;
+  let callsUnavailable = config.callsUnavailable ?? false;
+  const seededCallDetails = new Map<string, SplitCallDetail[]>();
   const externalCallsLog: MockSplitExternalCall[] = [];
   const external = () => options.executor === "external";
 
@@ -1055,6 +1064,156 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     const batch = batches.get(id);
     if (!batch) fail(404, "NOT_FOUND", "Batch not found", traceId);
     return batch;
+  }
+
+  function mockAttemptId(step: SplitKind, attempt: number): string {
+    const stepNo = step === "epic" ? 1 : step === "story" ? 2 : step === "issue" ? 3 : 4;
+    return `d0000000-0000-4000-8000-00000${stepNo}${String(attempt).padStart(6, "0")}`;
+  }
+
+  function mockCallEvent(
+    event: string,
+    result: string,
+    extra: Partial<SplitCallEvent> = {},
+  ): SplitCallEvent {
+    return {
+      event,
+      result,
+      disposition: "",
+      reason_code: "",
+      discard_reason: "",
+      next_step: "",
+      node_count: 0,
+      status_class: "",
+      provider_status: 0,
+      duration_ms: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cost_micros: 0,
+      usage_known: false,
+      input_digest: "",
+      result_digest: "",
+      retry_after_ms: 0,
+      occurred_at: "2026-12-31T08:00:00Z",
+      ...extra,
+    };
+  }
+
+  function defaultCallDetail(batch: SplitBatch, attempt: SplitAttempt): SplitCallDetail {
+    const step = batch.steps.find((item) => item.kind === attempt.step);
+    const errorCode = attempt.error_code ?? "";
+    let lastEvent = "";
+    let disposition = "";
+    let reasonCode = errorCode;
+    let rejectionReason = "";
+    let discardReason = "";
+    const events: SplitCallEvent[] = [];
+    if (attempt.status === "running") {
+      lastEvent = "layer_dispatched";
+      events.push(mockCallEvent("layer_dispatched", "success"));
+    } else if (attempt.status === "succeeded") {
+      lastEvent = "layer_saved";
+      disposition = "saved";
+      events.push(
+        mockCallEvent("layer_dispatched", "success"),
+        mockCallEvent("layer_saved", "success", { disposition: "saved" }),
+      );
+    } else if (attempt.status === "failed" && errorCode === "CANCELLED") {
+      lastEvent = "layer_result_dropped";
+      disposition = "dropped_cancelled";
+      reasonCode = "ATTEMPT_CANCELLED";
+      rejectionReason = "ATTEMPT_CANCELLED";
+      discardReason = "dropped_cancelled";
+      events.push(
+        mockCallEvent("layer_result_dropped", "denied", {
+          disposition,
+          reason_code: reasonCode,
+          discard_reason: discardReason,
+        }),
+      );
+    } else if (attempt.status === "failed") {
+      lastEvent = errorCode === "AGENT_TIMEOUT" ? "layer_timeout" : "layer_failed";
+      disposition = "failed";
+      rejectionReason = errorCode;
+      events.push(
+        mockCallEvent("layer_dispatched", "success"),
+        mockCallEvent(lastEvent, "failed", {
+          disposition,
+          reason_code: errorCode,
+        }),
+      );
+    } else if (attempt.status === "cancelled") {
+      lastEvent = "layer_result_dropped";
+      disposition = "dropped_cancelled";
+      reasonCode = "ATTEMPT_CANCELLED";
+      rejectionReason = "ATTEMPT_CANCELLED";
+      discardReason = "dropped_cancelled";
+      events.push(
+        mockCallEvent("layer_result_dropped", "denied", {
+          disposition,
+          reason_code: reasonCode,
+          discard_reason: discardReason,
+        }),
+      );
+    } else if (attempt.status === "superseded") {
+      lastEvent = "layer_result_dropped";
+      disposition = "dropped_superseded";
+      reasonCode = "ATTEMPT_SUPERSEDED";
+      rejectionReason = "ATTEMPT_SUPERSEDED";
+      discardReason = "dropped_superseded";
+      events.push(
+        mockCallEvent("layer_result_dropped", "denied", {
+          disposition,
+          reason_code: reasonCode,
+          discard_reason: discardReason,
+        }),
+      );
+    }
+    const executor: SplitExecutor = batch.executor ?? (step?.profile_id ? "external" : "local");
+    return {
+      batch_id: batch.id,
+      step: attempt.step,
+      attempt: attempt.attempt,
+      attempt_id: mockAttemptId(attempt.step, attempt.attempt),
+      call_id: attempt.call_id ?? "",
+      executor,
+      status: attempt.status,
+      error_code: errorCode,
+      agent_id: step?.agent_id ?? "",
+      run_id: attempt.run_id ?? "",
+      task_id: "",
+      profile_id: step?.profile_id ?? "",
+      model: step?.model ?? "",
+      template_digest: step?.template_digest ?? "",
+      policy_rev: step?.policy_rev ?? 0,
+      generation: step?.generation ?? batch.generation ?? 0,
+      deadline: null,
+      last_event: lastEvent,
+      last_event_at: null,
+      disposition,
+      reason_code: reasonCode,
+      rejection_reason: rejectionReason,
+      discard_reason: discardReason,
+      status_class: "",
+      provider_status: 0,
+      duration_ms: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cost_micros: 0,
+      usage_known: false,
+      input_digest: "",
+      result_digest: "",
+      next_step: "",
+      node_count: 0,
+      retry_after_ms: 0,
+      events,
+    };
+  }
+
+  function callDetailsForBatch(batch: SplitBatch): SplitCallDetail[] {
+    const seeded = seededCallDetails.get(batch.id);
+    if (seeded) return cloneJson(seeded);
+    return batch.attempts.map((attempt) => defaultCallDetail(batch, attempt));
   }
 
   function saveBatch(id: string, batch: SplitBatch): SplitBatch {
@@ -1731,6 +1890,29 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     if (method === "POST" && subPath === "/batches") {
       return handleCreate(body, headers, traceId);
     }
+    const callsMatch = /^\/batches\/([^/]+)\/calls$/.exec(subPath);
+    if (method === "GET" && callsMatch) {
+      if (callsUnavailable) {
+        fail(500, "INTERNAL", "call details are unavailable", traceId);
+      }
+      const batchId = decodeURIComponent(callsMatch[1] ?? "");
+      const batch = getBatchInternal(batchId, traceId);
+      return cloneJson({ batch_id: batch.id, calls: callDetailsForBatch(batch) });
+    }
+    const callMatch = /^\/batches\/([^/]+)\/calls\/([^/]+)$/.exec(subPath);
+    if (method === "GET" && callMatch) {
+      if (callsUnavailable) {
+        fail(500, "INTERNAL", "call details are unavailable", traceId);
+      }
+      const batchId = decodeURIComponent(callMatch[1] ?? "");
+      const callRef = decodeURIComponent(callMatch[2] ?? "");
+      const batch = getBatchInternal(batchId, traceId);
+      const found = callDetailsForBatch(batch).find(
+        (call) => call.call_id === callRef || call.attempt_id === callRef,
+      );
+      if (!found) fail(404, "NOT_FOUND", "Call not found", traceId);
+      return cloneJson(found);
+    }
     const batchMatch = /^\/batches\/([^/]+)(\/[a-z]+)?$/.exec(subPath);
     if (batchMatch) {
       const batchId = decodeURIComponent(batchMatch[1] ?? "");
@@ -1961,6 +2143,12 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       return batch ? cloneJson(batch) : null;
     },
     seedBatch,
+    seedCallDetails(batchId: string, calls: SplitCallDetail[]) {
+      seededCallDetails.set(batchId, cloneJson(calls));
+    },
+    setCallsUnavailable(value: boolean) {
+      callsUnavailable = value;
+    },
     createdObjects: () => [...created.values()].map((item) => ({ ...item })),
     completeGeneration,
     completeGenerationLayer,

@@ -244,7 +244,62 @@
     "call_template": "テンプレートバージョン",
     "call_agent": "バインド先",
     "call_generation": "設定世代",
-    "reselect_staged": "選択したプロファイルはこのレイヤーの次回の再試行または生成で使用されます。"
+    "reselect_staged": "選択したプロファイルはこのレイヤーの次回の再試行または生成で使用されます。",
+    "attempt_cancelled": "キャンセル済み",
+    "attempt_superseded": "置き換え済み",
+    "call_refreshing": "更新中...",
+    "call_rejection": "拒否理由",
+    "call_discard": "破棄理由",
+    "call_template_digest": "テンプレートダイジェスト",
+    "call_policy_rev": "ポリシーバージョン",
+    "call_deadline": "期限",
+    "call_usage": "トークン使用量",
+    "call_usage_value": "入力 {{input}} / 出力 {{output}} トークン",
+    "call_duration": "所要時間",
+    "call_duration_value": "{{ms}} ミリ秒",
+    "call_events": "呼び出しイベント",
+    "call_events_empty": "呼び出しイベントはまだ記録されていません。",
+    "call_load_error": "呼び出しの詳細を読み込めませんでした。",
+    "reselect_hint": "上のレイヤー一覧で別のモデルプロファイルを選び、このレイヤーを再試行してください。",
+    "manual_entry_title": "手動フォールバック",
+    "manual_entry_hint": "このレイヤーを手動入力に切り替えます。モデルプロバイダーには何も送信されません。",
+    "event_nodes": "{{count}} 件のノード",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "試行はすでに終了しているため、遅延した結果は拒否されました。",
+      "ATTEMPT_TIMED_OUT": "試行がタイムアウトしたため、遅延した結果は拒否されました。",
+      "ATTEMPT_CANCELLED": "試行はキャンセルされました。",
+      "ATTEMPT_SUPERSEDED": "試行は新しい試行に置き換えられました。",
+      "IDENTITY_MISMATCH": "結果が試行の識別情報と一致しないため拒否されました。",
+      "ATTEMPT_MISMATCH": "ジョブが試行と一致しないため拒否されました。",
+      "SCOPE_MISMATCH": "ジョブのスコープがバッチと一致しないため拒否されました。",
+      "BATCH_MISSING": "バッチはすでに存在しません。",
+      "ATTEMPT_NOT_FOUND": "試行が見つかりません。",
+      "EXTERNAL_JOB": "ローカルワーカーが外部ジョブを拒否しました。何も送信されていません。",
+      "EXTERNAL_ATTEMPT": "ローカルワーカーが外部試行を拒否しました。何も送信されていません。",
+      "SPLIT_LLM_UNAVAILABLE": "外部モデル生成は利用できません。ワークスペース設定を確認して再試行してください。"
+    },
+    "discard": {
+      "dropped_duplicate": "重複した結果を破棄",
+      "dropped_late": "遅延した結果を破棄",
+      "dropped_cancelled": "キャンセル後の結果を破棄",
+      "dropped_superseded": "置き換えられた試行の結果を破棄",
+      "dropped_mismatch": "スコープまたは識別情報が一致しない結果を破棄",
+      "dropped_stale": "古い結果を破棄"
+    },
+    "event": {
+      "layer_dispatched": "送信済み",
+      "layer_saved": "保存済み",
+      "layer_retried": "再試行済み",
+      "layer_failed": "失敗",
+      "layer_timeout": "タイムアウト",
+      "layer_result_dropped": "結果を破棄"
+    },
+    "result": {
+      "success": "成功",
+      "failed": "失敗",
+      "denied": "拒否"
+    },
+    "call_refresh": "呼び出し詳細を更新"
   },
   "offline": {
     "title": "オフラインです",
@@ -431,5 +486,8 @@
   "step_profile_manual": "手動入力（プロファイルは送信されません）",
   "step_profile_unavailable": "このステップのプロファイルは現在利用できません。オプションを更新して再選択するか、手動で続行してください。",
   "start_external_unavailable": "外部生成は最新設定のオプションが読み込まれるまで利用できません。手動で続行するか更新してください。",
-  "step_profile_generation_changed": "設定が変更されました（世代 {{current}} から {{latest}}）。現在の世代を使うにはプロファイルを選び直して再試行してください。"
+  "step_profile_generation_changed": "設定が変更されました（世代 {{current}} から {{latest}}）。現在の世代を使うにはプロファイルを選び直して再試行してください。",
+  "step_profile_locked": "プロファイルを変更できるのは、未実行のレイヤーまたは直近の試行が失敗したレイヤーのみです。",
+  "server_update_notice": "編集中にバッチが別の場所で更新されました。編集内容は保持されています。保存前に比較してください。",
+  "server_update_compare": "比較して更新"
 }

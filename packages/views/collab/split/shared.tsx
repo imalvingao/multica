@@ -7,6 +7,7 @@ import { cn } from "@multica/ui/lib/utils";
 import {
   splitErrorCode,
   splitErrorKey,
+  splitGenerationErrorKey,
   type SplitKind,
   type SplitStep,
 } from "@multica/core/collab/split";
@@ -140,6 +141,116 @@ export function splitGenerationErrorMessage(
       return t(($) => $.generate.error.PROVIDER_CAPACITY_OR_RATE_LIMIT);
     default:
       return t(($) => $.generate.error.GENERIC, { code: code || "-" });
+  }
+}
+
+/**
+ * Localized rejection/reason code from the call detail endpoint. Known codes
+ * map to fixed copy; unknown codes show the machine code verbatim (never a
+ * server message or provider body).
+ */
+export function splitCallReasonMessage(
+  t: SplitT,
+  code: string | null | undefined,
+): string {
+  const normalized = (code ?? "").trim();
+  if (!normalized) return "—";
+  const upper = normalized.toUpperCase();
+  if (upper === "SPLIT_LLM_UNAVAILABLE") {
+    return t(($) => $.generate.reason.SPLIT_LLM_UNAVAILABLE);
+  }
+  if (upper === "RATE_LIMITED") {
+    return t(($) => $.errors.RATE_LIMITED);
+  }
+  if (splitGenerationErrorKey(normalized) !== "generate.error.GENERIC") {
+    return splitGenerationErrorMessage(t, normalized);
+  }
+  switch (upper) {
+    case "ATTEMPT_ALREADY_TERMINAL":
+      return t(($) => $.generate.reason.ATTEMPT_ALREADY_TERMINAL);
+    case "ATTEMPT_TIMED_OUT":
+      return t(($) => $.generate.reason.ATTEMPT_TIMED_OUT);
+    case "ATTEMPT_CANCELLED":
+      return t(($) => $.generate.reason.ATTEMPT_CANCELLED);
+    case "ATTEMPT_SUPERSEDED":
+      return t(($) => $.generate.reason.ATTEMPT_SUPERSEDED);
+    case "IDENTITY_MISMATCH":
+      return t(($) => $.generate.reason.IDENTITY_MISMATCH);
+    case "ATTEMPT_MISMATCH":
+      return t(($) => $.generate.reason.ATTEMPT_MISMATCH);
+    case "SCOPE_MISMATCH":
+      return t(($) => $.generate.reason.SCOPE_MISMATCH);
+    case "BATCH_MISSING":
+      return t(($) => $.generate.reason.BATCH_MISSING);
+    case "ATTEMPT_NOT_FOUND":
+      return t(($) => $.generate.reason.ATTEMPT_NOT_FOUND);
+    case "EXTERNAL_JOB":
+      return t(($) => $.generate.reason.EXTERNAL_JOB);
+    case "EXTERNAL_ATTEMPT":
+      return t(($) => $.generate.reason.EXTERNAL_ATTEMPT);
+    default:
+      return normalized;
+  }
+}
+
+/** Localized discard disposition (late/duplicate/cancelled/superseded/mismatch/stale). */
+export function splitCallDiscardMessage(
+  t: SplitT,
+  disposition: string | null | undefined,
+): string {
+  const normalized = (disposition ?? "").trim();
+  if (!normalized) return "—";
+  switch (normalized) {
+    case "dropped_duplicate":
+      return t(($) => $.generate.discard.dropped_duplicate);
+    case "dropped_late":
+      return t(($) => $.generate.discard.dropped_late);
+    case "dropped_cancelled":
+      return t(($) => $.generate.discard.dropped_cancelled);
+    case "dropped_superseded":
+      return t(($) => $.generate.discard.dropped_superseded);
+    case "dropped_mismatch":
+      return t(($) => $.generate.discard.dropped_mismatch);
+    case "dropped_stale":
+      return t(($) => $.generate.discard.dropped_stale);
+    default:
+      return normalized;
+  }
+}
+
+export function splitCallEventMessage(t: SplitT, event: string | null | undefined): string {
+  const normalized = (event ?? "").trim();
+  if (!normalized) return "—";
+  switch (normalized) {
+    case "layer_dispatched":
+      return t(($) => $.generate.event.layer_dispatched);
+    case "layer_saved":
+      return t(($) => $.generate.event.layer_saved);
+    case "layer_retried":
+      return t(($) => $.generate.event.layer_retried);
+    case "layer_failed":
+      return t(($) => $.generate.event.layer_failed);
+    case "layer_timeout":
+      return t(($) => $.generate.event.layer_timeout);
+    case "layer_result_dropped":
+      return t(($) => $.generate.event.layer_result_dropped);
+    default:
+      return normalized;
+  }
+}
+
+export function splitCallResultMessage(t: SplitT, result: string | null | undefined): string {
+  const normalized = (result ?? "").trim();
+  if (!normalized) return "—";
+  switch (normalized) {
+    case "success":
+      return t(($) => $.generate.result.success);
+    case "failed":
+      return t(($) => $.generate.result.failed);
+    case "denied":
+      return t(($) => $.generate.result.denied);
+    default:
+      return normalized;
   }
 }
 

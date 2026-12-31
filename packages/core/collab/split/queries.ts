@@ -30,6 +30,10 @@ export const splitKeys = {
     [...splitKeys.context(ctx), "options", kind, id, existingPrimaryId ?? ""] as const,
   batch: (ctx: SplitQueryContext, batchId: string) =>
     [...splitKeys.context(ctx), "batch", batchId] as const,
+  calls: (ctx: SplitQueryContext, batchId: string) =>
+    [...splitKeys.context(ctx), "calls", batchId] as const,
+  call: (ctx: SplitQueryContext, batchId: string, callRef: string) =>
+    [...splitKeys.context(ctx), "calls", batchId, callRef] as const,
   trace: (ctx: SplitQueryContext, kind: SplitTraceKind, id: string) =>
     [...splitKeys.context(ctx), "trace", kind, id] as const,
   policy: (ctx: SplitQueryContext, templateId: string) =>
@@ -161,6 +165,29 @@ export function useSplitBatch(
   return useQuery(splitBatchQueryOptions(ctx, batchId, options));
 }
 
+/** In-batch call details for every attempt (C-S3 `GET /batches/{b}/calls`). */
+export function splitBatchCallsQueryOptions(
+  ctx: SplitQueryContext,
+  batchId: string,
+  options: { enabled?: boolean } = {},
+) {
+  return queryOptions({
+    queryKey: splitKeys.calls(ctx, batchId),
+    queryFn: () => collabSplitApi.listBatchCalls(batchId, { tenantId: ctx.tenantId }),
+    enabled: (options.enabled ?? true) && !!batchId,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useSplitBatchCalls(
+  ctx: SplitQueryContext,
+  batchId: string,
+  options: { enabled?: boolean } = {},
+) {
+  return useQuery(splitBatchCallsQueryOptions(ctx, batchId, options));
+}
+
 export function useSplitTrace(
   ctx: SplitQueryContext,
   kind: SplitSourceKind,
@@ -222,11 +249,13 @@ export function clearSplitCache(queryClient: QueryClient, ctx?: SplitQueryContex
 export function clearSplitBatches(queryClient: QueryClient, ctx?: SplitQueryContext): void {
   if (ctx) {
     queryClient.removeQueries({ queryKey: [...splitKeys.context(ctx), "batch"] });
+    queryClient.removeQueries({ queryKey: [...splitKeys.context(ctx), "calls"] });
     return;
   }
   queryClient.removeQueries({
     predicate: (query) =>
-      query.queryKey[0] === splitKeys.root[0] && query.queryKey[2] === "batch",
+      query.queryKey[0] === splitKeys.root[0] &&
+      (query.queryKey[2] === "batch" || query.queryKey[2] === "calls"),
   });
 }
 

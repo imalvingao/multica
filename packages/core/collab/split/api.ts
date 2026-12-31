@@ -3,9 +3,13 @@ import { api } from "../../api";
 import { parseWithFallback } from "../../api/schema";
 import {
   SplitBatchSchema,
+  SplitCallDetailSchema,
+  SplitCallListSchema,
   SplitOptionsSchema,
   SplitTraceSchema,
   emptySplitBatch,
+  emptySplitCallDetail,
+  emptySplitCallList,
   emptySplitOptions,
   emptySplitTrace,
   unwrapSplitEnvelope,
@@ -13,6 +17,8 @@ import {
   type SplitBatch,
   type SplitBatchCreateInput,
   type SplitBindingInput,
+  type SplitCallDetail,
+  type SplitCallList,
   type SplitKind,
   type SplitNode,
   type SplitOptions,
@@ -306,6 +312,41 @@ export const collabSplitApi = {
       SplitTraceSchema,
       emptySplitTrace(),
       "GET /api/collab/v1/split/trace",
+    );
+  },
+
+  /** In-batch call details for every attempt (D7.1; no content or credentials). */
+  async listBatchCalls(
+    batchId: string,
+    options?: SplitRequestOptions,
+  ): Promise<SplitCallList> {
+    const raw = await api.request(batchPath(batchId, "/calls"), {
+      signal: options?.signal,
+      headers: readHeaders(options?.tenantId),
+    });
+    return parseRead(
+      raw,
+      SplitCallListSchema,
+      emptySplitCallList(),
+      "GET /api/collab/v1/split/batches/{b}/calls",
+    );
+  },
+
+  /** One call detail addressed by external call_id or attempt_id. */
+  async getBatchCall(
+    batchId: string,
+    callRef: string,
+    options?: SplitRequestOptions,
+  ): Promise<SplitCallDetail> {
+    const raw = await api.request(
+      batchPath(batchId, `/calls/${encodeURIComponent(callRef)}`),
+      { signal: options?.signal, headers: readHeaders(options?.tenantId) },
+    );
+    return parseRead(
+      raw,
+      SplitCallDetailSchema,
+      emptySplitCallDetail(),
+      "GET /api/collab/v1/split/batches/{b}/calls/{callRef}",
     );
   },
 };

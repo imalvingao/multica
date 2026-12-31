@@ -244,7 +244,62 @@
     "call_template": "Version du modèle",
     "call_agent": "Agent lié",
     "call_generation": "Génération de configuration",
-    "reselect_staged": "Le profil sélectionné sera utilisé lors de la prochaine nouvelle tentative ou génération de cette couche."
+    "reselect_staged": "Le profil sélectionné sera utilisé lors de la prochaine nouvelle tentative ou génération de cette couche.",
+    "attempt_cancelled": "Annulée",
+    "attempt_superseded": "Remplacée",
+    "call_refreshing": "Actualisation...",
+    "call_rejection": "Motif de rejet",
+    "call_discard": "Motif de rejet du résultat",
+    "call_template_digest": "Empreinte du modèle",
+    "call_policy_rev": "Version de politique",
+    "call_deadline": "Échéance",
+    "call_usage": "Jetons utilisés",
+    "call_usage_value": "{{input}} en entrée / {{output}} en sortie",
+    "call_duration": "Durée",
+    "call_duration_value": "{{ms}} ms",
+    "call_events": "Événements de l'appel",
+    "call_events_empty": "Aucun événement d'appel enregistré.",
+    "call_load_error": "Impossible de charger les détails de l'appel.",
+    "reselect_hint": "Choisissez un autre profil de modèle dans la liste des couches ci-dessus, puis relancez cette couche.",
+    "manual_entry_title": "Repli manuel",
+    "manual_entry_hint": "Passez cette couche en saisie manuelle. Rien n'est envoyé au fournisseur de modèle.",
+    "event_nodes": "{{count}} nœuds",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "La tentative était déjà terminée ; le résultat tardif a été rejeté.",
+      "ATTEMPT_TIMED_OUT": "La tentative a expiré ; le résultat tardif a été rejeté.",
+      "ATTEMPT_CANCELLED": "La tentative a été annulée.",
+      "ATTEMPT_SUPERSEDED": "La tentative a été remplacée par une plus récente.",
+      "IDENTITY_MISMATCH": "Le résultat ne correspondait pas à l'identité de la tentative et a été rejeté.",
+      "ATTEMPT_MISMATCH": "La tâche ne correspondait pas à la tentative et a été rejetée.",
+      "SCOPE_MISMATCH": "La portée de la tâche ne correspondait pas au lot et a été rejetée.",
+      "BATCH_MISSING": "Le lot n'existe plus.",
+      "ATTEMPT_NOT_FOUND": "Tentative introuvable.",
+      "EXTERNAL_JOB": "Un worker local a refusé une tâche externe ; rien n'a été envoyé.",
+      "EXTERNAL_ATTEMPT": "Un worker local a refusé une tentative externe ; rien n'a été envoyé.",
+      "SPLIT_LLM_UNAVAILABLE": "La génération par modèle externe est indisponible. Vérifiez la configuration de l'espace de travail et réessayez."
+    },
+    "discard": {
+      "dropped_duplicate": "Résultat en double rejeté",
+      "dropped_late": "Résultat tardif rejeté",
+      "dropped_cancelled": "Résultat rejeté après annulation",
+      "dropped_superseded": "Résultat d'une tentative remplacée rejeté",
+      "dropped_mismatch": "Résultat rejeté (portée ou identité différente)",
+      "dropped_stale": "Résultat obsolète rejeté"
+    },
+    "event": {
+      "layer_dispatched": "Envoyée",
+      "layer_saved": "Enregistrée",
+      "layer_retried": "Relancée",
+      "layer_failed": "Échouée",
+      "layer_timeout": "Expirée",
+      "layer_result_dropped": "Résultat rejeté"
+    },
+    "result": {
+      "success": "Succès",
+      "failed": "Échec",
+      "denied": "Refusé"
+    },
+    "call_refresh": "Actualiser le détail de l’appel"
   },
   "offline": {
     "title": "Vous êtes hors ligne",
@@ -431,5 +486,8 @@
   "step_profile_manual": "Saisie manuelle (aucun profil n'est envoyé)",
   "step_profile_unavailable": "Le profil de cette étape n'est plus éligible. Actualisez les options et choisissez un profil ou continuez manuellement.",
   "start_external_unavailable": "La génération externe est indisponible tant que les options ne sont pas chargées avec la configuration actuelle. Continuez manuellement ou actualisez.",
-  "step_profile_generation_changed": "La configuration a changé (génération {{current}} vers {{latest}}). Choisissez un profil et réessayez pour utiliser la génération actuelle."
+  "step_profile_generation_changed": "La configuration a changé (génération {{current}} vers {{latest}}). Choisissez un profil et réessayez pour utiliser la génération actuelle.",
+  "step_profile_locked": "Le profil ne peut être modifié que pour une couche non exécutée ou dont la dernière tentative a échoué.",
+  "server_update_notice": "Le lot a été modifié ailleurs pendant votre édition. Vos modifications ont été conservées ; comparez avant d'enregistrer.",
+  "server_update_compare": "Comparer et actualiser"
 }

@@ -100,6 +100,14 @@ export function createMockSplitClient(): MockSplitClient {
       if (override) return clone(override);
       return inner.getTrace(params);
     },
+    async listBatchCalls(batchId, options) {
+      before("listBatchCalls", [batchId, options]);
+      return inner.listBatchCalls(batchId, options);
+    },
+    async getBatchCall(batchId, callRef, options) {
+      before("getBatchCall", [batchId, callRef, options]);
+      return inner.getBatchCall(batchId, callRef, options);
+    },
     async getPolicy(templateId) {
       before("getPolicy", [templateId]);
       const record = policies.get(templateId);
