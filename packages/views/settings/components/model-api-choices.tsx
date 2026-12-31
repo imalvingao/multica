@@ -358,7 +358,7 @@ export function WorkspaceChoicesCard({
           return (
             <div
               key={step}
-              className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5 px-4 py-2.5"
+              className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5 px-4 py-2"
               data-testid={`model-api-choice-step-${step}`}
             >
               <label
