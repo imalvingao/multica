@@ -158,6 +158,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Templates:    templateStore,
 		Planning:     collabv1.NewPGPlanningStore(h.DB),
 		Upstream:     storyUpstreamForRoutes,
+		UpstreamPG:   storyUpstream,
 		Tx:           h.TxStarter,
 	})
 	splitWriters := map[string]collabv1.SplitTargetWriter{

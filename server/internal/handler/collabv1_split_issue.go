@@ -251,41 +251,12 @@ func (p *collabSplitIssuePort) CreateUnassignedIssueTx(ctx context.Context, tx p
 	return splitStoryIssueFromCreate(tenantID, created), nil
 }
 
-// CreateUnassignedIssue implements the legacy generate_issue creator on top
-// of the same transactional CreateIssueTx port, inside its own transaction
-// when no outer story transaction context is available.
-func (p *collabSplitIssuePort) CreateUnassignedIssue(ctx context.Context, tenantID, actorID string, scope collabv1.Scope, title, description string) (collabv1.StoryIssue, *collabv1.Error) {
-	if p == nil || p.h == nil || p.h.IssueService == nil || p.h.TxStarter == nil {
-		return collabv1.StoryIssue{}, collabv1.ErrSplitPortUnavailable(collabv1.SplitKindIssue)
-	}
-	tx, err := p.h.TxStarter.Begin(ctx)
-	if err != nil {
-		return collabv1.StoryIssue{}, collabv1.ErrInternal()
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	created, cerr := p.CreateUnassignedIssueTx(ctx, tx, tenantID, actorID, scope, title, description)
-	if cerr != nil {
-		return collabv1.StoryIssue{}, cerr
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return collabv1.StoryIssue{}, collabv1.ErrInternal()
-	}
-	return created, nil
-}
-
 // collabStoryUpstream bundles the read-only upstream projection with the safe
 // generate_issue creator port so legacy dispatch uses the same CreateIssueTx
 // path without calling the self-committing Create method.
 type collabStoryUpstream struct {
 	*collabv1.PGStoryUpstreamPort
 	creator *collabSplitIssuePort
-}
-
-func (u *collabStoryUpstream) CreateUnassignedIssue(ctx context.Context, tenantID, actorID string, scope collabv1.Scope, title, description string) (collabv1.StoryIssue, *collabv1.Error) {
-	if u == nil || u.creator == nil {
-		return collabv1.StoryIssue{}, collabv1.ErrSplitPortUnavailable(collabv1.SplitKindIssue)
-	}
-	return u.creator.CreateUnassignedIssue(ctx, tenantID, actorID, scope, title, description)
 }
 
 func (u *collabStoryUpstream) CreateUnassignedIssueTx(ctx context.Context, tx pgx.Tx, tenantID, actorID string, scope collabv1.Scope, title, description string) (collabv1.StoryIssue, *collabv1.Error) {
@@ -296,9 +267,7 @@ func (u *collabStoryUpstream) CreateUnassignedIssueTx(ctx context.Context, tx pg
 }
 
 var (
-	_ collabv1.StoryIssueCreator      = (*collabSplitIssuePort)(nil)
 	_ collabv1.StoryIssueCreatorTx    = (*collabSplitIssuePort)(nil)
-	_ collabv1.StoryIssueCreator      = (*collabStoryUpstream)(nil)
 	_ collabv1.StoryIssueCreatorTx    = (*collabStoryUpstream)(nil)
 	_ collabv1.SplitIssueTxPort       = (*collabSplitIssuePort)(nil)
 	_ collabv1.SplitIssueProjectGuard = (*collabSplitIssueProjectGuard)(nil)

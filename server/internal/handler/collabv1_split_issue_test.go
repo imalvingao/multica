@@ -131,7 +131,7 @@ func TestCollabSplitIssuePortCreateIssueTxCommitsAndRollsBack(t *testing.T) {
 	}
 
 	// Legacy generate_issue uses the same safe port through its transaction-
-	// aware method and its self-committing fallback.
+	// aware method; callers own commit/rollback.
 	tenantID := uuid.NewString()
 	scope := collabv1.Scope{Kind: collabv1.ScopeKindWorkspace, TenantID: tenantID, WorkspaceID: testWorkspaceID}
 	titleLegacyTx := "B3a legacy tx " + uuid.NewString()
@@ -157,21 +157,5 @@ func TestCollabSplitIssuePortCreateIssueTxCommitsAndRollsBack(t *testing.T) {
 	}
 	if legacyRolledBack != 0 {
 		t.Fatalf("legacy tx rollback left %d issue rows", legacyRolledBack)
-	}
-	titleLegacy := "B3a legacy " + uuid.NewString()
-	legacy, lerr := port.CreateUnassignedIssue(ctx, tenantID, testUserID, scope, titleLegacy, "legacy body")
-	if lerr != nil {
-		t.Fatalf("CreateUnassignedIssue: %+v", lerr)
-	}
-	t.Cleanup(func() { cleanupIssue(legacy.ID) })
-	var legacyCount, legacyTasks int
-	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM issue WHERE id = $1::uuid AND title = $2::text AND status = 'todo' AND creator_type = 'member' AND creator_id = $3::uuid`, legacy.ID, titleLegacy, testUserID).Scan(&legacyCount); err != nil {
-		t.Fatalf("query legacy issue: %v", err)
-	}
-	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1::uuid`, legacy.ID).Scan(&legacyTasks); err != nil {
-		t.Fatalf("query legacy tasks: %v", err)
-	}
-	if legacyCount != 1 || legacyTasks != 0 {
-		t.Fatalf("legacy issue rows=%d tasks=%d", legacyCount, legacyTasks)
 	}
 }

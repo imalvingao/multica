@@ -774,70 +774,84 @@ func (s *splitB3AFailingStoryStore) ApplyDispatch(ctx context.Context, _ string,
 }
 
 func TestStoryLegacyGenerateIssueUsesTransactionalPort(t *testing.T) {
-	h := newStoryHarness(t)
-	scope := h.proj1Scope()
-	reqID, baselineID := h.seedReqBaseline(t, scope, "Legacy transactional requirement", "", "confirmed", false)
-	epic := h.createEpic(t, h.memberA, baselineID)
-	epicID := epic["id"].(string)
-	rec := h.createStory(h.memberA, map[string]any{"scope": scope, "epic": epicID, "title": "Legacy transactional story"})
-	story := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
-	storyID := story["id"].(string)
+	t.Run("commits generate issue and dispatch in one transaction", func(t *testing.T) {
+		tx := &splitB3AFakeTx{}
+		starter := &splitB3AFakeTxStarter{tx: tx}
+		var creator *splitB3ATxCreator
+		h := newStoryHarnessWithDeps(t, func(deps *StoryDeps, h *storyHarness) {
+			creator = &splitB3ATxCreator{fakeCreatorUpstream: &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}}
+			deps.Tx = starter
+			deps.Upstream = creator
+		})
+		scope := h.proj1Scope()
+		reqID, baselineID := h.seedReqBaseline(t, scope, "Legacy transactional requirement", "", "confirmed", false)
+		epic := h.createEpic(t, h.memberA, baselineID)
+		epicID := epic["id"].(string)
+		rec := h.createStory(h.memberA, map[string]any{"scope": scope, "epic": epicID, "title": "Legacy transactional story"})
+		story := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		storyID := story["id"].(string)
 
-	tx := &splitB3AFakeTx{}
-	starter := &splitB3AFakeTxStarter{tx: tx}
-	creator := &splitB3ATxCreator{fakeCreatorUpstream: &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}}
-	h.storySvc.Tx = starter
-	h.storySvc.Upstream = creator
-	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/dispatch", h.memberA, jsonBody(map[string]any{
-		"generate_issue": true, "title": "Legacy primary issue", "description": "Legacy body text",
-	}), writeHeaders(h.nextKey("legacy-generate-tx"), "1"))
-	dispatched := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
-	txCalls, seenTx, desc := creator.snapshot()
-	if starter.beginCalls != 1 || txCalls != 1 || seenTx != tx {
-		t.Fatalf("legacy tx wiring = begins %d calls %d seen=%v want tx=%v", starter.beginCalls, txCalls, seenTx, tx)
-	}
-	commits, rollbacks := tx.counts()
-	if commits != 1 || rollbacks != 0 {
-		t.Fatalf("legacy tx commit/rollback = %d/%d, want 1/0", commits, rollbacks)
-	}
-	for _, want := range []string{storyCodeForID(storyID), "Legacy body text", splitRequirementCodeForID(reqID), baselineID, "/collab/stories/" + storyID, "/collab/requirements/" + reqID} {
-		if !strings.Contains(desc, want) {
-			t.Fatalf("legacy generated description missing %q:\n%s", want, desc)
+		rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/dispatch", h.memberA, jsonBody(map[string]any{
+			"generate_issue": true, "title": "Legacy primary issue", "description": "Legacy body text",
+		}), writeHeaders(h.nextKey("legacy-generate-tx"), "1"))
+		dispatched := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		txCalls, seenTx, desc := creator.snapshot()
+		if starter.beginCalls != 1 || txCalls != 1 || seenTx != tx {
+			t.Fatalf("legacy tx wiring = begins %d calls %d seen=%v want tx=%v", starter.beginCalls, txCalls, seenTx, tx)
 		}
-	}
-	links := storyLinkList(t, dispatched)
-	if len(links) != 1 || links[0]["issue_id"] != creator.created[0].ID || links[0]["primary"] != true {
-		t.Fatalf("legacy generated links = %#v", links)
-	}
+		commits, rollbacks := tx.counts()
+		if commits != 1 || rollbacks != 0 {
+			t.Fatalf("legacy tx commit/rollback = %d/%d, want 1/0", commits, rollbacks)
+		}
+		for _, want := range []string{storyCodeForID(storyID), "Legacy body text", splitRequirementCodeForID(reqID), baselineID, "/collab/stories/" + storyID, "/collab/requirements/" + reqID} {
+			if !strings.Contains(desc, want) {
+				t.Fatalf("legacy generated description missing %q:\n%s", want, desc)
+			}
+		}
+		links := storyLinkList(t, dispatched)
+		if len(links) != 1 || links[0]["issue_id"] != creator.created[0].ID || links[0]["primary"] != true {
+			t.Fatalf("legacy generated links = %#v", links)
+		}
+	})
 
-	// A failure in the same dispatch transaction rolls the outer transaction back.
-	rec = h.createStory(h.memberA, map[string]any{"scope": scope, "epic": epicID, "title": "Legacy rollback story"})
-	rollbackStory := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
-	rollbackStoryID := rollbackStory["id"].(string)
-	tx2 := &splitB3AFakeTx{}
-	starter2 := &splitB3AFakeTxStarter{tx: tx2}
-	creator2 := &splitB3ATxCreator{fakeCreatorUpstream: &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}}
-	failingStore := &splitB3AFailingStoryStore{MemoryStoryStore: h.storyStore}
-	h.storySvc.Stories = failingStore
-	h.storySvc.Tx = starter2
-	h.storySvc.Upstream = creator2
-	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+rollbackStoryID+"/dispatch", h.memberA, jsonBody(map[string]any{
-		"generate_issue": true, "title": "Legacy rollback issue", "description": "Must roll back",
-	}), writeHeaders(h.nextKey("legacy-generate-rollback"), "1"))
-	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
-	txCalls2, seenTx2, _ := creator2.snapshot()
-	if starter2.beginCalls != 1 || txCalls2 != 1 || seenTx2 != tx2 {
-		t.Fatalf("rollback tx wiring = begins %d calls %d seen=%v want tx=%v", starter2.beginCalls, txCalls2, seenTx2, tx2)
-	}
-	commits2, rollbacks2 := tx2.counts()
-	if commits2 != 0 || rollbacks2 == 0 {
-		t.Fatalf("rollback tx commit/rollback = %d/%d, want 0/>0", commits2, rollbacks2)
-	}
-	if failingStore.seenTx != tx2 {
-		t.Fatalf("ApplyDispatch context tx = %v, want %v", failingStore.seenTx, tx2)
-	}
-	rollbackLinks, err := h.storyStore.ListLinks(context.Background(), scope.TenantID, rollbackStoryID)
-	if err != nil || len(rollbackLinks) != 0 {
-		t.Fatalf("rolled back dispatch links = %+v err=%+v", rollbackLinks, err)
-	}
+	t.Run("rolls back issue when dispatch fails", func(t *testing.T) {
+		tx := &splitB3AFakeTx{}
+		starter := &splitB3AFakeTxStarter{tx: tx}
+		var creator *splitB3ATxCreator
+		var failingStore *splitB3AFailingStoryStore
+		h := newStoryHarnessWithDeps(t, func(deps *StoryDeps, h *storyHarness) {
+			creator = &splitB3ATxCreator{fakeCreatorUpstream: &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}}
+			failingStore = &splitB3AFailingStoryStore{MemoryStoryStore: h.storyStore}
+			deps.Stories = failingStore
+			deps.Tx = starter
+			deps.Upstream = creator
+		})
+		scope := h.proj1Scope()
+		_, baselineID := h.seedReqBaseline(t, scope, "Legacy rollback requirement", "", "confirmed", false)
+		epic := h.createEpic(t, h.memberA, baselineID)
+		epicID := epic["id"].(string)
+		rec := h.createStory(h.memberA, map[string]any{"scope": scope, "epic": epicID, "title": "Legacy rollback story"})
+		rollbackStory := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		rollbackStoryID := rollbackStory["id"].(string)
+
+		rec = h.do(http.MethodPost, APIPrefix+"/stories/"+rollbackStoryID+"/dispatch", h.memberA, jsonBody(map[string]any{
+			"generate_issue": true, "title": "Legacy rollback issue", "description": "Must roll back",
+		}), writeHeaders(h.nextKey("legacy-generate-rollback"), "1"))
+		assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+		txCalls, seenTx, _ := creator.snapshot()
+		if starter.beginCalls != 1 || txCalls != 1 || seenTx != tx {
+			t.Fatalf("rollback tx wiring = begins %d calls %d seen=%v want tx=%v", starter.beginCalls, txCalls, seenTx, tx)
+		}
+		commits, rollbacks := tx.counts()
+		if commits != 0 || rollbacks == 0 {
+			t.Fatalf("rollback tx commit/rollback = %d/%d, want 0/>0", commits, rollbacks)
+		}
+		if failingStore.seenTx != tx {
+			t.Fatalf("ApplyDispatch context tx = %v, want %v", failingStore.seenTx, tx)
+		}
+		rollbackLinks, err := h.storyStore.ListLinks(context.Background(), scope.TenantID, rollbackStoryID)
+		if err != nil || len(rollbackLinks) != 0 {
+			t.Fatalf("rolled back dispatch links = %+v err=%+v", rollbackLinks, err)
+		}
+	})
 }

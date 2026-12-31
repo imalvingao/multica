@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 // ---- flexible story request fields ----
@@ -190,7 +189,11 @@ type StoryDeps struct {
 	Templates    TemplateStore
 	Planning     PlanningStore
 	Upstream     StoryIssuePort
-	Tx           PGTxBeginner
+	// UpstreamPG is the underlying PostgreSQL issue read port used for
+	// transactional target revalidation even when Upstream is wrapped with an
+	// issue-creation adapter.
+	UpstreamPG *PGStoryUpstreamPort
+	Tx         PGTxBeginner
 }
 
 type StoryService struct {
@@ -213,6 +216,7 @@ func NewStoryService(deps StoryDeps) *StoryService {
 		Stories: deps.Stories, Epics: deps.Epics, Solutions: deps.Solutions,
 		Baselines: deps.Baselines, Requirements: deps.Requirements,
 		Templates: deps.Templates, Planning: deps.Planning, Upstream: deps.Upstream,
+		Tx:    bindTxStarter(deps.Tx),
 		Audit: NopAuditSink{}, Now: time.Now,
 	}
 }
@@ -248,8 +252,14 @@ func RegisterStoryRoutes(rt *Router, deps StoryDeps) *StoryService {
 	}
 	svc := NewStoryService(deps)
 	if pgStore, ok := deps.Stories.(*PGStoryStore); ok {
-		if port, ok := deps.Upstream.(*PGStoryUpstreamPort); ok {
-			pgStore.SetUpstreamPort(port)
+		upstreamPG := deps.UpstreamPG
+		if upstreamPG == nil {
+			if port, ok := deps.Upstream.(*PGStoryUpstreamPort); ok {
+				upstreamPG = port
+			}
+		}
+		if upstreamPG != nil {
+			pgStore.SetUpstreamPort(upstreamPG)
 		}
 	}
 	if memStory, ok := deps.Stories.(*MemoryStoryStore); ok {
@@ -1415,6 +1425,7 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wantGenerateIssue := false
+	var generateCreator StoryIssueCreatorTx
 	generateTitle := ""
 	generateDescription := ""
 	if req.GenerateIssue.Set && req.GenerateIssue.Value {
@@ -1443,10 +1454,12 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if creator, ok := s.Upstream.(StoryIssueCreator); !ok || creator == nil {
-			WriteError(w, r, ErrInvalidField("issue", "issue creation port is unavailable; enable association-only mode and link an existing issue"))
+		creator, ok := s.Upstream.(StoryIssueCreatorTx)
+		if !ok || creator == nil || s.Tx == nil {
+			WriteError(w, r, ErrSplitPortUnavailable("issue"))
 			return
 		}
+		generateCreator = creator
 		wantGenerateIssue = true
 		generateTitle = title
 		generateDescription = description
@@ -1505,11 +1518,6 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 	var updated StoryRecord
 	var dispatchErr *Error
 	if wantGenerateIssue {
-		creator, ok := s.Upstream.(StoryIssueCreator)
-		if !ok || creator == nil {
-			WriteError(w, r, ErrInvalidField("issue", "issue creation port is unavailable; enable association-only mode and link an existing issue"))
-			return
-		}
 		chain := splitIssueStoryChain{
 			Story: current, EpicID: epicRec.ID, EpicCode: epicRec.Code, EpicTitle: epicRec.Title,
 			EpicRev: epicRec.Rev, EpicBaseID: epicRec.BaselineID, ReqID: requirementRec.ID,
@@ -1522,59 +1530,38 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, ErrInvalidField("description", descErr.Message))
 			return
 		}
-		createInTx := func(tx pgx.Tx, txCtx context.Context) (StoryIssue, *Error) {
-			created, createErr := creator.(StoryIssueCreatorTx).CreateUnassignedIssueTx(txCtx, tx, current.Scope.TenantID, ident.ActorID(), current.Scope, generateTitle, generatedDescription)
-			if createErr != nil {
-				return StoryIssue{}, createErr
-			}
-			if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
-				return StoryIssue{}, ErrScopeMismatch("generated issue is outside the story scope")
-			}
-			return created, nil
+		tx, txErr := s.Tx.Begin(r.Context())
+		if txErr != nil || tx == nil {
+			WriteError(w, r, ErrInternal())
+			return
 		}
-		_, hasTxCreator := creator.(StoryIssueCreatorTx)
-		if hasTxCreator && s.Tx != nil {
-			tx, txErr := s.Tx.Begin(r.Context())
-			if txErr != nil || tx == nil {
-				WriteError(w, r, ErrInternal())
-				return
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback(context.Background())
 			}
-			committed := false
-			defer func() {
-				if !committed {
-					_ = tx.Rollback(context.Background())
-				}
-			}()
-			txCtx := withContextTx(r.Context(), tx)
-			created, createErr := createInTx(tx, txCtx)
-			if createErr != nil {
-				WriteError(w, r, createErr)
-				return
-			}
-			primaryIssueID = created.ID
-			updated, dispatchErr = applyDispatch(txCtx)
-			if dispatchErr != nil {
-				WriteError(w, r, dispatchErr)
-				return
-			}
-			if commitErr := tx.Commit(txCtx); commitErr != nil {
-				WriteError(w, r, ErrInternal())
-				return
-			}
-			committed = true
-		} else {
-			created, createErr := creator.CreateUnassignedIssue(r.Context(), current.Scope.TenantID, ident.ActorID(), current.Scope, generateTitle, generatedDescription)
-			if createErr != nil {
-				WriteError(w, r, createErr)
-				return
-			}
-			if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
-				WriteError(w, r, ErrScopeMismatch("generated issue is outside the story scope"))
-				return
-			}
-			primaryIssueID = created.ID
-			updated, dispatchErr = applyDispatch(r.Context())
+		}()
+		txCtx := withContextTx(r.Context(), tx)
+		created, createErr := generateCreator.CreateUnassignedIssueTx(txCtx, tx, current.Scope.TenantID, ident.ActorID(), current.Scope, generateTitle, generatedDescription)
+		if createErr != nil {
+			WriteError(w, r, createErr)
+			return
 		}
+		if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
+			WriteError(w, r, ErrScopeMismatch("generated issue is outside the story scope"))
+			return
+		}
+		primaryIssueID = created.ID
+		updated, dispatchErr = applyDispatch(txCtx)
+		if dispatchErr != nil {
+			WriteError(w, r, dispatchErr)
+			return
+		}
+		if commitErr := tx.Commit(txCtx); commitErr != nil {
+			WriteError(w, r, ErrInternal())
+			return
+		}
+		committed = true
 	} else {
 		updated, dispatchErr = applyDispatch(r.Context())
 	}

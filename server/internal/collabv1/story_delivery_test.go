@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/multica-ai/multica/server/internal/collab/shared"
 )
 
@@ -125,11 +127,16 @@ func (f *fakeStoryUpstream) removeIssue(issueID string) {
 type fakeCreatorUpstream struct {
 	*fakeStoryUpstream
 	created []StoryIssue
+	txSeen  pgx.Tx
 }
 
-func (f *fakeCreatorUpstream) CreateUnassignedIssue(_ context.Context, tenantID, _ string, scope Scope, title, description string) (StoryIssue, *Error) {
+func (f *fakeCreatorUpstream) CreateUnassignedIssueTx(_ context.Context, tx pgx.Tx, tenantID, _ string, scope Scope, title, description string) (StoryIssue, *Error) {
+	if tx == nil {
+		return StoryIssue{}, ErrInternal()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.txSeen = tx
 	id := uuid.NewString()
 	issue := StoryIssue{ID: id, TenantID: tenantID, WorkspaceID: scope.WorkspaceID, ProjectID: scope.ProjectID, Title: title, Status: "todo", Number: 900}
 	f.issues[id] = issue
@@ -151,6 +158,11 @@ type storyHarness struct {
 
 func newStoryHarness(t *testing.T) *storyHarness {
 	t.Helper()
+	return newStoryHarnessWithDeps(t, nil)
+}
+
+func newStoryHarnessWithDeps(t *testing.T, configure func(*StoryDeps, *storyHarness)) *storyHarness {
+	t.Helper()
 	rh := newReqHarness(t)
 	h := &storyHarness{
 		reqHarness: rh,
@@ -171,11 +183,15 @@ func newStoryHarness(t *testing.T) *storyHarness {
 	}
 	epicSvc := RegisterEpicRoutes(h.rt, EpicDeps{Epics: h.epicStore, Baselines: h.baseStore, Requirements: h.reqStore, Solutions: h.solStore, Stories: h.storyStore})
 	solSvc := RegisterSolutionRoutes(h.rt, SolutionDeps{Solutions: h.solStore, Epics: h.epicStore, Attachments: h.attStore, Stories: h.storyStore})
-	h.storySvc = RegisterStoryRoutes(h.rt, StoryDeps{
+	deps := StoryDeps{
 		Stories: h.storyStore, Epics: h.epicStore, Solutions: h.solStore,
 		Baselines: h.baseStore, Requirements: h.reqStore, Templates: h.store,
 		Planning: h.planning, Upstream: h.upstream,
-	})
+	}
+	if configure != nil {
+		configure(&deps, h)
+	}
+	h.storySvc = RegisterStoryRoutes(h.rt, deps)
 	epicSvc.Now = now
 	solSvc.Now = now
 	h.storySvc.Now = now
@@ -708,17 +724,19 @@ func TestStoryLinksDispatchEvidenceAndTrace(t *testing.T) {
 	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+genStory["id"].(string)+"/dispatch", h.memberA, jsonBody(map[string]any{
 		"generate_issue": true, "title": "Generated issue", "assignee": map[string]any{"type": "user", "id": h.memberA},
 	}), writeHeaders(h.nextKey("story-dispatch-gen"), "1"))
-	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	e = assertError(t, rec, http.StatusServiceUnavailable, "PORT_UNAVAILABLE")
 	if e.Field != "issue" {
 		t.Errorf("generate issue field = %q", e.Field)
 	}
 }
 
 func TestStoryGenerationPortAndEvidenceGaps(t *testing.T) {
-	h := newStoryHarness(t)
-	creator := &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}
-	h.storySvc.Upstream = creator
-	// Re-register not needed: service reads Upstream field directly.
+	var creator *fakeCreatorUpstream
+	h := newStoryHarnessWithDeps(t, func(deps *StoryDeps, h *storyHarness) {
+		creator = &fakeCreatorUpstream{fakeStoryUpstream: h.upstream}
+		deps.Upstream = creator
+		deps.Tx = &splitB3AFakeTxStarter{tx: &splitB3AFakeTx{}}
+	})
 	scope := h.proj1Scope()
 	_, baselineID := h.seedReqBaseline(t, scope, "Generation requirement", "", "confirmed", false)
 	epic := h.createEpic(t, h.memberA, baselineID)

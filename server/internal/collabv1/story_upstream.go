@@ -81,17 +81,13 @@ type StoryIssuePort interface {
 	ListEvidenceForIssues(ctx context.Context, tenantID string, issueIDs []string) (StoryUpstreamEvidence, *Error)
 }
 
-// StoryIssueCreator is the optional safe issue-creation port. Dispatch only
-// creates issues when the wired upstream implementation provides this port;
-// otherwise association-only mode is used.
-type StoryIssueCreator interface {
-	CreateUnassignedIssue(ctx context.Context, tenantID, actorID string, scope Scope, title, description string) (StoryIssue, *Error)
-}
-
-// StoryIssueCreatorTx is the transaction-aware variant of StoryIssueCreator.
-// When wired, legacy generate_issue creates the issue inside the same story
-// dispatch transaction so a later link failure rolls the issue back instead of
-// leaving an unlinked orphan.
+// StoryIssueCreatorTx is the optional transactional issue-creation port used
+// by legacy generate_issue. Dispatch only creates issues when the wired
+// upstream implementation provides this port and the story service has a
+// transaction starter; otherwise it fails closed with 503 PORT_UNAVAILABLE
+// before any write. The issue is created in the same transaction as the story
+// dispatch so a later link failure rolls it back instead of leaving an
+// unlinked orphan.
 type StoryIssueCreatorTx interface {
 	CreateUnassignedIssueTx(ctx context.Context, tx pgx.Tx, tenantID, actorID string, scope Scope, title, description string) (StoryIssue, *Error)
 }
