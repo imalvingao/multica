@@ -11,10 +11,12 @@ import {
   type TenantModelApiView,
   type WorkspaceModelApiView,
 } from "@multica/core/model-api";
-import { AlertTriangle, Building2, LockKeyhole } from "@multica/ui/icons";
+import { Building2, LockKeyhole } from "@multica/ui/icons";
 import { useT } from "../../i18n";
 import { ModelApiEnterpriseEditor } from "./model-api-editor";
 import { useModelApiScope } from "./model-api-scope";
+import { StepLabel } from "./model-api-labels";
+import { WorkspaceChoicesCard } from "./model-api-choices";
 import {
   SettingsCard,
   SettingsInfoNote,
@@ -69,20 +71,6 @@ function ReasonLabel({ reason }: { reason: string }) {
       return <>{t(($) => $.model_api.reasons.UPSTREAM)}</>;
     default:
       return <>{t(($) => $.model_api.reasons.UNKNOWN)}</>;
-  }
-}
-
-function StepLabel({ step }: { step: string }) {
-  const { t } = useT("settings");
-  switch (step) {
-    case "epic":
-      return <>{t(($) => $.model_api.steps.epic)}</>;
-    case "story":
-      return <>{t(($) => $.model_api.steps.story)}</>;
-    case "issue":
-      return <>{t(($) => $.model_api.steps.issue)}</>;
-    default:
-      return <>{step}</>;
   }
 }
 
@@ -471,71 +459,6 @@ function EnterpriseProjectionSection({
   );
 }
 
-function ChoiceRows({
-  choices,
-  invalidSteps,
-}: {
-  choices: Record<string, string>;
-  invalidSteps: string[];
-}) {
-  const { t } = useT("settings");
-  const entries = Object.entries(choices);
-  return (
-    <>
-      {entries.length === 0 ? (
-        <div className="px-4 py-3 text-caption leading-5 text-muted-foreground">
-          {t(($) => $.model_api.choices.empty)}
-        </div>
-      ) : (
-        entries.map(([step, profileId]) => (
-          <div
-            key={step}
-            className="flex min-h-12 flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-2"
-            data-testid="model-api-choice"
-          >
-            <span className="text-label text-foreground">
-              <StepLabel step={step} />
-            </span>
-            <span className="text-label text-foreground">
-              {profileId.length > 0 ? (
-                profileId
-              ) : (
-                <>{t(($) => $.model_api.choices.inherited)}</>
-              )}
-            </span>
-          </div>
-        ))
-      )}
-      {invalidSteps.length > 0 ? (
-        <div
-          role="alert"
-          className="flex items-start gap-2 px-4 py-3 text-caption leading-5 text-foreground"
-          data-testid="model-api-invalid-steps"
-        >
-          <AlertTriangle
-            aria-hidden="true"
-            className="mt-0.5 size-4 shrink-0 text-destructive"
-          />
-          <div className="min-w-0">
-            <div className="font-medium">
-              {t(($) => $.model_api.choices.invalid_title)}
-            </div>
-            <div className="mt-0.5 text-muted-foreground">
-              <span>{t(($) => $.model_api.choices.invalid_steps)}: </span>
-              {invalidSteps.map((step, index) => (
-                <React.Fragment key={step}>
-                  {index > 0 ? ", " : null}
-                  <StepLabel step={step} />
-                </React.Fragment>
-              ))}
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </>
-  );
-}
-
 function WorkspaceProjectionSection({
   userId,
   tenantId,
@@ -671,20 +594,17 @@ function WorkspaceProjectionSection({
                   <LimitsRows limits={data.limits} />
                 </SettingsCard>
                 <ProfilesRows view={data} />
-                <SettingsCard>
-                  <div className="px-4 py-3">
-                    <div className="text-label font-medium text-foreground">
-                      {t(($) => $.model_api.choices.title)}
-                    </div>
-                    <div className="mt-0.5 text-caption leading-4 text-muted-foreground">
-                      {t(($) => $.model_api.choices.description)}
-                    </div>
-                  </div>
-                  <ChoiceRows
-                    choices={data.choices}
-                    invalidSteps={data.invalid_steps}
-                  />
-                </SettingsCard>
+                <WorkspaceChoicesCard
+                  view={data}
+                  userId={userId}
+                  tenantId={tenantId}
+                  workspaceId={workspaceId}
+                  onRefresh={async () => {
+                    const result = await query.refetch();
+                    return result.isSuccess;
+                  }}
+                  onDenied={() => setDenied(true)}
+                />
               </>
             )}
           </>

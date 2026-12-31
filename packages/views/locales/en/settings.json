@@ -2907,7 +2907,7 @@
     "section_enterprise_description": "The tenant-level model API configuration managed by a tenant administrator.",
     "section_workspace_title": "Workspace projection",
     "section_workspace_description": "The effective read-only view for this workspace.",
-    "workspace_read_only_notice": "This view is read-only. Update the model API configuration in the tenant console.",
+    "workspace_read_only_notice": "The enterprise connection, secret, and profiles are managed by a tenant administrator and are read-only here. You can choose which enabled profiles this workspace uses below.",
     "meta": {
       "scope": "Scope",
       "status": "Status",
@@ -2955,11 +2955,25 @@
     },
     "choices": {
       "title": "Step choices",
-      "description": "Profile choices that override the enterprise defaults for this workspace.",
+      "description": "Choose which enabled enterprise profiles this workspace uses for each step, or inherit the enterprise defaults.",
       "empty": "No workspace overrides are set.",
       "inherited": "Inherit enterprise default",
       "invalid_title": "Some steps are invalid",
-      "invalid_steps": "Invalid steps"
+      "invalid_steps": "Invalid steps",
+      "invalid_step_hint": "The selected profile is no longer available. Choose another profile or restore enterprise defaults.",
+      "invalid_option": "{{profile}} (unavailable)",
+      "reselect_required": "Re-select a profile for the invalid steps before saving, or restore enterprise defaults.",
+      "save": "Save choices",
+      "saving": "Saving...",
+      "restore": "Restore enterprise defaults",
+      "saved": "Workspace choices saved.",
+      "save_failed": "Could not save workspace choices. Try again.",
+      "conflict_title": "Configuration changed",
+      "conflict_description": "The workspace choices or enterprise configuration changed before saving. Refresh to review the latest values, then submit again.",
+      "conflict_refresh": "Refresh",
+      "refreshing": "Refreshing...",
+      "invalid_request": "The selected profiles were rejected. Refresh to review the latest options, then choose again.",
+      "no_options": "No enabled profiles apply to this step."
     },
     "steps": {
       "epic": "Epic",

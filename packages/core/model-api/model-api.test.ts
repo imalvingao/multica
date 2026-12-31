@@ -12,6 +12,7 @@ import {
   modelApiErrorInfo,
   modelApiKeys,
   tenantModelApiOptions,
+  workspaceChoicesIfMatch,
   workspaceModelApiOptions,
   type TenantModelApiSavePayload,
 } from "./index";
@@ -466,5 +467,99 @@ describe("modelApiQueries", () => {
     expect(qc.getQueryData(key)).toBeUndefined();
     await pending;
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe("workspace choices write (ARC-MUL-430 §3.2 PUT W/choices)", () => {
+  function headersOf(init: RequestInit): Record<string, string> {
+    return (init.headers ?? {}) as Record<string, string>;
+  }
+
+  it("quotes the workspace ETag as rev-choice_rev for If-Match", () => {
+    expect(workspaceChoicesIfMatch({ rev: 7, choice_rev: 9 })).toBe('"7-9"');
+    expect(workspaceChoicesIfMatch({ rev: 0, choice_rev: 0 })).toBe('"0-0"');
+  });
+
+  it("sends a complete choices replacement with If-Match and Idempotency-Key", async () => {
+    const controller = new AbortController();
+    const updated = {
+      ...WORKSPACE_VIEW,
+      choice_rev: 10,
+      choices: { epic: "p1" },
+      invalid_steps: [],
+    };
+    const { requests } = installFetch(Response.json(updated));
+    const result = await modelApiApi.updateWorkspaceChoices(
+      "ws 1",
+      {
+        choices: { epic: "p1" },
+        ifMatch: '"7-9"',
+        idempotencyKey: "11111111-2222-4333-8444-555555555555",
+      },
+      controller.signal,
+    );
+    expect(result).toMatchObject({ choice_rev: 10, choices: { epic: "p1" } });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toContain("/api/workspaces/ws%201/model-api/choices");
+    expect(requests[0]!.init.method).toBe("PUT");
+    expect(requests[0]!.init.signal).toBe(controller.signal);
+    const headers = headersOf(requests[0]!.init);
+    expect(headers["If-Match"]).toBe('"7-9"');
+    expect(headers["Idempotency-Key"]).toBe(
+      "11111111-2222-4333-8444-555555555555",
+    );
+    expect(headers["Content-Type"]).toBe("application/json");
+    // The body carries only `choices`: no workspace-level override fields.
+    expect(JSON.parse(String(requests[0]!.init.body))).toEqual({
+      choices: { epic: "p1" },
+    });
+    expect(Object.keys(JSON.parse(String(requests[0]!.init.body)))).toEqual([
+      "choices",
+    ]);
+  });
+
+  it("restores inheritance by sending an empty choices object", async () => {
+    const { requests } = installFetch(
+      Response.json({ ...WORKSPACE_VIEW, choice_rev: 11, choices: {}, invalid_steps: [] }),
+    );
+    const result = await modelApiApi.updateWorkspaceChoices("ws1", {
+      choices: {},
+      ifMatch: '"7-10"',
+      idempotencyKey: "key-1",
+    });
+    expect(result.choices).toEqual({});
+    expect(JSON.parse(String(requests[0]!.init.body))).toEqual({ choices: {} });
+  });
+
+  it("generates a distinct UUID idempotency key when none is supplied", () => {
+    const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const first = createModelApiIdempotencyKey();
+    const second = createModelApiIdempotencyKey();
+    expect(first).toMatch(uuidV4);
+    expect(second).toMatch(uuidV4);
+    expect(first).not.toBe(second);
+  });
+
+  it("still generates a UUID idempotency key when randomUUID is unavailable", () => {
+    vi.stubGlobal("crypto", {});
+    const key = createModelApiIdempotencyKey();
+    expect(key).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
+  it("falls back to an empty workspace projection on a malformed response", async () => {
+    installFetch(Response.json({ unexpected: true }));
+    const result = await modelApiApi.updateWorkspaceChoices("ws1", {
+      choices: { issue: "fast" },
+      ifMatch: '"7-9"',
+      idempotencyKey: "key-2",
+    });
+    expect(result).toMatchObject({
+      configured: false,
+      choices: {},
+      choice_rev: 0,
+      invalid_steps: [],
+    });
   });
 });

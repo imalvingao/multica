@@ -2883,7 +2883,7 @@
     "section_enterprise_description": "由租户管理员维护的租户级模型 API 配置。",
     "section_workspace_title": "工作区投影",
     "section_workspace_description": "当前工作区生效的只读视图。",
-    "workspace_read_only_notice": "此视图为只读。请在企业控制台更新模型 API 配置。",
+    "workspace_read_only_notice": "企业连接、密钥与模型档案由企业管理员维护，此处仅只读展示。你可以在下方为本工作区选择使用的已启用档案。",
     "meta": {
       "scope": "范围",
       "status": "状态",
@@ -2931,11 +2931,25 @@
     },
     "choices": {
       "title": "步骤选择",
-      "description": "覆盖当前工作区企业默认值的档位选择。",
+      "description": "为本工作区各步骤选择企业已启用的模型档案，或恢复继承企业默认。",
       "empty": "尚未设置工作区覆盖。",
       "inherited": "继承企业默认值",
       "invalid_title": "部分步骤无效",
-      "invalid_steps": "无效步骤"
+      "invalid_steps": "无效步骤",
+      "invalid_step_hint": "当前所选档案已不可用。请重新选择其他档案或恢复企业默认。",
+      "invalid_option": "{{profile}}（不可用）",
+      "reselect_required": "保存前请为失效步骤重新选择档案，或恢复企业默认。",
+      "save": "保存选择",
+      "saving": "保存中...",
+      "restore": "恢复企业默认",
+      "saved": "工作区选择已保存。",
+      "save_failed": "无法保存工作区选择，请重试。",
+      "conflict_title": "配置已变更",
+      "conflict_description": "保存前工作区选择或企业配置已发生变化。请刷新查看最新值后重新提交。",
+      "conflict_refresh": "刷新",
+      "refreshing": "刷新中...",
+      "invalid_request": "所选档案被拒绝。请刷新查看最新可选项后重新选择。",
+      "no_options": "没有适用于该步骤的已启用档案。"
     },
     "steps": {
       "epic": "史诗",

@@ -2,8 +2,9 @@ export {
   createModelApiIdempotencyKey,
   formatModelApiIfMatch,
   modelApiApi,
+  workspaceChoicesIfMatch,
 } from "./api";
-export type { ModelApiWriteOptions } from "./api";
+export type { ModelApiWriteOptions, WorkspaceChoicesUpdate } from "./api";
 export { modelApiErrorInfo } from "./errors";
 export type { ModelApiErrorInfo } from "./errors";
 export {

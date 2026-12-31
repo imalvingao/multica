@@ -1596,3 +1596,190 @@ describe("InitPage enterprise model API entry", () => {
     },
   );
 });
+
+const DF_PROFILES = [
+  ...MODEL_API_TENANT_VIEW.profiles,
+  {
+    id: "smart",
+    label: "Smart",
+    model: "model-smart",
+    steps: ["issue", "story"],
+    enabled: true,
+    max_input_bytes: 32000,
+    max_output_tokens: 4096,
+    max_cost_per_call_micros: 8000,
+  },
+];
+
+const DF_WORKSPACE_VIEW = {
+  ...MODEL_API_TENANT_VIEW,
+  rev: 7,
+  generation: 4,
+  egress_permit: undefined,
+  secret_configured: undefined,
+  default_profiles: { issue: "fast", story: "smart" },
+  profiles: DF_PROFILES,
+  choice_rev: 9,
+  choices: { issue: "fast" },
+  invalid_steps: [] as string[],
+};
+
+type DfWriteRequest = {
+  pathname: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+};
+
+function installDfFetch(
+  handler: (pathname: string, init: RequestInit) => Response,
+) {
+  const requests: DfWriteRequest[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input)).pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      let body: unknown;
+      if (typeof init?.body === "string") body = JSON.parse(init.body);
+      requests.push({ pathname, method, headers, body });
+      return handler(pathname, init ?? {});
+    }),
+  );
+  const client = new ApiClient("https://api.example.test");
+  client.setToken("token-1");
+  setApiInstance(client);
+  return requests;
+}
+
+describe("InitPage workspace model API choices in both layouts (DF)", () => {
+  it.each(["classic", "multica_v1"] as const)(
+    "re-selects from an invalid step with keyboard, Tabs to Save and presses Enter in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess({ canViewTenant: false, canViewWorkspace: true });
+      const invalidView = {
+        ...DF_WORKSPACE_VIEW,
+        choice_rev: 12,
+        choices: { issue: "fast", story: "removed" },
+        invalid_steps: ["story"],
+      };
+      const updated = {
+        ...DF_WORKSPACE_VIEW,
+        choice_rev: 13,
+        choices: { issue: "fast", story: "smart" },
+        invalid_steps: [],
+      };
+      const requests = installDfFetch((pathname, init) => {
+        if (pathname === "/api/workspaces/ws-1/model-api" && (init.method ?? "GET") === "GET") {
+          return Response.json(invalidView);
+        }
+        if (
+          pathname === "/api/workspaces/ws-1/model-api/choices" &&
+          init.method === "PUT"
+        ) {
+          return Response.json(updated);
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const user = userEvent.setup();
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      if (layout === "classic") {
+        renderClassicInit(qc);
+      } else {
+        renderV1Init(qc);
+      }
+
+      const story = await screen.findByRole("combobox", { name: "Story" });
+      expect(story.tagName).toBe("SELECT");
+      expect(story).toHaveValue("removed");
+      expect(story).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByText("Some steps are invalid")).toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Epic" })).toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Issue" })).toHaveValue("fast");
+      const save = screen.getByRole("button", { name: "Save choices" });
+      expect(save).toBeDisabled();
+      // Layout-specific shell still hosts the same shared choice controls.
+      if (layout === "classic") {
+        expect(document.querySelector('[data-slot="space-panel"]')).not.toBeNull();
+      } else {
+        expect(document.querySelector('[data-slot="list-column"]')).not.toBeNull();
+        expect(document.querySelector('[data-slot="collab-nav"]')).toBeNull();
+        expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
+      }
+      // No workspace override inputs are rendered in either layout.
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+
+      // Start on the invalid step, re-select a valid profile, Tab through the
+      // remaining control to Save, and activate it with Enter.
+      story.focus();
+      expect(story).toHaveFocus();
+      await user.selectOptions(story, "smart");
+      expect(story).toHaveValue("smart");
+      expect(story).not.toHaveAttribute("aria-invalid");
+      expect(save).toBeEnabled();
+      await user.tab();
+      expect(screen.getByRole("combobox", { name: "Issue" })).toHaveFocus();
+      await user.tab();
+      expect(save).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() =>
+        expect(requests.filter((request) => request.method === "PUT")).toHaveLength(1),
+      );
+      // Wait for the save to settle before checking the announcement and focus.
+      expect(
+        await screen.findByText("Workspace choices saved."),
+      ).toBeInTheDocument();
+      expect(requests.filter((request) => request.method === "PUT")).toHaveLength(1);
+      const put = requests.find((request) => request.method === "PUT")!;
+      expect(put.pathname).toBe("/api/workspaces/ws-1/model-api/choices");
+      expect(put.headers["If-Match"]).toBe('"7-12"');
+      expect(put.headers["Idempotency-Key"]).toBeTruthy();
+      expect(put.body).toEqual({ choices: { issue: "fast", story: "smart" } });
+      expect(Object.keys(put.body as Record<string, unknown>)).toEqual(["choices"]);
+      expect(screen.queryByText("Some steps are invalid")).not.toBeInTheDocument();
+      expect(screen.getByTestId("model-api-choices")).toHaveFocus();
+    },
+  );
+
+  it.each(["classic", "multica_v1"] as const)(
+    "exposes no override entry and shows the invalid-choice prompt in the %s layout",
+    async (layout) => {
+      navigationState.search = "tab=model-api";
+      grantModelApiAccess({ canViewTenant: false, canViewWorkspace: true });
+      const invalidView = {
+        ...DF_WORKSPACE_VIEW,
+        choices: { issue: "fast", story: "removed" },
+        invalid_steps: ["story"],
+      };
+      const requests = installDfFetch((pathname) => {
+        if (pathname === "/api/workspaces/ws-1/model-api") {
+          return Response.json(invalidView);
+        }
+        return new Response("unexpected", { status: 500 });
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      if (layout === "classic") {
+        renderClassicInit(qc);
+      } else {
+        renderV1Init(qc);
+      }
+
+      const story = await screen.findByRole("combobox", { name: "Story" });
+      expect(story).toHaveValue("removed");
+      expect(screen.getByText("Some steps are invalid")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Save choices" }),
+      ).toBeDisabled();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+      expect(requests.map((request) => request.method)).toEqual(["GET"]);
+    },
+  );
+});
