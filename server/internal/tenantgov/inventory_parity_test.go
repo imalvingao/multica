@@ -83,6 +83,10 @@ func TestRouteInventoryParity(t *testing.T) {
 			if rt.Guard != tenantgov.GuardPlatformSaaS {
 				t.Errorf("access-conversion route guard = %s, want platform_saas", rt.Guard)
 			}
+		case rt.Pattern == "/api/workspaces/{id}/model-api":
+			if rt.Guard != tenantgov.GuardTenantControlPlane {
+				t.Errorf("model-api workspace route guard = %s, want tenant_control_plane", rt.Guard)
+			}
 		case strings.HasPrefix(rt.Pattern, "/api/agents/"):
 			if rt.Guard != tenantgov.GuardTenantModeFull {
 				t.Errorf("agent route %s %s guard = %s, want tenant_mode_full", rt.Method, rt.Pattern, rt.Guard)

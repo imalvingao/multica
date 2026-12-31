@@ -102,6 +102,8 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 		r.Get("/{tid}/migration/reports", h.ListTenantMigrationReports)
 		r.Post("/{tid}/migration/conflicts/resolve", h.TenantResolveConflicts)
 		r.Post("/{tid}/migration/access-conversion/batch", h.BatchAccessConversion)
+		r.Get("/{tid}/model-api", h.GetTenantModelAPI)
+		r.Put("/{tid}/model-api", h.PutTenantModelAPI)
 	})
 
 }
@@ -110,6 +112,7 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 // existing /api/workspaces/{id} route tree. Mounting a second chi route for
 // that pattern would replace the workspace subtree and hide its content routes.
 func (h *Handler) RegisterTenantWorkspaceRoutes(r chi.Router) {
+	r.With(requireTenantControlPlaneMode).Get("/model-api", h.GetWorkspaceModelAPI)
 	r.With(requireTenantModeFull).Post("/join-requests", h.CreateWorkspaceJoinRequest)
 	r.With(requireTenantModeFull).Get("/join-requests", h.ListWorkspaceJoinRequests)
 	r.With(requireTenantModeFull).Post("/join-requests/{reqId}/approve", h.DecideWorkspaceJoinRequest(true))
