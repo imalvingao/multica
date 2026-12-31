@@ -207,7 +207,7 @@
     "attempt": "{{step}} · tentative {{attempt}}",
     "attempt_running": "En cours",
     "attempt_succeeded": "Réussie",
-    "attempt_failed": "Échouée",
+    "attempt_failed": "Échec ({{code}})",
     "failed": "La génération a échoué ({{code}}). Réessayez ce niveau ou continuez manuellement.",
     "retry": "Réessayer le niveau",
     "manual": "Continuer manuellement",

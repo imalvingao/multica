@@ -207,7 +207,7 @@
     "attempt": "{{step}} · intento {{attempt}}",
     "attempt_running": "En curso",
     "attempt_succeeded": "Correcto",
-    "attempt_failed": "Fallido",
+    "attempt_failed": "Falló ({{code}})",
     "failed": "La generación falló ({{code}}). Reintenta este nivel o continúa manualmente.",
     "retry": "Reintentar nivel",
     "manual": "Continuar manualmente",

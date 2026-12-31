@@ -207,7 +207,7 @@
     "attempt": "{{step}} · 第 {{attempt}} 次嘗試",
     "attempt_running": "進行中",
     "attempt_succeeded": "已完成",
-    "attempt_failed": "失敗",
+    "attempt_failed": "失敗（{{code}}）",
     "failed": "產生失敗（{{code}}），可重試本層或轉手工。",
     "retry": "重試本層",
     "manual": "轉手工繼續",

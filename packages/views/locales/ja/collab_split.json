@@ -207,7 +207,7 @@
     "attempt": "{{step}} · 試行 {{attempt}}",
     "attempt_running": "実行中",
     "attempt_succeeded": "成功",
-    "attempt_failed": "失敗",
+    "attempt_failed": "失敗（{{code}}）",
     "failed": "生成に失敗しました（{{code}}）。このレイヤーを再試行するか手動で続行してください。",
     "retry": "レイヤーを再試行",
     "manual": "手動で続行",

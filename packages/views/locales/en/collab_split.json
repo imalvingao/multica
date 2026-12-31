@@ -207,7 +207,7 @@
     "attempt": "{{step}} · attempt {{attempt}}",
     "attempt_running": "Running",
     "attempt_succeeded": "Succeeded",
-    "attempt_failed": "Failed",
+    "attempt_failed": "Failed ({{code}})",
     "failed": "Generation failed ({{code}}). Retry this layer or continue manually.",
     "retry": "Retry layer",
     "manual": "Continue manually",

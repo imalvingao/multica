@@ -207,7 +207,7 @@
     "attempt": "{{step}} · {{attempt}}번째 시도",
     "attempt_running": "진행 중",
     "attempt_succeeded": "완료",
-    "attempt_failed": "실패",
+    "attempt_failed": "실패 ({{code}})",
     "failed": "생성에 실패했습니다({{code}}). 이 계층을 다시 시도하거나 수동으로 계속하세요.",
     "retry": "계층 다시 시도",
     "manual": "수동으로 계속",

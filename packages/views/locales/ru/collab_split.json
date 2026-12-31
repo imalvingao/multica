@@ -207,7 +207,7 @@
     "attempt": "{{step}} · попытка {{attempt}}",
     "attempt_running": "Выполняется",
     "attempt_succeeded": "Успешно",
-    "attempt_failed": "Ошибка",
+    "attempt_failed": "Ошибка ({{code}})",
     "failed": "Генерация не удалась ({{code}}). Повторите уровень или продолжите вручную.",
     "retry": "Повторить уровень",
     "manual": "Продолжить вручную",

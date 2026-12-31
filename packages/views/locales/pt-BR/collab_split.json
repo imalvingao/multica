@@ -207,7 +207,7 @@
     "attempt": "{{step}} · tentativa {{attempt}}",
     "attempt_running": "Em andamento",
     "attempt_succeeded": "Concluída",
-    "attempt_failed": "Falhou",
+    "attempt_failed": "Falhou ({{code}})",
     "failed": "A geração falhou ({{code}}). Tente novamente esta camada ou continue manualmente.",
     "retry": "Tentar camada novamente",
     "manual": "Continuar manualmente",
