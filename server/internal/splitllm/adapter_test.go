@@ -760,6 +760,111 @@ func TestAdapterInvokeParentKeyLeakRejectedWithZeroEgress(t *testing.T) {
 	}
 }
 
+func TestAdapterInvokeDirectSourceStarts(t *testing.T) {
+	episStart := baseEpicLayer()
+	storyStart := baseStoryLayer()
+	storyStart.Source = LayerSource{Kind: "epic", Title: "Epic source", Description: "Epic source description", Criteria: []string{"epic criterion"}}
+	storyStart.Parents = []LayerParent{{Key: "$source", Kind: "epic", Title: "Epic one", Description: "Epic description", Criteria: []string{"epic criterion"}}}
+	issueStart := baseIssueLayer()
+	issueStart.Source = LayerSource{Kind: "story", Title: "Story source", Description: "Story source description", Criteria: []string{"story criterion"}}
+	issueStart.Parents = []LayerParent{{Key: "$source", Kind: "story", Title: "Story one", Type: "user_story", Priority: "high"}}
+	cases := []struct {
+		name   string
+		layer  LayerInput
+		output string
+	}{
+		{"requirement to epic", episStart, `{"schema":"split.v1","step":"epic","items":[{"parent":"$source","fields":{"title":"Epic A"}}]}`},
+		{"epic to story", storyStart, `{"schema":"split.v1","step":"story","items":[{"parent":"$source","fields":{"title":"Story A","type":"user_story"}}]}`},
+		{"story to issue", issueStart, `{"schema":"split.v1","step":"issue","items":[{"parent":"$source","fields":{"title":"Issue A","priority":"high"}}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAdapterHarness(t, nil)
+			h.respondOK(tc.output)
+			result, err := h.adapter.Invoke(context.Background(), invocationForTestLayer(t, tc.layer))
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if result.ErrorCode != "" || string(result.Output) != tc.output {
+				t.Fatalf("result = %+v, want adopted candidate", result)
+			}
+			if got := h.count(); got != 1 {
+				t.Fatalf("requests = %d, want 1", got)
+			}
+			captured := h.captured()
+			if len(captured) != 1 {
+				t.Fatalf("captured requests = %d, want 1", len(captured))
+			}
+			var requestBody struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(captured[0].Body, &requestBody); err != nil {
+				t.Fatalf("unmarshal captured request body: %v", err)
+			}
+			foundSourceKey := false
+			for _, message := range requestBody.Messages {
+				if strings.Contains(message.Content, `"key":"$source"`) {
+					foundSourceKey = true
+				}
+			}
+			if !foundSourceKey {
+				t.Fatalf("outbound request missing $source parent key")
+			}
+		})
+	}
+}
+
+func TestAdapterInvokeInvalidParentStartRejectedWithZeroEgress(t *testing.T) {
+	cases := []struct {
+		name  string
+		layer func() LayerInput
+	}{
+		{"synthetic UUID parent key", func() LayerInput {
+			layer := baseStoryLayer()
+			layer.Parents[0].Key = "abcdef01-2345-4678-9123-456789abcdef"
+			return layer
+		}},
+		{"arbitrary parent key", func() LayerInput {
+			layer := baseStoryLayer()
+			layer.Parents[0].Key = "parent-alpha"
+			return layer
+		}},
+		{"mixed source and temporary parents", func() LayerInput {
+			layer := baseStoryLayer()
+			layer.Source.Kind = "epic"
+			layer.Parents = []LayerParent{
+				{Key: "$source", Kind: "epic", Title: "Epic source"},
+				{Key: "e1", Kind: "epic", Title: "Epic one"},
+			}
+			return layer
+		}},
+		{"source key wrong level", func() LayerInput {
+			layer := baseStoryLayer()
+			layer.Source.Kind = "requirement"
+			layer.Parents = []LayerParent{{Key: "$source", Kind: "requirement", Title: "Requirement source"}}
+			return layer
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAdapterHarness(t, nil)
+			h.respondOK(`{"schema":"split.v1","step":"story","items":[{"parent":"$source","fields":{"title":"Story A"}}]}`)
+			result, err := h.adapter.Invoke(context.Background(), invocationForTestLayer(t, tc.layer()))
+			if err == nil || !errors.Is(err, ErrInvocationRejected) {
+				t.Fatalf("error = %v, want ErrInvocationRejected", err)
+			}
+			if len(result.Output) != 0 {
+				t.Fatalf("rejected invocation must not produce output")
+			}
+			if got := h.count(); got != 0 {
+				t.Fatalf("requests = %d, want 0", got)
+			}
+		})
+	}
+}
+
 func TestAdapterInvokeCriteriaBoundsZeroEgressOrOneRequest(t *testing.T) {
 	storyOutput := `{"schema":"split.v1","step":"story","items":[{"parent":"e1","fields":{"title":"Story A"}}]}`
 	boundaryCriteria := func(n, size int) []string {

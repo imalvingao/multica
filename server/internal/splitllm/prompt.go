@@ -178,9 +178,18 @@ func validLayerStep(step string) bool {
 // temporary local id for the parent kind. Real business identifiers (including
 // UUIDs) and arbitrary caller-chosen keys are rejected before any request.
 func validLayerParentKey(key, parentKind string) bool {
+	// The reserved source key is valid for any direct start (requirement to
+	// epic, epic to story, story to issue); the loop below enforces uniqueness,
+	// source-kind equality and adjacent layer ordering.
+	if key == "$source" {
+		switch parentKind {
+		case "requirement", "epic", "story":
+			return true
+		default:
+			return false
+		}
+	}
 	switch parentKind {
-	case "requirement":
-		return key == "$source"
 	case "epic":
 		return validServerTempKey(key, "e")
 	case "story":

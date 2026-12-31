@@ -157,6 +157,45 @@ func TestBuildPromptPayloadEmitsOnlyAllowedFields(t *testing.T) {
 	}
 }
 
+func TestBuildPromptPayloadDirectSourceStarts(t *testing.T) {
+	starts := []struct {
+		name  string
+		layer LayerInput
+	}{
+		{"requirement to epic", baseEpicLayer()},
+		{"epic to story", func() LayerInput {
+			layer := baseStoryLayer()
+			layer.Source = LayerSource{Kind: "epic", Title: "Epic source", Description: "Epic source description", Criteria: []string{"epic criterion"}}
+			layer.Parents = []LayerParent{{Key: "$source", Kind: "epic", Title: "Epic one", Description: "Epic description", Criteria: []string{"epic criterion"}}}
+			return layer
+		}()},
+		{"story to issue", func() LayerInput {
+			layer := baseIssueLayer()
+			layer.Source = LayerSource{Kind: "story", Title: "Story source", Description: "Story source description", Criteria: []string{"story criterion"}}
+			layer.Parents = []LayerParent{{Key: "$source", Kind: "story", Title: "Story one", Type: "user_story", Priority: "high"}}
+			return layer
+		}()},
+	}
+	for _, tc := range starts {
+		t.Run(tc.name, func(t *testing.T) {
+			prepared, err := BuildPromptPayload(tc.layer, 1<<20)
+			if err != nil {
+				t.Fatalf("BuildPromptPayload: %v", err)
+			}
+			if prepared.Step != tc.layer.Step || len(prepared.Parents) != 1 || prepared.Parents[0] != "$source" {
+				t.Fatalf("prepared = %+v, want single $source parent", prepared)
+			}
+			var payload outboundPayload
+			if err := json.Unmarshal(prepared.Payload, &payload); err != nil {
+				t.Fatalf("unmarshal payload: %v", err)
+			}
+			if len(payload.Parents) != 1 || payload.Parents[0].Key != "$source" || payload.Parents[0].Kind != tc.layer.Source.Kind {
+				t.Fatalf("payload parents = %+v, want $source kind %q", payload.Parents, tc.layer.Source.Kind)
+			}
+		})
+	}
+}
+
 func TestBuildPromptPayloadExcludesBatchIDAndExistingPrimary(t *testing.T) {
 	input := baseEpicLayer()
 	input.BatchID = "11111111-1111-4111-8111-111111111111"
@@ -198,7 +237,7 @@ func TestBuildPromptPayloadValidationMatrix(t *testing.T) {
 		{"too many parents", baseEpicLayer, func(i *LayerInput) {
 			parents := make([]LayerParent, 0, 101)
 			for n := 0; n < 101; n++ {
-				parents = append(parents, LayerParent{Key: "e" + itoaTest(n), Kind: "story", Title: "t"})
+				parents = append(parents, LayerParent{Key: "e" + itoaTest(n+1), Kind: "story", Title: "t"})
 			}
 			i.Step = "issue"
 			i.Parents = parents
@@ -214,6 +253,22 @@ func TestBuildPromptPayloadValidationMatrix(t *testing.T) {
 		{"source parent combined", baseEpicLayer, func(i *LayerInput) {
 			i.Parents = append(i.Parents, LayerParent{Key: "e1", Kind: "requirement", Title: "x"})
 		}, ErrPromptRejected},
+		{"source parent mixed with temp key", baseStoryLayer, func(i *LayerInput) {
+			i.Source.Kind = "epic"
+			i.Parents = []LayerParent{
+				{Key: "$source", Kind: "epic", Title: "Epic source"},
+				{Key: "e1", Kind: "epic", Title: "Epic one"},
+			}
+		}, ErrPromptRejected},
+		{"source key wrong non-adjacent level", baseStoryLayer, func(i *LayerInput) {
+			i.Source.Kind = "requirement"
+			i.Parents = []LayerParent{{Key: "$source", Kind: "requirement", Title: "Requirement source"}}
+		}, ErrPromptRejected},
+		{"source key kind mismatch with source", baseStoryLayer, func(i *LayerInput) {
+			i.Source.Kind = "requirement"
+			i.Parents = []LayerParent{{Key: "$source", Kind: "epic", Title: "Epic source"}}
+		}, ErrPromptRejected},
+		{"arbitrary parent key", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Key = "parent-alpha" }, ErrPromptRejected},
 		{"source parent kind mismatch", baseEpicLayer, func(i *LayerInput) { i.Parents[0].Kind = "epic" }, ErrPromptRejected},
 		{"parent kind empty", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Kind = "" }, ErrPromptRejected},
 		{"parent kind same step", baseStoryLayer, func(i *LayerInput) { i.Parents[0].Kind = "story" }, ErrPromptRejected},
