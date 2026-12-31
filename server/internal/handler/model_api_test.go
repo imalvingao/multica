@@ -1503,6 +1503,8 @@ func TestModelAPIRoutesRespectControlPlaneMode(t *testing.T) {
 	}
 	tenantPath := "/api/tenants/" + uuid.NewString() + "/model-api"
 	tenantStatePath := tenantPath + "/state"
+	tenantSecretPath := tenantPath + "/secret"
+	tenantTestPath := tenantPath + "/test"
 	workspacePath := "/api/workspaces/" + uuid.NewString() + "/model-api"
 
 	// Tenant mode: both routes reach the handler (401 without X-User-ID).
@@ -1514,6 +1516,12 @@ func TestModelAPIRoutesRespectControlPlaneMode(t *testing.T) {
 	}
 	if rec := do("tenant", http.MethodPut, tenantStatePath); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("tenant PUT T/state = %d %s, want 401 from handler", rec.Code, rec.Body.String())
+	}
+	if rec := do("tenant", http.MethodPut, tenantSecretPath); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("tenant PUT T/secret = %d %s, want 401 from handler", rec.Code, rec.Body.String())
+	}
+	if rec := do("tenant", http.MethodPost, tenantTestPath); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("tenant POST T/test = %d %s, want 401 from handler", rec.Code, rec.Body.String())
 	}
 	if rec := do("tenant", http.MethodGet, workspacePath); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("tenant GET W = %d %s, want 401 from handler", rec.Code, rec.Body.String())
@@ -1531,12 +1539,24 @@ func TestModelAPIRoutesRespectControlPlaneMode(t *testing.T) {
 	if rec := do("dual", http.MethodPut, tenantStatePath); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tenant_mode_unavailable") {
 		t.Fatalf("dual PUT T/state = %d %s, want 403 tenant_mode_unavailable", rec.Code, rec.Body.String())
 	}
+	if rec := do("dual", http.MethodPut, tenantSecretPath); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tenant_mode_unavailable") {
+		t.Fatalf("dual PUT T/secret = %d %s, want 403 tenant_mode_unavailable", rec.Code, rec.Body.String())
+	}
+	if rec := do("dual", http.MethodPost, tenantTestPath); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tenant_mode_unavailable") {
+		t.Fatalf("dual POST T/test = %d %s, want 403 tenant_mode_unavailable", rec.Code, rec.Body.String())
+	}
 	// Legacy hides both route families.
 	if rec := do("legacy", http.MethodGet, tenantPath); rec.Code != http.StatusNotFound {
 		t.Fatalf("legacy GET T = %d %s, want 404", rec.Code, rec.Body.String())
 	}
 	if rec := do("legacy", http.MethodPut, tenantStatePath); rec.Code != http.StatusNotFound {
 		t.Fatalf("legacy PUT T/state = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+	if rec := do("legacy", http.MethodPut, tenantSecretPath); rec.Code != http.StatusNotFound {
+		t.Fatalf("legacy PUT T/secret = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+	if rec := do("legacy", http.MethodPost, tenantTestPath); rec.Code != http.StatusNotFound {
+		t.Fatalf("legacy POST T/test = %d %s, want 404", rec.Code, rec.Body.String())
 	}
 	if rec := do("legacy", http.MethodGet, workspacePath); rec.Code != http.StatusNotFound {
 		t.Fatalf("legacy GET W = %d %s, want 404", rec.Code, rec.Body.String())

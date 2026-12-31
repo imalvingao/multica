@@ -781,6 +781,7 @@ type modelAPICommandRecord struct {
 	Digest        string
 	Status        string
 	ResultVersion *int64
+	ResultPayload []byte
 	Active        bool
 }
 
@@ -790,10 +791,10 @@ type modelAPICommandRecord struct {
 func loadModelAPICommand(ctx context.Context, tx pgx.Tx, tenantID, actorID, routeScope string, key uuid.UUID) (*modelAPICommandRecord, error) {
 	var rec modelAPICommandRecord
 	err := tx.QueryRow(ctx, `
-		SELECT request_digest, status, result_version, expires_at > now()
+		SELECT request_digest, status, result_version, result_payload, expires_at > now()
 		FROM model_command
 		WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND route_scope=$3 AND key=$4::uuid
-	`, tenantID, actorID, routeScope, key.String()).Scan(&rec.Digest, &rec.Status, &rec.ResultVersion, &rec.Active)
+	`, tenantID, actorID, routeScope, key.String()).Scan(&rec.Digest, &rec.Status, &rec.ResultVersion, &rec.ResultPayload, &rec.Active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

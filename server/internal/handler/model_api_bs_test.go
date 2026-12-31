@@ -266,8 +266,12 @@ func bsAssertAuditSweep(t *testing.T, tenantID string, startedAt time.Time, want
 				if len(fields) != 0 || before != after {
 					t.Fatalf("audit row %d noop changed=%v before=%d after=%d", i, fields, before, after)
 				}
-			case modelAPIActionCreated, modelAPIActionUpdated, modelAPIActionStateUpdated:
+			case modelAPIActionCreated, modelAPIActionUpdated, modelAPIActionStateUpdated, modelAPIActionSecretBound:
 				if len(fields) == 0 || after <= before {
+					t.Fatalf("audit row %d %s changed=%v before=%d after=%d", i, row.Action, fields, before, after)
+				}
+			case modelAPIActionTestDispatched, modelAPIActionTestSucceeded:
+				if len(fields) != 0 || before != after {
 					t.Fatalf("audit row %d %s changed=%v before=%d after=%d", i, row.Action, fields, before, after)
 				}
 			default:

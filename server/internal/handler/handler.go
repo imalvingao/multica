@@ -49,6 +49,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/splitllm"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -328,6 +329,13 @@ type Handler struct {
 	// CollabSplitLLMWorker polls the shared external split configuration state
 	// and drives the fail-closed in-process external execution skeleton.
 	CollabSplitLLMWorker interface{ Run(context.Context) }
+	// ModelAPIEgress customizes the guarded HTTP transport used by the tenant
+	// model API connectivity probe. The zero value uses the hardened defaults
+	// (real resolver/dialer); tests inject a deterministic transport here.
+	ModelAPIEgress splitllm.EgressOptions
+	// ModelAPINow overrides the clock used for credential validity checks.
+	// Nil uses time.Now.
+	ModelAPINow func() time.Time
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.
