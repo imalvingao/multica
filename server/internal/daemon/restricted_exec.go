@@ -513,8 +513,17 @@ func (d *Daemon) handleRestrictedTask(ctx context.Context, task Task, rt Runtime
 	// ordinary dispatched -> running -> completed lifecycle, and the completion
 	// handler only transitions tasks that are running.
 	if _, err := d.client.StartTask(ctx, task); err != nil {
+		// StartTask errors can embed the server response body. The restricted
+		// path logs only allowed correlation fields and a fixed reason.
 		d.restrictedLogger().Warn("restricted split start failed",
-			"task_id", task.ID, "runtime_id", task.RuntimeID, "reason", restrictedReasonUnavailable, "error", err)
+			"trace", task.ID,
+			"task_id", task.ID,
+			"run_id", task.ID,
+			"runtime_id", task.RuntimeID,
+			"agent_id", task.AgentID,
+			"generation", snap.Generation,
+			"module_digest", mod.Digest,
+			"reason", restrictedReasonUnavailable)
 		d.failRestrictedTask(ctx, task, &rc, restrictedReasonUnavailable, taskfailure.ReasonAgentUnknown.String(), snap.Generation, mod.Digest, started)
 		return
 	}
@@ -525,7 +534,9 @@ func (d *Daemon) handleRestrictedTask(ctx context.Context, task Task, rt Runtime
 	}
 	watchCtx, stopWatch := context.WithCancel(runCtx)
 	defer stopWatch()
-	cancelledByPoll := d.watchTaskCancellation(watchCtx, task.ID, pollInterval, d.restrictedLogger().With("task", task.ID))
+	// The watcher must not log raw status responses or request errors on the
+	// restricted path; handleRestrictedTask audits a fixed reason below.
+	cancelledByPoll := d.watchRestrictedTaskCancellation(watchCtx, task.ID, pollInterval)
 	go func() {
 		select {
 		case <-cancelledByPoll:

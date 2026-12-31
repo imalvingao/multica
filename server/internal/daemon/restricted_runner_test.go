@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -784,6 +785,100 @@ func TestRestrictedRunnerCallbackFailureAuditDistinct(t *testing.T) {
 	}
 	if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); !strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
 		t.Fatalf("callback failure wrongly revoked capability: %q", caps)
+	}
+}
+
+func TestRestrictedRunnerStartFailureLogsOnlyCorrelationFields(t *testing.T) {
+	const sentinel = "SENSITIVE_START_BODY_SENTINEL_9f3b"
+	mod := wasmTestModule{outputJSON: restrictedValidOutput("story")}
+	registryPath, _ := restrictedTestRegistry(t, mod, "codex", "model-a")
+	srv := newRestrictedTestServer(t)
+	srv.mu.Lock()
+	srv.startFailureStatus = http.StatusConflict
+	srv.startFailureBody = `{"error":"claim_rejected","detail":"` + sentinel + `"}`
+	srv.mu.Unlock()
+	d, logs := newRestrictedTestDaemon(t, registryPath, srv)
+	ids := registerRestrictedTestRuntimes(t, d, srv, "codex")
+	task := claimRestrictedTestTask(t, d, srv, ids[0], restrictedSplitTaskOptions{
+		ExtraTop: map[string]any{
+			"start_claim_supported": true,
+			"dispatched_at":         "2026-12-31T00:00:00Z",
+		},
+	})
+	d.handleTask(context.Background(), task, nil)
+	if d.restrictedStarts.Load() != 0 {
+		t.Fatalf("restricted module started %d times after start failure, want 0", d.restrictedStarts.Load())
+	}
+	if completes := srv.completesCopy(); len(completes) != 0 {
+		t.Fatalf("start failure produced completion callback: %#v", completes)
+	}
+	fails := srv.failsCopy()
+	if len(fails) != 1 || fails[0].FailureReason != taskfailure.ReasonAgentUnknown.String() ||
+		!strings.Contains(fails[0].Error, restrictedReasonUnavailable) {
+		t.Fatalf("start failure callback = %#v", fails)
+	}
+	text := logs.String()
+	if strings.Contains(text, sentinel) {
+		t.Fatalf("start failure log leaked response body: %s", text)
+	}
+	for _, forbidden := range []string{"error=", "requestError", "errStartClaimRejected", "returned 409", "reason=completed"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("start failure log contains forbidden %q: %s", forbidden, text)
+		}
+	}
+	if !strings.Contains(text, "reason="+restrictedReasonUnavailable) {
+		t.Fatalf("start failure audit missing fixed reason: %s", text)
+	}
+}
+
+func TestRestrictedRunnerStatusPollingInterruptionRedactsBody(t *testing.T) {
+	const sentinel = "SENSITIVE_STATUS_BODY_SENTINEL_7c1d"
+	mod := wasmTestModule{generateLoop: true, outputJSON: restrictedValidOutput("story")}
+	registryPath, _ := restrictedTestRegistryWithSpec(t, mod, 60000, 0)
+	srv := newRestrictedTestServer(t)
+	srv.mu.Lock()
+	srv.statusFailureStatus = http.StatusNotFound
+	srv.statusFailureBody = `{"error":"task not found","detail":"` + sentinel + `"}`
+	srv.mu.Unlock()
+	d, logs := newRestrictedTestDaemon(t, registryPath, srv)
+	ids := registerRestrictedTestRuntimes(t, d, srv, "codex")
+	task := claimRestrictedTestTask(t, d, srv, ids[0], restrictedSplitTaskOptions{})
+	done := make(chan struct{})
+	go func() {
+		d.handleTask(context.Background(), task, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("status polling 404 did not interrupt restricted execution promptly")
+	}
+	if d.restrictedStarts.Load() != 1 {
+		t.Fatalf("restricted starts = %d, want 1", d.restrictedStarts.Load())
+	}
+	srv.mu.Lock()
+	statusCalls := srv.statusCalls
+	srv.mu.Unlock()
+	if statusCalls == 0 {
+		t.Fatal("status endpoint was never polled")
+	}
+	if completes := srv.completesCopy(); len(completes) != 0 {
+		t.Fatalf("status polling 404 produced completion callback: %#v", completes)
+	}
+	if fails := srv.failsCopy(); len(fails) != 0 {
+		t.Fatalf("status polling 404 produced failure callback: %#v", fails)
+	}
+	text := logs.String()
+	if strings.Contains(text, sentinel) {
+		t.Fatalf("status polling log leaked response body: %s", text)
+	}
+	for _, forbidden := range []string{"error=", "requestError", "returned 404", "reason=completed"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("status polling log contains forbidden %q: %s", forbidden, text)
+		}
+	}
+	if !strings.Contains(text, "reason="+restrictedReasonCancelled) {
+		t.Fatalf("status polling interruption audit missing fixed reason: %s", text)
 	}
 }
 

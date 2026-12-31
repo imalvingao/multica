@@ -6914,6 +6914,24 @@ func shouldInterruptAgent(status string, err error) bool {
 // covers the task. Ticks keep the base cadence, so when the connection drops,
 // or a check fails, the watcher polls again within one tick.
 func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollInterval time.Duration, taskLog *slog.Logger) <-chan struct{} {
+	return d.watchTaskCancellationWithInterrupt(ctx, taskID, pollInterval, func(status string, err error) {
+		if err != nil {
+			taskLog.Info("task gone server-side, interrupting agent", "error", err)
+		} else {
+			taskLog.Info("task reached terminal state server-side, interrupting agent", "status", status)
+		}
+	})
+}
+
+// watchRestrictedTaskCancellation is watchTaskCancellation for restricted
+// tasks. Status responses and request errors can contain server response
+// bodies, so the restricted path never logs them; handleRestrictedTask emits
+// a fixed-reason audit entry with correlation fields when cancellation wins.
+func (d *Daemon) watchRestrictedTaskCancellation(ctx context.Context, taskID string, pollInterval time.Duration) <-chan struct{} {
+	return d.watchTaskCancellationWithInterrupt(ctx, taskID, pollInterval, nil)
+}
+
+func (d *Daemon) watchTaskCancellationWithInterrupt(ctx context.Context, taskID string, pollInterval time.Duration, logInterrupt func(status string, err error)) <-chan struct{} {
 	cancelled := make(chan struct{})
 	// Subscribe to the reconcile broadcaster and the task's terminal hints
 	// before launching the inner goroutine. A WS reconnect or hint that fires
@@ -6943,10 +6961,8 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 			if !shouldInterruptAgent(status, err) {
 				return false
 			}
-			if err != nil {
-				taskLog.Info("task gone server-side, interrupting agent", "error", err)
-			} else {
-				taskLog.Info("task reached terminal state server-side, interrupting agent", "status", status)
+			if logInterrupt != nil {
+				logInterrupt(status, err)
 			}
 			close(cancelled)
 			return true

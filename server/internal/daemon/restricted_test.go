@@ -167,23 +167,27 @@ type restrictedTestServer struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu                sync.Mutex
-	registerBodies    []map[string]any
-	runtimeIDs        map[string]string // provider+"|"+profile -> id
-	nextRuntime       int
-	claimRequests     []restrictedTestClaim
-	legacyRequests    []restrictedTestClaim
-	taskQueue         map[string][][]byte
-	completes         []restrictedTestComplete
-	fails             []restrictedTestFail
-	unexpected        []string
-	statusCalls       int
-	status            string
-	statusFn          func(call int) string
-	batchUnsupported  bool
-	registerError     bool
-	requestCount      atomic.Int64
-	statusHandlerDone chan struct{}
+	mu                  sync.Mutex
+	registerBodies      []map[string]any
+	runtimeIDs          map[string]string // provider+"|"+profile -> id
+	nextRuntime         int
+	claimRequests       []restrictedTestClaim
+	legacyRequests      []restrictedTestClaim
+	taskQueue           map[string][][]byte
+	completes           []restrictedTestComplete
+	fails               []restrictedTestFail
+	unexpected          []string
+	statusCalls         int
+	status              string
+	statusFn            func(call int) string
+	startFailureStatus  int
+	startFailureBody    string
+	statusFailureStatus int
+	statusFailureBody   string
+	batchUnsupported    bool
+	registerError       bool
+	requestCount        atomic.Int64
+	statusHandlerDone   chan struct{}
 }
 
 func newRestrictedTestServer(t *testing.T) *restrictedTestServer {
@@ -353,6 +357,16 @@ func (s *restrictedTestServer) serveHTTP(w http.ResponseWriter, r *http.Request)
 		s.writeJSON(w, map[string]any{"task": json.RawMessage(task)})
 
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/daemon/tasks/") && strings.HasSuffix(path, "/start"):
+		s.mu.Lock()
+		failureStatus := s.startFailureStatus
+		failureBody := s.startFailureBody
+		s.mu.Unlock()
+		if failureStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(failureStatus)
+			_, _ = io.WriteString(w, failureBody)
+			return
+		}
 		s.writeJSON(w, map[string]any{})
 
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/daemon/tasks/") && strings.HasSuffix(path, "/complete"):
@@ -383,7 +397,15 @@ func (s *restrictedTestServer) serveHTTP(w http.ResponseWriter, r *http.Request)
 		if s.statusFn != nil {
 			status = s.statusFn(call)
 		}
+		failureStatus := s.statusFailureStatus
+		failureBody := s.statusFailureBody
 		s.mu.Unlock()
+		if failureStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(failureStatus)
+			_, _ = io.WriteString(w, failureBody)
+			return
+		}
 		s.writeJSON(w, map[string]any{"status": status})
 
 	default:
