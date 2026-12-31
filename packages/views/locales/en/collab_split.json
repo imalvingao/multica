@@ -31,7 +31,8 @@
     "notRdAllowedState": "This source has not completed review and cannot enter R&D yet.",
     "notRdAllowedTemplate": "This template is not open for R&D. Enable R&D on the template first.",
     "roleUnmapped": "A required role has no assignee. Assign the roles before splitting.",
-    "solutionRequired": "Select a solution before splitting."
+    "solutionRequired": "Select a solution before splitting.",
+    "NO_ELIGIBLE_PROFILE": "No eligible model profile is configured for this layer."
   },
   "title": "Split and create",
   "title_epic": "Create or split epics",
@@ -226,8 +227,24 @@
       "AGENT_TIMEOUT": "The agent timed out. Retry this layer or continue manually.",
       "AGENT_FAILED": "The agent failed to run. Retry this layer or continue manually.",
       "CANCELLED": "Generation was cancelled.",
-      "GENERIC": "Generation failed ({{code}}). Retry this layer or continue manually."
-    }
+      "GENERIC": "Generation failed ({{code}}). Retry this layer or continue manually.",
+      "PROVIDER_NETWORK": "The external provider network request failed. Retry this layer or continue manually.",
+      "PROVIDER_SERVER_ERROR": "The external provider returned a server error. Retry this layer or continue manually.",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "The external provider is temporarily out of capacity or rate limited. Retry later or continue manually."
+    },
+    "attempt_pending": "Pending",
+    "attempt_label": "Attempt",
+    "call_title": "Call details",
+    "call_link": "View call details",
+    "call_id": "Call ID",
+    "call_status": "Status",
+    "call_error": "Failure reason",
+    "call_profile": "Model profile",
+    "call_model": "Model",
+    "call_template": "Template version",
+    "call_agent": "Bound agent",
+    "call_generation": "Configuration generation",
+    "reselect_staged": "The selected profile is used on the next retry or generation for this layer."
   },
   "offline": {
     "title": "You are offline",
@@ -260,7 +277,8 @@
     "RATE_LIMITED": "Too many requests. Retry in a moment.",
     "PORT_UNAVAILABLE": "The service is temporarily unavailable. Retry; the request is safe to replay.",
     "NETWORK": "Network unavailable. Changes were kept for recovery.",
-    "GENERIC": "Something went wrong. Try again."
+    "GENERIC": "Something went wrong. Try again.",
+    "SPLIT_LLM_UNAVAILABLE": "External model generation is unavailable. Check the workspace configuration and try again."
   },
   "epics_section_title": "Linked epics",
   "epics_empty": "No epics are linked to this requirement yet.",
@@ -357,7 +375,16 @@
     "saved": "Split policy saved.",
     "saveError": "Could not save the split policy",
     "conflict": "The split policy changed elsewhere. Reload the latest version before saving again.",
-    "reload": "Reload"
+    "reload": "Reload",
+    "legacyAgents": "Legacy agent assignments",
+    "legacyAgentsHint": "Stored on this template policy as agents epic, story and issue. Saving keeps them unchanged and never clears them.",
+    "profileMapping": "External model profile mapping (read only)",
+    "profileMappingHint": "Managed in workspace settings. This template editor only reads it; saving the template policy never changes or clears profile mappings.",
+    "profileMappingEmpty": "No workspace profile mapping is configured.",
+    "profileMappingEnabled": "Workspace external execution is enabled.",
+    "profileMappingDisabled": "Workspace external execution is disabled or not configured.",
+    "profileMappingBans": "Banned agents: {{agents}}; banned groups: {{groups}}.",
+    "notSet": "Not set"
   },
   "summary": {
     "title": "Development status",
@@ -393,5 +420,16 @@
   },
   "list": {
     "failureEntry": "Sync failed · open to retry"
-  }
+  },
+  "step_switch_external": "Pick a model profile for each layer, or switch a layer to manual prefill to pause generation there.",
+  "step_egress_hint": "Agent layers use the configured external model provider. Connection details and template contents are never shown here.",
+  "step_choose_profile": "Choose a model profile for the {{kind}} layer",
+  "step_profile_option": "{{label}} · {{model}} · template v{{version}}",
+  "step_profile_model": "Model: {{model}}",
+  "step_profile_template": "Template version: {{version}}",
+  "step_profile_bound_agent": "Bound agent: {{agent}}",
+  "step_profile_manual": "Manual prefill (no profile is sent)",
+  "step_profile_unavailable": "This step's profile is no longer eligible. Refresh options and choose a profile or continue manually.",
+  "start_external_unavailable": "External generation is unavailable until options load with a current configuration. Continue manually or refresh.",
+  "step_profile_generation_changed": "Configuration changed (generation {{current}} to {{latest}}). Choose a profile and retry to use the current generation."
 }
