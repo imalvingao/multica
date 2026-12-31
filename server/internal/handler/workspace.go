@@ -788,11 +788,24 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			for _, reserved := range []string{"model_api", "model_api_config", "model_config", "tenant_model_config"} {
+				if _, present := incoming[reserved]; present {
+					writeError(w, http.StatusBadRequest, "model API configuration is managed by the tenant model API")
+					return
+				}
+			}
 			if raw, ok := incoming[collabv1.SplitWorkspaceConfigSettingKey]; ok && raw != nil {
 				b, err := json.Marshal(raw)
 				if err != nil {
 					writeError(w, http.StatusBadRequest, "invalid split_config")
 					return
+				}
+				var splitObj map[string]json.RawMessage
+				if err := json.Unmarshal(b, &splitObj); err == nil {
+					if _, legacy := splitObj["default_profiles"]; legacy {
+						writeError(w, http.StatusBadRequest, "split_config.default_profiles is managed by the tenant model API")
+						return
+					}
 				}
 				if _, err := collabv1.DecodeSplitWorkspaceConfig(b); err != nil {
 					writeError(w, http.StatusBadRequest, "invalid split_config")

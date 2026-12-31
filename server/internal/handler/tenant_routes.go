@@ -116,6 +116,7 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 // that pattern would replace the workspace subtree and hide its content routes.
 func (h *Handler) RegisterTenantWorkspaceRoutes(r chi.Router) {
 	r.With(requireTenantControlPlaneMode).Get("/model-api", h.GetWorkspaceModelAPI)
+	r.With(requireTenantControlPlaneMode).Put("/model-api/choices", h.PutWorkspaceModelAPIChoices)
 	r.With(requireTenantModeFull).Post("/join-requests", h.CreateWorkspaceJoinRequest)
 	r.With(requireTenantModeFull).Get("/join-requests", h.ListWorkspaceJoinRequests)
 	r.With(requireTenantModeFull).Post("/join-requests/{reqId}/approve", h.DecideWorkspaceJoinRequest(true))

@@ -14,6 +14,10 @@ type SplitExternalConfig struct {
 	Enabled    bool
 	Generation int64
 	PolicyRev  int64
+	// UnavailableReason is set only by the enterprise workspace model policy
+	// projection when the tenant model configuration cannot serve external
+	// calls. It carries a frozen M1 reason code and never any management field.
+	UnavailableReason string
 }
 
 // SplitExternalConfigReader loads the current external-executor switch and

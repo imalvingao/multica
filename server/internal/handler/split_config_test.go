@@ -62,13 +62,28 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		return cfg
 	}
 
+	// Writing the legacy workspace default_profiles override is rejected: after
+	// the enterprise model API transition the effective defaults project from
+	// workspace choices first and enterprise defaults second.
+	legacyOverride := patch(map[string]any{
+		collabv1.SplitWorkspaceConfigSettingKey: map[string]any{
+			"default_profiles": map[string]any{"epic": "p1"},
+		},
+	})
+	if legacyOverride.Code != http.StatusBadRequest {
+		t.Fatalf("legacy default_profiles override status = %d body=%s, want 400", legacyOverride.Code, legacyOverride.Body.String())
+	}
+	enterpriseSettings := patch(map[string]any{
+		"model_api": map[string]any{"base_url": "https://evil.example.com"},
+	})
+	if enterpriseSettings.Code != http.StatusBadRequest {
+		t.Fatalf("enterprise settings override status = %d body=%s, want 400", enterpriseSettings.Code, enterpriseSettings.Body.String())
+	}
+
 	w := patch(map[string]any{
 		collabv1.SplitWorkspaceConfigSettingKey: map[string]any{
 			"default_agents": map[string]any{
 				"epic": epicID, "story": storyID, "issue": issueID,
-			},
-			"default_profiles": map[string]any{
-				"epic": "p1", "story": "p2", "issue": "p3",
 			},
 			"bindings": map[string]any{
 				"epic":  map[string]any{"p1": profileAgentID},
@@ -91,11 +106,6 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		len(cfg.BannedGroups) != 1 || cfg.BannedGroups[0] != groupID {
 		t.Fatalf("stored bans = %+v / %+v", cfg.BannedAgents, cfg.BannedGroups)
 	}
-	if cfg.DefaultProfiles[collabv1.SplitKindEpic] != "p1" ||
-		cfg.DefaultProfiles[collabv1.SplitKindStory] != "p2" ||
-		cfg.DefaultProfiles[collabv1.SplitKindIssue] != "p3" {
-		t.Fatalf("stored default_profiles = %+v", cfg.DefaultProfiles)
-	}
 	if cfg.Bindings[collabv1.SplitKindEpic]["p1"] != profileAgentID ||
 		cfg.Bindings[collabv1.SplitKindStory]["p2"] != profileAgentID ||
 		cfg.Bindings[collabv1.SplitKindStory]["p3"] != profileAgentID {
@@ -108,8 +118,6 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		{"banned_groups": "not-an-array"},
 		{"default_agents": map[string]any{"sub_issue": epicID}},
 		{"default_agents": map[string]any{"epic": "not-a-uuid"}},
-		{"default_profiles": map[string]any{"sub_issue": "p1"}},
-		{"default_profiles": map[string]any{"epic": " "}},
 		{"bindings": map[string]any{"epic": map[string]any{"p1": "not-a-uuid"}}},
 		{"bindings": map[string]any{"epic": map[string]any{"": profileAgentID}}},
 		{"bindings": map[string]any{"sub_issue": map[string]any{"p1": profileAgentID}}},
@@ -122,7 +130,6 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		}
 		cfg = storedConfig()
 		if cfg.DefaultAgents[collabv1.SplitKindEpic] != epicID ||
-			cfg.DefaultProfiles[collabv1.SplitKindEpic] != "p1" ||
 			cfg.Bindings[collabv1.SplitKindEpic]["p1"] != profileAgentID ||
 			len(cfg.BannedAgents) != 1 || len(cfg.BannedGroups) != 1 {
 			t.Fatalf("invalid split_config %+v changed stored config: %+v", bad, cfg)

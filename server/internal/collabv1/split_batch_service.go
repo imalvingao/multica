@@ -919,6 +919,32 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 				conflict := newError(http.StatusConflict, "REV_CONFLICT", "external configuration generation changed; provide a binding for the current generation", "binding.generation")
 				return nil, false, conflict
 			}
+			if aware, ok := s.ExternalBindings.(interface{ UsesWorkspaceModelPolicy() bool }); ok && aware.UsesWorkspaceModelPolicy() {
+				// Enterprise projection mode: re-resolve the persisted binding
+				// against the current workspace choices and tenant profiles.
+				// A removed or disabled choice never falls back to another
+				// profile, and a changed workspace policy revision requires an
+				// explicit re-selection instead of silently reusing the old
+				// snapshot for a new generation.
+				if s.ExternalBindings == nil {
+					return nil, false, splitErrLLMUnavailable("binding")
+				}
+				rreq := SplitExternalBindingRequest{
+					Step:       req.Step,
+					ProfileID:  *step.ProfileID,
+					AgentID:    *step.AgentID,
+					Generation: cfg.Generation,
+				}
+				fresh, ferr := s.ExternalBindings.ResolveSplitBinding(ctx, ident, &base, rreq)
+				if ferr != nil {
+					return nil, false, ferr
+				}
+				if fresh.ProfileID != *step.ProfileID || fresh.AgentID != *step.AgentID ||
+					fresh.Generation != step.Generation || fresh.Model != step.Model ||
+					fresh.TemplateDigest != step.TemplateDigest || fresh.PolicyRev != step.PolicyRev {
+					return nil, false, newError(http.StatusConflict, "REV_CONFLICT", "external binding policy changed; refresh split options", "binding.policy_rev")
+				}
+			}
 			res := SplitExternalBindingResolution{
 				ProfileID:      *step.ProfileID,
 				AgentID:        *step.AgentID,

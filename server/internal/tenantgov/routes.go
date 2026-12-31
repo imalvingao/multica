@@ -216,6 +216,7 @@ func RouteInventory() []Route {
 		{http.MethodPost, "/api/workspaces/{id}/join-requests/{reqId}/reject", CategoryWorkspaceGovernance, GuardTenantModeFull, AuthWorkspaceActor},
 		{http.MethodPost, "/api/workspaces/{id}/projects/{pid}/access-conversion", CategoryWorkspaceGovernance, GuardPlatformSaaS, AuthProjectActor},
 		{http.MethodGet, "/api/workspaces/{id}/model-api", CategoryWorkspaceGovernance, GuardTenantControlPlane, AuthWorkspaceActor},
+		{http.MethodPut, "/api/workspaces/{id}/model-api/choices", CategoryWorkspaceGovernance, GuardTenantControlPlane, AuthWorkspaceActor},
 
 		// Agent governance.
 		{http.MethodPost, "/api/agents/{id}/scope-change-requests", CategoryAgentGovernance, GuardTenantModeFull, AuthAgentManager},
