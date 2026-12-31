@@ -1009,6 +1009,9 @@ func main() {
 	if h.CollabSplitReplayWorker != nil {
 		go h.CollabSplitReplayWorker.Run(sweepCtx)
 	}
+	if h.CollabSplitLLMWorker != nil {
+		go h.CollabSplitLLMWorker.Run(sweepCtx)
+	}
 	if h.SeatCapacityWorker != nil {
 		go h.SeatCapacityWorker.Run(sweepCtx)
 	}

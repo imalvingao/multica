@@ -18,6 +18,8 @@ import (
 // the split.v1 workspace defaults and dispatch exclusions:
 //
 //	{"default_agents":{"epic":"<uuid>","story":"<uuid>","issue":"<uuid>"},
+//	 "default_profiles":{"epic":"<profile_id>","story":"<profile_id>","issue":"<profile_id>"},
+//	 "bindings":{"epic":{"<profile_id>":"<agent_uuid>"}},
 //	 "banned_agents":["<uuid>"],
 //	 "banned_groups":["<uuid>"]}
 //
@@ -32,6 +34,14 @@ type SplitWorkspaceConfig struct {
 	// default Agent id. Explicit step selection wins, then the template split
 	// policy, then this workspace default, then manual prefill.
 	DefaultAgents map[string]string
+	// DefaultProfiles maps a layer kind (epic, story, issue) to the external
+	// model profile selected by default for that step. Explicit request
+	// selection wins; a missing default leaves the choice to a human.
+	DefaultProfiles map[string]string
+	// Bindings maps layer kind -> profile id -> Agent id for external
+	// execution. Explicit step bindings win over policy agents and
+	// default_agents; only an absent value continues the fallback search.
+	Bindings map[string]map[string]string
 	// BannedAgents and BannedGroups exclude Agents from split generation.
 	// Every group containing a banned Agent is excluded as a whole.
 	BannedAgents []string
@@ -41,12 +51,27 @@ type SplitWorkspaceConfig struct {
 // Clone returns a defensive copy of the configuration.
 func (c SplitWorkspaceConfig) Clone() SplitWorkspaceConfig {
 	out := SplitWorkspaceConfig{
-		DefaultAgents: map[string]string{},
-		BannedAgents:  append([]string{}, c.BannedAgents...),
-		BannedGroups:  append([]string{}, c.BannedGroups...),
+		DefaultAgents:   map[string]string{},
+		DefaultProfiles: map[string]string{},
+		Bindings:        map[string]map[string]string{},
+		BannedAgents:    append([]string{}, c.BannedAgents...),
+		BannedGroups:    append([]string{}, c.BannedGroups...),
 	}
 	for k, v := range c.DefaultAgents {
 		out.DefaultAgents[k] = v
+	}
+	for k, v := range c.DefaultProfiles {
+		out.DefaultProfiles[k] = v
+	}
+	for step, byProfile := range c.Bindings {
+		if byProfile == nil {
+			continue
+		}
+		copied := make(map[string]string, len(byProfile))
+		for profileID, agentID := range byProfile {
+			copied[profileID] = agentID
+		}
+		out.Bindings[step] = copied
 	}
 	return out
 }
@@ -57,15 +82,17 @@ type SplitWorkspaceConfigReader interface {
 }
 
 type splitWorkspaceConfigJSON struct {
-	DefaultAgents map[string]string `json:"default_agents"`
-	BannedAgents  []string          `json:"banned_agents"`
-	BannedGroups  []string          `json:"banned_groups"`
+	DefaultAgents   map[string]string            `json:"default_agents"`
+	DefaultProfiles map[string]string            `json:"default_profiles"`
+	Bindings        map[string]map[string]string `json:"bindings"`
+	BannedAgents    []string                     `json:"banned_agents"`
+	BannedGroups    []string                     `json:"banned_groups"`
 }
 
 // DecodeSplitWorkspaceConfig strictly decodes a workspace.settings split_config
 // object. Unknown fields and malformed identifiers fail closed.
 func DecodeSplitWorkspaceConfig(raw []byte) (SplitWorkspaceConfig, *Error) {
-	out := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
+	out := emptySplitWorkspaceConfig()
 	if len(strings.TrimSpace(string(raw))) == 0 || strings.TrimSpace(string(raw)) == "null" {
 		return out, nil
 	}
@@ -86,6 +113,35 @@ func DecodeSplitWorkspaceConfig(raw []byte) (SplitWorkspaceConfig, *Error) {
 		}
 		out.DefaultAgents[kind] = agentID
 	}
+	for kind, profileID := range parsed.DefaultProfiles {
+		switch kind {
+		case SplitKindEpic, SplitKindStory, SplitKindIssue:
+		default:
+			return SplitWorkspaceConfig{}, ErrInternal()
+		}
+		if !validSplitProfileID(profileID) {
+			return SplitWorkspaceConfig{}, ErrInternal()
+		}
+		out.DefaultProfiles[kind] = profileID
+	}
+	for step, byProfile := range parsed.Bindings {
+		switch step {
+		case SplitKindEpic, SplitKindStory, SplitKindIssue:
+		default:
+			return SplitWorkspaceConfig{}, ErrInternal()
+		}
+		if byProfile == nil {
+			return SplitWorkspaceConfig{}, ErrInternal()
+		}
+		copied := make(map[string]string, len(byProfile))
+		for profileID, agentID := range byProfile {
+			if !validSplitProfileID(profileID) || !ValidUUID(agentID) {
+				return SplitWorkspaceConfig{}, ErrInternal()
+			}
+			copied[profileID] = agentID
+		}
+		out.Bindings[step] = copied
+	}
 	for _, list := range [][]string{parsed.BannedAgents, parsed.BannedGroups} {
 		for _, id := range list {
 			if !ValidUUID(id) {
@@ -98,6 +154,32 @@ func DecodeSplitWorkspaceConfig(raw []byte) (SplitWorkspaceConfig, *Error) {
 	return out, nil
 }
 
+func emptySplitWorkspaceConfig() SplitWorkspaceConfig {
+	return SplitWorkspaceConfig{
+		DefaultAgents:   map[string]string{},
+		DefaultProfiles: map[string]string{},
+		Bindings:        map[string]map[string]string{},
+	}
+}
+
+// validSplitProfileID bounds an external model profile identifier.
+func validSplitProfileID(id string) bool {
+	if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // PGSplitWorkspaceConfigReader reads workspace.settings->split_config.
 type PGSplitWorkspaceConfigReader struct {
 	db PGExecutor
@@ -108,7 +190,7 @@ func NewPGSplitWorkspaceConfigReader(db PGExecutor) *PGSplitWorkspaceConfigReade
 }
 
 func (r *PGSplitWorkspaceConfigReader) LoadSplitWorkspaceConfig(ctx context.Context, tenantID, workspaceID string) (SplitWorkspaceConfig, *Error) {
-	empty := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
+	empty := emptySplitWorkspaceConfig()
 	if r == nil || r.db == nil || !ValidUUID(tenantID) || !ValidUUID(workspaceID) {
 		return empty, nil
 	}
@@ -153,7 +235,7 @@ func (r *MemorySplitWorkspaceConfigReader) SetConfig(tenantID, workspaceID strin
 }
 
 func (r *MemorySplitWorkspaceConfigReader) LoadSplitWorkspaceConfig(_ context.Context, tenantID, workspaceID string) (SplitWorkspaceConfig, *Error) {
-	empty := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
+	empty := emptySplitWorkspaceConfig()
 	if r == nil {
 		return empty, nil
 	}
@@ -396,7 +478,7 @@ func (g *SplitClaimGuard) AuthorizeClaim(ctx context.Context, in SplitClaimInput
 	if dirErr != nil {
 		return dirErr
 	}
-	cfg := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
+	cfg := emptySplitWorkspaceConfig()
 	if g.Config != nil {
 		loaded, cfgErr := g.Config.LoadSplitWorkspaceConfig(ctx, batch.Scope.TenantID, workspaceID)
 		if cfgErr != nil {

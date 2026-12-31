@@ -11,6 +11,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/collab/notice"
 	"github.com/multica-ai/multica/server/internal/collab/trace"
 	"github.com/multica-ai/multica/server/internal/collabv1"
+	"github.com/multica-ai/multica/server/internal/splitllm"
 )
 
 // RegisterCollabV1Routes is the single router integration point for the
@@ -196,6 +197,9 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		collabv1.SplitKindEpic:  collabv1.NewSplitEpicWriter(h.DB),
 		collabv1.SplitKindStory: collabv1.NewSplitStoryWriter(h.DB),
 	}
+	splitAgents := collabv1.NewPGSplitAgentDirectory(h.DB)
+	splitWorkspaceConfig := collabv1.NewPGSplitWorkspaceConfigReader(h.DB)
+	splitIssueSupported := func() bool { return splitIssueAvailable }
 	splitDeps := collabv1.SplitDeps{
 		Requirements:    reqStore,
 		Templates:       templateStore,
@@ -207,25 +211,83 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Solutions:       solutionStore,
 		Attachments:     attachmentStore,
 		Policies:        splitPolicyStore,
-		Agents:          collabv1.NewPGSplitAgentDirectory(h.DB),
+		Agents:          splitAgents,
 		Capability:      collabv1.NewPGSplitAgentCapabilityChecker(h.DB),
-		WorkspaceConfig: collabv1.NewPGSplitWorkspaceConfigReader(h.DB),
+		WorkspaceConfig: splitWorkspaceConfig,
 		Issues:          storyUpstream,
 		Audit:           auditSink,
 		Batches:         splitBatches,
 		Writers:         splitWriters,
 		Generator:       splitScheduler,
 		SourceLocker:    collabv1.NewPGSplitSourceLocker(h.DB),
-		IssueSupported: func() bool {
-			return splitIssueAvailable
-		},
-		Progress:  collabv1.NewPGSplitProgressReader(h.DB),
-		StateSync: splitSync,
+		IssueSupported:  splitIssueSupported,
+		Progress:        collabv1.NewPGSplitProgressReader(h.DB),
+		StateSync:       splitSync,
 	}
+	splitLLMConfig, splitLLMConfigErr := splitllm.LoadFromEnv()
+	splitLLMLocalConfig := func() (splitllm.Config, error) {
+		return splitLLMConfig, splitLLMConfigErr
+	}
+	splitLLMState := splitllm.NewPGStateStore(h.DB, h.TxStarter, collabSplitLLMChangeRecorder{audit: auditSink})
+	splitExternalResolver := &collabv1.SplitEligibilityResolver{
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Reviews:      reviewStore,
+		Baselines:    baselineStore,
+		Handovers:    handoverStore,
+		Epics:        epicStore,
+		Stories:      storyStore,
+		Solutions:    solutionStore,
+		Attachments:  attachmentStore,
+		Policies:     splitPolicyStore,
+		Issues:       storyUpstream,
+		Authz:        h.CollabV1.Authorizer(),
+	}
+	splitExternalGuard := &collabv1.SplitGuard{
+		Authz:         h.CollabV1.Authorizer(),
+		Resolver:      splitExternalResolver,
+		Directory:     splitAgents,
+		Capability:    splitDeps.Capability,
+		Config:        splitWorkspaceConfig,
+		IssueProjects: splitDeps.IssueProjects,
+	}
+	splitProtectedTargets, splitProtectedTargetsErr := collabv1.LoadSplitProtectedTargetsFromEnv()
+	splitExternalAdapter := collabv1.NewSplitExternalConfigAdapter(collabv1.SplitExternalConfigAdapter{
+		LocalConfig:         splitLLMLocalConfig,
+		State:               splitLLMState,
+		Authz:               h.CollabV1.Authorizer(),
+		Resolver:            splitExternalResolver,
+		Guard:               splitExternalGuard,
+		Config:              splitWorkspaceConfig,
+		Directory:           splitAgents,
+		IssueSupported:      splitIssueSupported,
+		BannedAgents:        splitProtectedTargets.AgentIDs,
+		BannedGroups:        splitProtectedTargets.GroupIDs,
+		ProtectedTargetsErr: splitProtectedTargetsErr,
+		Batches:             splitBatches,
+	})
+	splitDeps.ExternalConfig = splitExternalAdapter
+	splitDeps.ExternalOptions = splitExternalAdapter
+	splitDeps.ExternalBindings = splitExternalAdapter
+	splitLLMGuard := splitLLMGuarder{adapter: splitExternalAdapter}
+	h.CollabSplitLLMWorker = splitllm.NewWorker(splitllm.WorkerOptions{
+		LocalConfig: splitLLMLocalConfig,
+		State:       splitLLMState,
+		Secrets:     splitllm.NewEnvSecretResolver(),
+		Guard: splitllm.Guard{
+			AuthorizeSend: func(ctx context.Context, job splitllm.Job) error {
+				return splitLLMGuard.authorize(ctx, job, "send")
+			},
+			AuthorizeWriteBack: func(ctx context.Context, job splitllm.Job) error {
+				return splitLLMGuard.authorize(ctx, job, "writeback")
+			},
+		},
+	})
 	if splitIssueAvailable {
 		splitWriters[collabv1.SplitKindIssue] = collabv1.NewSplitIssueWriter(h.DB, splitIssuePort)
 		splitWriters[collabv1.SplitKindSubIssue] = collabv1.NewSplitSubIssueWriter(h.DB, splitIssuePort)
 		splitDeps.IssueProjects = newCollabSplitIssueProjectGuard(h)
+		splitExternalGuard.IssueProjects = splitDeps.IssueProjects
 	}
 	splitReplayStore := collabv1.NewPGSplitReplayStore(h.DB, h.TxStarter)
 	splitReplayWorker := collabv1.NewSplitReplayWorker(splitReplayStore, auditSink, nil)
