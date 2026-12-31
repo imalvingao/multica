@@ -39,6 +39,75 @@ const (
 // notifications.
 const SplitOutboxDestination = "split.confirm"
 
+// SplitExternalGenerateOutboxDestination is the dedicated outbox queue for
+// external executor generation jobs. The legacy local worker only claims
+// SplitGenerateOutboxDestination and therefore never consumes external jobs.
+const SplitExternalGenerateOutboxDestination = "split.external.generate"
+
+// SplitCodeLLMUnavailable is the stable 503 error code returned when external
+// execution is disabled, unconfigured or its generation is unavailable.
+const SplitCodeLLMUnavailable = "SPLIT_LLM_UNAVAILABLE"
+
+func splitErrLLMUnavailable(field string) *Error {
+	if field == "" {
+		field = "executor"
+	}
+	return newError(503, SplitCodeLLMUnavailable, "external split executor is unavailable", field)
+}
+
+func splitExecutorOrDefault(executor string) string {
+	if executor == "" {
+		return SplitExecutorLocal
+	}
+	return executor
+}
+
+// normalizeSplitAttemptRecord validates and normalizes the executor binding
+// fields of one persisted attempt. Local attempts carry no profile snapshot;
+// external attempts carry the complete binding snapshot, a unique call id and
+// no task/run link.
+func normalizeSplitAttemptRecord(rec *SplitAttemptRecord) *Error {
+	if rec == nil {
+		return ErrInternal()
+	}
+	rec.Executor = splitExecutorOrDefault(rec.Executor)
+	switch rec.Executor {
+	case SplitExecutorLocal:
+		if rec.ProfileID != "" || rec.Generation != 0 || rec.Model != "" || rec.TemplateDigest != "" || rec.PolicyRev != 0 || rec.CallID != "" {
+			return ErrInternal()
+		}
+	case SplitExecutorExternal:
+		if strings.TrimSpace(rec.ProfileID) == "" || len(rec.ProfileID) > 128 ||
+			rec.Generation < 1 || strings.TrimSpace(rec.Model) == "" || len(rec.Model) > 128 ||
+			strings.TrimSpace(rec.TemplateDigest) == "" || len(rec.TemplateDigest) > 128 ||
+			rec.PolicyRev < 1 || !ValidUUID(rec.CallID) || rec.TaskID != "" || rec.RunID != "" {
+			return ErrInternal()
+		}
+	default:
+		return ErrInternal()
+	}
+	return nil
+}
+
+// normalizeSplitBatchExecutor validates the immutable execution mode and
+// generation of a batch record.
+func normalizeSplitBatchExecutor(executor string, generation int64) (string, int64, *Error) {
+	executor = splitExecutorOrDefault(executor)
+	switch executor {
+	case SplitExecutorLocal:
+		if generation != 0 {
+			return "", 0, ErrInternal()
+		}
+	case SplitExecutorExternal:
+		if generation < 1 {
+			return "", 0, ErrInternal()
+		}
+	default:
+		return "", 0, ErrInternal()
+	}
+	return executor, generation, nil
+}
+
 // SplitBatchRecord is the persisted internal batch state used by the draft and
 // confirmation transaction framework.
 type SplitBatchRecord struct {
@@ -50,6 +119,8 @@ type SplitBatchRecord struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	Actor           string
+	Executor        string
+	Generation      int64
 	Source          SplitSource
 	BaselineID      string
 	TemplateRev     int64
@@ -78,19 +149,28 @@ type SplitNodeRecord struct {
 	TargetID       string
 }
 
-// SplitAttemptRecord is one persisted candidate generation attempt.
+// SplitAttemptRecord is one persisted candidate generation attempt. External
+// attempts carry a unique CallID and a server-resolved profile binding
+// snapshot; local attempts keep all binding snapshot fields empty.
 type SplitAttemptRecord struct {
-	ID         string
-	Step       string
-	Attempt    int
-	AgentID    string
-	TaskID     string
-	RunID      string
-	InputHash  string
-	OutputHash string
-	Status     string
-	Deadline   time.Time
-	ErrorCode  string
+	ID             string
+	Step           string
+	Attempt        int
+	AgentID        string
+	TaskID         string
+	RunID          string
+	Executor       string
+	ProfileID      string
+	Generation     int64
+	Model          string
+	TemplateDigest string
+	PolicyRev      int64
+	CallID         string
+	InputHash      string
+	OutputHash     string
+	Status         string
+	Deadline       time.Time
+	ErrorCode      string
 }
 
 // SplitReceiptRecord is the persisted idempotency receipt of one split write.
@@ -144,6 +224,8 @@ type SplitConfirmationEvent struct {
 	BatchID      string
 	TreeHash     string
 	SnapshotHash string
+	Executor     string
+	Generation   int64
 	ConfirmedBy  string
 	Result       []SplitResultItem
 	RunIDs       []string
@@ -157,10 +239,61 @@ type SplitTreeUpdateRequest struct {
 	IncludeChildren bool        `json:"include_children"`
 }
 
+// SplitGenerateBinding is the explicit profile/agent switch accepted by
+// POST /split/batches/{b}/generate for an unexecuted or failed external layer.
+type SplitGenerateBinding struct {
+	ProfileID  string `json:"profile_id"`
+	AgentID    string `json:"agent_id"`
+	Generation int64  `json:"generation"`
+}
+
+// Validate checks the explicit generation binding shape.
+func (b SplitGenerateBinding) Validate() *Error {
+	if strings.TrimSpace(b.ProfileID) == "" || len(b.ProfileID) > 128 {
+		return ErrInvalidField("binding.profile_id", "profile_id must be 1 to 128 characters")
+	}
+	if !validUUID(b.AgentID) {
+		return ErrInvalidField("binding.agent_id", "agent_id must be a UUID")
+	}
+	if b.Generation < 1 {
+		return ErrInvalidField("binding.generation", "generation must be at least 1")
+	}
+	return nil
+}
+
+// normalizeSplitGenerateBinding trims request binding strings and canonicalizes
+// the agent UUID so equivalent explicit bindings share one fingerprint. A nil
+// binding stays distinct from an explicit binding even when the server-side
+// snapshot resolves to the same values.
+func normalizeSplitGenerateBinding(b *SplitGenerateBinding) *SplitGenerateBinding {
+	if b == nil {
+		return nil
+	}
+	return &SplitGenerateBinding{
+		ProfileID:  strings.TrimSpace(b.ProfileID),
+		AgentID:    strings.ToLower(strings.TrimSpace(b.AgentID)),
+		Generation: b.Generation,
+	}
+}
+
+// splitGenerateBindingFingerprint returns the normalized request binding for
+// receipt hashing: nil (omitted) is distinct from an explicit object.
+func splitGenerateBindingFingerprint(b *SplitGenerateBinding) any {
+	if b == nil {
+		return nil
+	}
+	return map[string]any{
+		"profile_id": b.ProfileID,
+		"agent_id":   b.AgentID,
+		"generation": b.Generation,
+	}
+}
+
 // SplitGenerateRequest is the POST /split/batches/{b}/generate body.
 type SplitGenerateRequest struct {
-	Step    string `json:"step"`
-	RetryOf *int   `json:"retry_of,omitempty"`
+	Step    string                `json:"step"`
+	RetryOf *int                  `json:"retry_of,omitempty"`
+	Binding *SplitGenerateBinding `json:"binding,omitempty"`
 }
 
 // SplitCancelRequest is the POST /split/batches/{b}/cancel body.
@@ -174,7 +307,7 @@ type SplitConfirmRequest struct {
 
 // Contract converts the internal record to the split.v1 Batch payload.
 func (r SplitBatchRecord) Contract() SplitBatch {
-	steps := append([]SplitStep{}, r.Steps...)
+	steps := cloneSplitSteps(r.Steps)
 	if steps == nil {
 		steps = []SplitStep{}
 	}
@@ -189,10 +322,16 @@ func (r SplitBatchRecord) Contract() SplitBatch {
 			id := attempt.RunID
 			runID = &id
 		}
+		var callID *string
+		if attempt.CallID != "" {
+			id := attempt.CallID
+			callID = &id
+		}
 		attempts = append(attempts, SplitAttemptSummary{
 			Step:      attempt.Step,
 			Attempt:   attempt.Attempt,
 			RunID:     runID,
+			CallID:    callID,
 			Status:    attempt.Status,
 			ErrorCode: attempt.ErrorCode,
 		})
@@ -209,6 +348,8 @@ func (r SplitBatchRecord) Contract() SplitBatch {
 		ID:              r.ID,
 		Rev:             r.Rev,
 		Status:          r.Status,
+		Executor:        splitExecutorOrDefault(r.Executor),
+		Generation:      r.Generation,
 		Source:          r.Source,
 		SnapshotHash:    r.SnapshotHash,
 		Steps:           steps,
@@ -313,10 +454,20 @@ func cloneSplitSteps(in []SplitStep) []SplitStep {
 	}
 	out := make([]SplitStep, len(in))
 	for i, step := range in {
-		out[i] = SplitStep{Kind: step.Kind}
+		out[i] = SplitStep{
+			Kind:           step.Kind,
+			Generation:     step.Generation,
+			Model:          step.Model,
+			TemplateDigest: step.TemplateDigest,
+			PolicyRev:      step.PolicyRev,
+		}
 		if step.AgentID != nil {
 			id := *step.AgentID
 			out[i].AgentID = &id
+		}
+		if step.ProfileID != nil {
+			id := *step.ProfileID
+			out[i].ProfileID = &id
 		}
 	}
 	return out
@@ -499,7 +650,7 @@ func validateSplitStepsForSource(sourceKind string, steps []SplitStep, includeCh
 		if len(steps) != 1 || steps[0].Kind != SplitKindSubIssue {
 			return ErrInvalidField("existing_primary_id", "existing_primary_id requires a single sub_issue step")
 		}
-		if steps[0].AgentID != nil {
+		if steps[0].AgentID != nil || steps[0].ProfileID != nil {
 			return ErrInvalidField("steps[0].agent_id", "existing primary append requires a manual sub_issue step")
 		}
 		return nil

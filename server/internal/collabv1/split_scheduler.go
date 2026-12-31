@@ -117,16 +117,83 @@ func (s *SplitScheduler) StartSplitGeneration(ctx context.Context, req SplitGene
 		Attempt:     req.Attempt,
 		AttemptID:   req.AttemptID,
 		AgentID:     req.AgentID,
+		Executor:    SplitExecutorLocal,
 		Actor:       req.Identity.UserID,
 		InputHash:   SplitLayerInputHash(input),
 		Input:       input,
 		Trusted:     cloneSplitFields(req.Trusted),
 		CreatedAt:   now,
 	}
+	if err := splitPopulateLayerJobBinding(&job, req.Batch, req.Step, req.Attempt, req.AttemptID, req.AgentID); err != nil {
+		return SplitGenerationStart{}, err
+	}
 	if err := req.Tx.EnqueueSplitLayer(ctx, job); err != nil {
 		return SplitGenerationStart{}, err
 	}
 	return SplitGenerationStart{}, nil
+}
+
+// splitPopulateLayerJobBinding copies the server-resolved binding snapshot
+// and external call id from the persisted batch step and attempt onto a layer
+// job. Local jobs keep the snapshot fields empty.
+func splitPopulateLayerJobBinding(job *SplitLayerJob, batch SplitBatchRecord, step string, attemptNo int, attemptID, agentID string) *Error {
+	if job == nil {
+		return ErrInternal()
+	}
+	executor := splitExecutorOrDefault(batch.Executor)
+	job.Executor = executor
+	if executor == SplitExecutorLocal {
+		return nil
+	}
+	stepBinding, ok := splitFindStep(batch.Steps, step)
+	if !ok || stepBinding.ProfileID == nil || stepBinding.AgentID == nil {
+		return ErrInternal()
+	}
+	idx := splitFindAttemptIndex(batch.Attempts, step, attemptNo)
+	if idx < 0 {
+		return ErrInternal()
+	}
+	attempt := batch.Attempts[idx]
+	if attemptID != "" && attempt.ID != attemptID {
+		return ErrInternal()
+	}
+	if agentID != "" && attempt.AgentID != agentID {
+		return ErrInternal()
+	}
+	if err := normalizeSplitAttemptRecord(&attempt); err != nil {
+		return err
+	}
+	if attempt.Executor != SplitExecutorExternal {
+		return ErrInternal()
+	}
+	job.ProfileID = attempt.ProfileID
+	job.Generation = attempt.Generation
+	job.Model = attempt.Model
+	job.TemplateDigest = attempt.TemplateDigest
+	job.PolicyRev = attempt.PolicyRev
+	job.CallID = attempt.CallID
+	return nil
+}
+
+func splitJobBindingForAttempt(job SplitLayerJob, attempt SplitAttemptRecord) SplitLayerJob {
+	if splitExecutorOrDefault(attempt.Executor) == SplitExecutorExternal {
+		job.Executor = SplitExecutorExternal
+		job.ProfileID = attempt.ProfileID
+		job.Generation = attempt.Generation
+		job.Model = attempt.Model
+		job.TemplateDigest = attempt.TemplateDigest
+		job.PolicyRev = attempt.PolicyRev
+		job.CallID = attempt.CallID
+	} else {
+		job.Executor = SplitExecutorLocal
+		job.ProfileID = ""
+		job.Generation = 0
+		job.Model = ""
+		job.TemplateDigest = ""
+		job.PolicyRev = 0
+		job.CallID = ""
+	}
+	return job
 }
 
 // DispatchPending claims due layer outbox jobs and dispatches each as a
@@ -165,6 +232,15 @@ func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob) boo
 		AgentID:   job.AgentID,
 		Actor:     job.Actor,
 	}
+	if splitExecutorOrDefault(job.Executor) == SplitExecutorExternal {
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedMismatch
+		audit.Code = "EXTERNAL_JOB"
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	}
 	batch, berr := s.Batches.GetBatch(ctx, job.TenantID, job.BatchID)
 	if berr != nil {
 		if berr.Code == CodeNotFound {
@@ -200,6 +276,15 @@ func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob) boo
 		return false
 	}
 	attempt := batch.Attempts[idx]
+	if splitExecutorOrDefault(attempt.Executor) == SplitExecutorExternal {
+		audit.Event = SplitAuditLayerDropped
+		audit.Disposition = SplitLayerDispositionDroppedMismatch
+		audit.Code = "EXTERNAL_ATTEMPT"
+		if s.completeJob(ctx, job) {
+			s.recordAudit(ctx, audit)
+		}
+		return false
+	}
 	if batch.Status != SplitBatchStatusGenerating {
 		audit.Event = SplitAuditLayerDropped
 		audit.Disposition = SplitLayerDispositionDroppedStale
@@ -700,6 +785,20 @@ func (s *SplitScheduler) ApplyLayerResult(ctx context.Context, in SplitLayerResu
 			s.recordAudit(txCtx, audit)
 			return nil
 		}
+		// External attempts are driven by the external worker and never accept
+		// local daemon task callbacks or local result application.
+		if splitExecutorOrDefault(attempt.Executor) == SplitExecutorExternal {
+			result.Disposition = SplitLayerDispositionDroppedMismatch
+			result.Code = "EXTERNAL_ATTEMPT"
+			audit.Event = SplitAuditLayerDropped
+			audit.Disposition = result.Disposition
+			audit.Code = result.Code
+			audit.ProfileID = attempt.ProfileID
+			audit.Generation = attempt.Generation
+			audit.CallID = attempt.CallID
+			s.recordAudit(txCtx, audit)
+			return nil
+		}
 		switch attempt.Status {
 		case SplitAttemptStatusCancelled:
 			result.Disposition = SplitLayerDispositionDroppedCancelled
@@ -828,6 +927,15 @@ func (s *SplitScheduler) applyAttemptFailureTx(ctx context.Context, tx SplitTx, 
 			Status:    SplitAttemptStatusPending,
 			Deadline:  at.Add(SplitLayerTimeout),
 		}
+		if splitExecutorOrDefault(attempt.Executor) == SplitExecutorExternal {
+			next.Executor = SplitExecutorExternal
+			next.ProfileID = attempt.ProfileID
+			next.Generation = attempt.Generation
+			next.Model = attempt.Model
+			next.TemplateDigest = attempt.TemplateDigest
+			next.PolicyRev = attempt.PolicyRev
+			next.CallID = uuid.NewString()
+		}
 		batch.Attempts[idx].Status = SplitAttemptStatusFailed
 		batch.Attempts[idx].ErrorCode = SplitAttemptErrorFailed
 		job.ID = uuid.NewString()
@@ -836,6 +944,7 @@ func (s *SplitScheduler) applyAttemptFailureTx(ctx context.Context, tx SplitTx, 
 		job.CreatedAt = at
 		job.QueueStatus = ""
 		job.QueueTries = 0
+		job = splitJobBindingForAttempt(job, next)
 		if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
 			// Without a new job the layer cannot continue; fail terminally.
 			result.Disposition = SplitLayerDispositionFailed
@@ -957,6 +1066,29 @@ func (s *SplitScheduler) applyAttemptSuccessTx(ctx context.Context, tx SplitTx, 
 				Status:    SplitAttemptStatusPending,
 				Deadline:  at.Add(SplitLayerTimeout),
 			}
+			if splitExecutorOrDefault(batch.Executor) == SplitExecutorExternal {
+				nextBinding, ok := splitFindStep(batch.Steps, nextStep)
+				if !ok || nextBinding.ProfileID == nil || nextBinding.Generation < 1 ||
+					nextBinding.Model == "" || nextBinding.TemplateDigest == "" || nextBinding.PolicyRev < 1 {
+					return failTerminal()
+				}
+				nextAttempt.Executor = SplitExecutorExternal
+				nextAttempt.ProfileID = *nextBinding.ProfileID
+				nextAttempt.Generation = nextBinding.Generation
+				nextAttempt.Model = nextBinding.Model
+				nextAttempt.TemplateDigest = nextBinding.TemplateDigest
+				nextAttempt.PolicyRev = nextBinding.PolicyRev
+				nextAttempt.CallID = uuid.NewString()
+				nextAttempt.InputHash = splitReceiptRequestHash(map[string]any{
+					"input_hash":      SplitLayerInputHash(nextInput),
+					"executor":        SplitExecutorExternal,
+					"profile_id":      nextAttempt.ProfileID,
+					"generation":      nextAttempt.Generation,
+					"model":           nextAttempt.Model,
+					"template_digest": nextAttempt.TemplateDigest,
+					"policy_rev":      nextAttempt.PolicyRev,
+				})
+			}
 			job := SplitLayerJob{
 				ID:          uuid.NewString(),
 				TenantID:    batch.Scope.TenantID,
@@ -975,6 +1107,7 @@ func (s *SplitScheduler) applyAttemptSuccessTx(ctx context.Context, tx SplitTx, 
 				Trusted:     trusted,
 				CreatedAt:   at,
 			}
+			job = splitJobBindingForAttempt(job, nextAttempt)
 			if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
 				return failTerminal()
 			}
@@ -1049,6 +1182,9 @@ func (s *SplitScheduler) recordAudit(ctx context.Context, a SplitLayerAudit) {
 		"attempt":        a.Attempt,
 		"attempt_id":     a.AttemptID,
 		"agent_id":       a.AgentID,
+		"profile_id":     a.ProfileID,
+		"generation":     a.Generation,
+		"call_id":        a.CallID,
 		"run_id":         a.RunID,
 		"task_id":        a.TaskID,
 		"disposition":    a.Disposition,

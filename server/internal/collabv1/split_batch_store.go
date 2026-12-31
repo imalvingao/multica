@@ -289,11 +289,12 @@ type SplitOriginReader interface {
 }
 
 type splitMemoryQueueJob struct {
-	job        SplitLayerJob
-	status     string
-	leaseUntil time.Time
-	nextAt     time.Time
-	tries      int
+	job         SplitLayerJob
+	destination string
+	status      string
+	leaseUntil  time.Time
+	nextAt      time.Time
+	tries       int
 }
 
 type splitMemoryState struct {
@@ -520,10 +521,56 @@ func (t *memorySplitTx) PutReceipt(_ context.Context, rec SplitReceiptRecord) *E
 	return nil
 }
 
+func memoryCheckBatchExecutors(state *splitMemoryState, batchID string, rec *SplitBatchRecord, current *SplitBatchRecord) *Error {
+	executor, generation, err := normalizeSplitBatchExecutor(rec.Executor, rec.Generation)
+	if err != nil {
+		return err
+	}
+	rec.Executor = executor
+	rec.Generation = generation
+	if current != nil {
+		curExecutor := splitExecutorOrDefault(current.Executor)
+		if executor != curExecutor {
+			return ErrRevConflict("batch executor is immutable")
+		}
+		if generation < current.Generation {
+			return ErrRevConflict("batch generation must not decrease")
+		}
+	}
+	seen := map[string]bool{}
+	for i := range rec.Attempts {
+		attempt := &rec.Attempts[i]
+		if aerr := normalizeSplitAttemptRecord(attempt); aerr != nil {
+			return aerr
+		}
+		if attempt.CallID == "" {
+			continue
+		}
+		if seen[attempt.CallID] {
+			return ErrRevConflict("duplicate call_id")
+		}
+		seen[attempt.CallID] = true
+		for key, other := range state.batches {
+			if key == memoryBatchKey(rec.Scope.TenantID, rec.ID) {
+				continue
+			}
+			for _, existing := range other.Attempts {
+				if existing.CallID == attempt.CallID {
+					return ErrRevConflict("duplicate call_id")
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (t *memorySplitTx) CreateBatch(_ context.Context, rec SplitBatchRecord) *Error {
 	key := memoryBatchKey(rec.Scope.TenantID, rec.ID)
 	if _, exists := t.state.batches[key]; exists {
 		return ErrRevConflict("batch already exists")
+	}
+	if err := memoryCheckBatchExecutors(t.state, rec.ID, &rec, nil); err != nil {
+		return err
 	}
 	t.state.batches[key] = cloneSplitBatchRecord(rec)
 	return nil
@@ -537,6 +584,9 @@ func (t *memorySplitTx) UpdateBatch(_ context.Context, rec SplitBatchRecord) *Er
 	}
 	if cur.Rev+1 != rec.Rev {
 		return ErrRevConflict("")
+	}
+	if err := memoryCheckBatchExecutors(t.state, rec.ID, &rec, &cur); err != nil {
+		return err
 	}
 	t.state.batches[key] = cloneSplitBatchRecord(rec)
 	return nil
@@ -573,11 +623,20 @@ func (t *memorySplitTx) EnqueueSplitLayer(_ context.Context, job SplitLayerJob) 
 	if job.CreatedAt.IsZero() {
 		job.CreatedAt = time.Now().UTC()
 	}
+	if err := ValidateSplitLayerJobBinding(job); err != nil {
+		return err
+	}
 	if _, exists := t.state.jobs[job.ID]; exists {
 		return ErrInternal()
 	}
+	job.Executor = splitExecutorOrDefault(job.Executor)
 	job.QueueStatus = "pending"
-	t.state.jobs[job.ID] = &splitMemoryQueueJob{job: job, status: "pending", nextAt: job.CreatedAt}
+	t.state.jobs[job.ID] = &splitMemoryQueueJob{
+		job:         job,
+		destination: SplitLayerJobDestination(job.Executor),
+		status:      "pending",
+		nextAt:      job.CreatedAt,
+	}
 	return nil
 }
 
@@ -593,6 +652,9 @@ func (m *MemorySplitStore) ClaimSplitLayers(_ context.Context, now time.Time, le
 	defer m.mu.Unlock()
 	ids := make([]string, 0)
 	for id, job := range m.state.jobs {
+		if job.destination != SplitGenerateOutboxDestination {
+			continue
+		}
 		if job.status == "pending" && !job.nextAt.After(now) {
 			ids = append(ids, id)
 		} else if job.status == "leased" && !job.leaseUntil.After(now) {
@@ -629,6 +691,9 @@ func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string, l
 	if !ok {
 		return ErrNotFound()
 	}
+	if job.destination != SplitGenerateOutboxDestination {
+		return ErrNotFound()
+	}
 	if job.status != "leased" || job.tries != leaseVersion {
 		return ErrRevConflict("split layer lease is stale")
 	}
@@ -647,6 +712,9 @@ func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, re
 	defer m.mu.Unlock()
 	job, ok := m.state.jobs[jobID]
 	if !ok {
+		return ErrNotFound()
+	}
+	if job.destination != SplitGenerateOutboxDestination {
 		return ErrNotFound()
 	}
 	if job.status != "leased" || job.tries != leaseVersion {
@@ -671,6 +739,9 @@ func (m *MemorySplitStore) GetSplitLayerJob(_ context.Context, tenantID, batchID
 	defer m.mu.Unlock()
 	var found *SplitLayerJob
 	for _, job := range m.state.jobs {
+		if job.destination != SplitGenerateOutboxDestination {
+			continue
+		}
 		if job.job.TenantID != tenantID || job.job.BatchID != batchID || job.job.Step != step || job.job.Attempt != attempt {
 			continue
 		}
@@ -702,6 +773,9 @@ func (m *MemorySplitStore) ListExpiredSplitAttempts(_ context.Context, now time.
 			continue
 		}
 		for _, attempt := range batch.Attempts {
+			if splitExecutorOrDefault(attempt.Executor) != SplitExecutorLocal {
+				continue
+			}
 			if attempt.Status != SplitAttemptStatusPending && attempt.Status != SplitAttemptStatusRunning {
 				continue
 			}

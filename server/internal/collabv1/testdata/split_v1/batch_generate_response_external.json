@@ -1,0 +1,73 @@
+{
+  "id": "a0000000-0000-4000-8000-000000000001",
+  "rev": 3,
+  "status": "generating",
+  "executor": "external",
+  "generation": 4,
+  "source": {
+    "kind": "requirement",
+    "id": "20000000-0000-4000-8000-000000000001",
+    "rev": 5
+  },
+  "snapshot_hash": "3f7c9a2e5b1d4c8a9e6f0b2d4a8c1e7f3b5d9a0c2e4f6b8d1a3c5e7f9b0d2a4c",
+  "steps": [
+    {
+      "kind": "epic",
+      "agent_id": "30000000-0000-4000-8000-000000000001",
+      "profile_id": "p1",
+      "generation": 3,
+      "model": "model-epic",
+      "template_digest": "digest-epic-2",
+      "policy_rev": 4
+    },
+    {
+      "kind": "story",
+      "agent_id": "30000000-0000-4000-8000-000000000002",
+      "profile_id": "p2",
+      "generation": 4,
+      "model": "model-story",
+      "template_digest": "digest-story-3",
+      "policy_rev": 4
+    },
+    {
+      "kind": "issue",
+      "agent_id": "30000000-0000-4000-8000-000000000003",
+      "profile_id": "p3",
+      "generation": 3,
+      "model": "model-issue",
+      "template_digest": "digest-issue-2",
+      "policy_rev": 4
+    }
+  ],
+  "include_children": false,
+  "nodes": [],
+  "attempts": [
+    {
+      "step": "epic",
+      "attempt": 1,
+      "run_id": null,
+      "call_id": "c0000000-0000-4000-8000-000000000001",
+      "status": "succeeded",
+      "error_code": ""
+    },
+    {
+      "step": "story",
+      "attempt": 1,
+      "run_id": null,
+      "call_id": "c0000000-0000-4000-8000-000000000002",
+      "status": "failed",
+      "error_code": "AGENT_FAILED"
+    },
+    {
+      "step": "story",
+      "attempt": 2,
+      "run_id": null,
+      "call_id": "c0000000-0000-4000-8000-000000000003",
+      "status": "pending",
+      "error_code": ""
+    }
+  ],
+  "violations": [],
+  "tree_hash": "",
+  "result": null
+}

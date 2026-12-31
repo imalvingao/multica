@@ -32,6 +32,9 @@ const (
 	SplitNodeOriginManual = "manual"
 	SplitNodeOriginAgent  = "agent"
 
+	SplitExecutorLocal    = "local"
+	SplitExecutorExternal = "external"
+
 	SplitAttemptStatusPending    = "pending"
 	SplitAttemptStatusRunning    = "running"
 	SplitAttemptStatusSucceeded  = "succeeded"
@@ -81,11 +84,31 @@ func (s SplitSource) Validate() *Error {
 	return nil
 }
 
-// SplitStep selects one consecutive split layer and its optional candidate agent.
-// A nil AgentID marks a manual layer that pauses generation for prefilling.
+// SplitStep selects one consecutive split layer and its optional candidate
+// agent and external profile binding. A nil AgentID and nil ProfileID mark a
+// manual layer that pauses generation for prefilling. External batches store
+// the server-resolved binding snapshot (generation, model, template digest and
+// policy revision) on the step so later reads and retries reuse it.
 type SplitStep struct {
-	Kind    string  `json:"kind"`
-	AgentID *string `json:"agent_id"`
+	Kind           string  `json:"kind"`
+	AgentID        *string `json:"agent_id"`
+	ProfileID      *string `json:"profile_id,omitempty"`
+	Generation     int64   `json:"generation,omitempty"`
+	Model          string  `json:"model,omitempty"`
+	TemplateDigest string  `json:"template_digest,omitempty"`
+	PolicyRev      int64   `json:"policy_rev,omitempty"`
+}
+
+// SplitManual reports whether a step is the explicit manual choice (both the
+// profile and agent selections are empty).
+func (s SplitStep) SplitManual() bool {
+	return s.AgentID == nil && s.ProfileID == nil
+}
+
+// SplitHasClientSnapshot reports whether a step carries server-owned binding
+// snapshot fields that must never be accepted from a create request.
+func (s SplitStep) SplitHasClientSnapshot() bool {
+	return s.Generation != 0 || s.Model != "" || s.TemplateDigest != "" || s.PolicyRev != 0
 }
 
 // Validate checks a split step.
@@ -95,6 +118,22 @@ func (s SplitStep) Validate(field string) *Error {
 	}
 	if s.AgentID != nil && !validUUID(*s.AgentID) {
 		return ErrInvalidField(field+".agent_id", "agent_id must be null or a UUID")
+	}
+	if s.ProfileID != nil {
+		if strings.TrimSpace(*s.ProfileID) == "" || len(*s.ProfileID) > 128 {
+			return ErrInvalidField(field+".profile_id", "profile_id must be 1 to 128 characters")
+		}
+	} else if s.Generation != 0 || s.Model != "" || s.TemplateDigest != "" || s.PolicyRev != 0 {
+		return ErrInvalidField(field+".profile_id", "binding snapshot fields require profile_id")
+	}
+	if s.Generation < 0 {
+		return ErrInvalidField(field+".generation", "generation must not be negative")
+	}
+	if len(s.Model) > 128 || len(s.TemplateDigest) > 128 {
+		return ErrInvalidField(field+".model", "binding snapshot fields exceed 128 characters")
+	}
+	if s.PolicyRev < 0 {
+		return ErrInvalidField(field+".policy_rev", "policy_rev must not be negative")
 	}
 	return nil
 }
@@ -290,19 +329,39 @@ func splitStepKinds(sourceKind string) []string {
 	}
 }
 
-// SplitBatchCreateRequest is the POST /split/batches body.
+// SplitBatchCreateRequest is the POST /split/batches body. Executor and
+// Generation are omitted by legacy local requests; executor external requires
+// an explicit generation and profile bindings on agent steps.
 type SplitBatchCreateRequest struct {
 	Source          SplitSource `json:"source"`
 	SnapshotHash    string      `json:"snapshot_hash"`
 	Steps           []SplitStep `json:"steps"`
 	IncludeChildren bool        `json:"include_children"`
 	ExistingPrimary *string     `json:"existing_primary_id,omitempty"`
+	Executor        string      `json:"executor,omitempty"`
+	Generation      int64       `json:"generation,omitempty"`
 }
 
 // Validate checks a batch create request.
 func (r SplitBatchCreateRequest) Validate() *Error {
 	if err := r.Source.Validate(); err != nil {
 		return err
+	}
+	executor := r.Executor
+	if executor == "" {
+		executor = SplitExecutorLocal
+	}
+	switch executor {
+	case SplitExecutorLocal:
+		if r.Generation != 0 {
+			return ErrInvalidField("generation", "generation must be omitted for local executor")
+		}
+	case SplitExecutorExternal:
+		if r.Generation < 1 {
+			return ErrInvalidField("generation", "generation must be at least 1 for external executor")
+		}
+	default:
+		return ErrInvalidField("executor", "executor must be local or external")
 	}
 	if strings.TrimSpace(r.SnapshotHash) == "" || len(r.SnapshotHash) > 128 {
 		return ErrInvalidField("snapshot_hash", "snapshot_hash must be 1 to 128 characters")
@@ -314,8 +373,25 @@ func (r SplitBatchCreateRequest) Validate() *Error {
 		return ErrInvalidField("existing_primary_id", "existing_primary_id must be a UUID")
 	}
 	for i, step := range r.Steps {
-		if err := step.Validate("steps[" + itoa(i) + "]"); err != nil {
+		field := "steps[" + itoa(i) + "]"
+		if err := step.Validate(field); err != nil {
 			return err
+		}
+		if step.SplitHasClientSnapshot() {
+			return ErrInvalidField(field+".profile_id", "binding snapshot fields are server-owned")
+		}
+		switch executor {
+		case SplitExecutorLocal:
+			if step.ProfileID != nil {
+				return ErrInvalidField(field+".profile_id", "profile_id is only allowed for external executor")
+			}
+		case SplitExecutorExternal:
+			if step.Kind == SplitKindSubIssue {
+				return ErrInvalidField(field+".kind", "sub_issue layers are not extended to external executor")
+			}
+			if step.AgentID != nil && step.ProfileID == nil {
+				return newError(409, "REV_CONFLICT", "refresh split options; external executor requires profile_id and agent_id bindings", field+".profile_id")
+			}
 		}
 	}
 	if r.ExistingPrimary != nil {
@@ -343,10 +419,13 @@ func (r SplitBatchCreateRequest) Validate() *Error {
 }
 
 // SplitAttemptSummary is the attempt view embedded in a batch response.
+// CallID is the server-assigned external call identifier for external attempts
+// and is omitted for local attempts.
 type SplitAttemptSummary struct {
 	Step      string  `json:"step"`
 	Attempt   int     `json:"attempt"`
 	RunID     *string `json:"run_id"`
+	CallID    *string `json:"call_id,omitempty"`
 	Status    string  `json:"status"`
 	ErrorCode string  `json:"error_code"`
 }
@@ -367,11 +446,15 @@ type SplitResultItem struct {
 	ParentID *string `json:"parent_id"`
 }
 
-// SplitBatch is the GET/POST/PUT batch response payload.
+// SplitBatch is the GET/POST/PUT batch response payload. Executor locks the
+// execution mode chosen when the batch was created; legacy batches report
+// local and never switch to external automatically.
 type SplitBatch struct {
 	ID              string                `json:"id"`
 	Rev             int64                 `json:"rev"`
 	Status          string                `json:"status"`
+	Executor        string                `json:"executor"`
+	Generation      int64                 `json:"generation"`
 	Source          SplitSource           `json:"source"`
 	SnapshotHash    string                `json:"snapshot_hash"`
 	Steps           []SplitStep           `json:"steps"`
@@ -527,18 +610,33 @@ type SplitBlocker struct {
 	Field string `json:"field"`
 }
 
+// SplitProfileOption describes one eligible external model profile for a
+// split step. Only non-secret fields are exposed: never the endpoint, secret
+// reference or template body.
+type SplitProfileOption struct {
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	Model           string `json:"model"`
+	TemplateVersion int64  `json:"template_version"`
+	AgentID         string `json:"agent_id"`
+}
+
 // SplitOptionStep is one selectable layer in the split options response.
 // AgentAvailable reports whether at least one eligible restricted-task Agent
 // exists for this layer. When false, agent generation is disabled and the
 // layer falls back to manual editing; AgentUnavailableReason carries the
 // stable reason code (NO_ELIGIBLE_AGENT, CAPABILITY_PORT_UNAVAILABLE or
-// ELIGIBILITY_PORT_UNAVAILABLE).
+// ELIGIBILITY_PORT_UNAVAILABLE). External mode fills DefaultProfileID,
+// Profiles and Blocker while preserving ManualAllowed.
 type SplitOptionStep struct {
-	Kind                   string  `json:"kind"`
-	DefaultAgentID         *string `json:"default_agent_id"`
-	ManualAllowed          bool    `json:"manual_allowed"`
-	AgentAvailable         bool    `json:"agent_available"`
-	AgentUnavailableReason string  `json:"agent_unavailable_reason,omitempty"`
+	Kind                   string               `json:"kind"`
+	DefaultAgentID         *string              `json:"default_agent_id"`
+	DefaultProfileID       *string              `json:"default_profile_id"`
+	ManualAllowed          bool                 `json:"manual_allowed"`
+	AgentAvailable         bool                 `json:"agent_available"`
+	AgentUnavailableReason string               `json:"agent_unavailable_reason,omitempty"`
+	Profiles               []SplitProfileOption `json:"profiles"`
+	Blocker                *SplitBlocker        `json:"blocker,omitempty"`
 }
 
 // SplitExisting summarizes an existing child object under the source.
@@ -548,13 +646,16 @@ type SplitExisting struct {
 	Title string `json:"title"`
 }
 
-// SplitOptionsResponse is the GET /split/options response payload.
+// SplitOptionsResponse is the GET /split/options response payload. Executor
+// and Generation report the active execution mode for the source scope.
 type SplitOptionsResponse struct {
 	Allowed      bool              `json:"allowed"`
 	Blockers     []SplitBlocker    `json:"blockers"`
 	SourceRev    int64             `json:"source_rev"`
 	BaselineID   string            `json:"baseline_id"`
 	SnapshotHash string            `json:"snapshot_hash"`
+	Executor     string            `json:"executor"`
+	Generation   int64             `json:"generation"`
 	Steps        []SplitOptionStep `json:"steps"`
 	Prefill      map[string]any    `json:"prefill"`
 	Existing     []SplitExisting   `json:"existing"`

@@ -764,13 +764,15 @@ layer steps, draft/review tree, and committed result.
 | `baseline_id` | `UUID` | Required; baseline snapshot observed at creation. |
 | `template_rev` | `BIGINT` | Required; ≥ 1 (`split_batch_template_rev_check`). |
 | `snapshot_hash` | `TEXT` | Required; 1–128 characters (`split_batch_snapshot_hash_check`). |
-| `steps` | `JSONB` | Required, default `[]`; JSON array of `{kind, agent_id}` layer steps (`split_batch_steps_array_check`). |
+| `steps` | `JSONB` | Required, default `[]`; JSON array of `{kind, agent_id, profile_id?, generation?, model?, template_digest?, policy_rev?}` layer steps (`split_batch_steps_array_check`); external bindings keep the server-owned snapshot. |
 | `status` | `TEXT` | Required, default `draft`; one of `draft`, `generating`, `review`, `committed`, `failed` (`split_batch_status_check`). |
 | `tree_hash` | `TEXT` | Required, default `''`; at most 128 characters (`split_batch_tree_hash_check`); non-blank when committed. |
 | `include_children` | `BOOLEAN` | Required, default `false`; persists the batch request child-inclusion toggle. |
 | `confirmed_by` | `UUID` | Nullable; human confirmer; must be set together with `confirmed_at` (`split_batch_confirmed_pair_check`). |
 | `confirmed_at` | `TIMESTAMPTZ` | Nullable; confirmation time paired with `confirmed_by`. |
 | `result` | `JSONB` | Nullable; `NULL` or a JSON array of `{local_id, kind, id, code, parent_id}` commit results (`split_batch_result_array_check`). |
+| `executor` | `TEXT` | Required, default `local`; `local` or `external` (`split_batch_executor_check`); immutable after creation. |
+| `generation` | `BIGINT` | Required, default `0`; `local` must be `0`, `external` must be ≥ 1 (`split_batch_generation_check`), monotonic across binding snapshots. |
 
 `split_batch_committed_check` requires a committed batch to carry both
 confirmation fields, a non-null result, and a non-blank `tree_hash`. The shared
@@ -818,6 +820,13 @@ One agent candidate attempt per batch, step, and attempt number.
 | `status` | `TEXT` | Required, default `pending`; one of `pending`, `running`, `succeeded`, `failed`, `cancelled`, `superseded` (`split_attempt_status_check`). |
 | `deadline` | `TIMESTAMPTZ` | Required; layer deadline. |
 | `error_code` | `TEXT` | Required, default `''`; at most 64 characters (`split_attempt_error_code_length_check`), for example `AGENT_INVALID_OUTPUT`, `AGENT_TIMEOUT`, `AGENT_FAILED`. |
+| `executor` | `TEXT` | Required, default `local`; `local` or `external` (`split_attempt_executor_check`). |
+| `profile_id` | `TEXT` | Nullable; external profile binding, 1–128 trimmed characters. |
+| `generation` | `BIGINT` | Required, default `0`; external binding generation ≥ 1. |
+| `model` | `TEXT` | Required, default `''`; external model snapshot, 1–128 trimmed characters. |
+| `template_digest` | `TEXT` | Required, default `''`; external template digest snapshot, 1–128 trimmed characters. |
+| `policy_rev` | `BIGINT` | Required, default `0`; external binding policy revision ≥ 1. |
+| `call_id` | `UUID` | Nullable; unique external call identifier (`split_attempt_call_id_unique`). |
 
 #### `collab.split_receipt`
 
@@ -889,6 +898,40 @@ Split index migrations: `split_attempt_run_idx` on
 `split_origin_source_idx` on
 `collab.split_origin (tenant_id, scope_kind, scope_key, parent_kind,
 parent_id, baseline_id)`.
+
+### Split external executor (`v01.0112_split_d7m1`)
+
+The D7m1 increment adds the external executor and server-owned step binding
+snapshot to split storage without rewriting existing rows: every pre-existing
+batch and attempt reads as `local` with generation `0` and empty binding
+snapshot. `split_attempt_binding_check` enforces the two shapes in the database:
+a `local` attempt has no profile, all snapshot fields zero/empty and no
+`call_id`; an `external` attempt requires a non-blank profile, generation ≥ 1,
+model, template digest, policy revision ≥ 1, a unique `call_id`, and null
+`task_id`/`run_id` because external execution never links a local task or run.
+`split_batch_generation_check` keeps local batches at generation `0` and
+external batches at generation ≥ 1.
+
+#### `collab.split_llm_config`
+
+One shared configuration row storing only the external LLM switch, monotonic
+generation and a non-secret digest; no endpoint, key, or credential is stored.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `name` | `TEXT` | Required primary key (`split_llm_config_pkey`); always `current` (`split_llm_config_name_check`). |
+| `enabled` | `BOOLEAN` | Required, default `false`; external switch. |
+| `generation` | `BIGINT` | Required, default `0`; when enabled must be ≥ 1 (`split_llm_config_generation_check`). |
+| `digest` | `TEXT` | Required, default `''`; non-blank when enabled, at most 128 characters (`split_llm_config_digest_check`); non-secret config digest. |
+| `rev` | `BIGINT` | Required, default `1`; ≥ 1 (`split_llm_config_rev_check`). |
+| `created_at`, `updated_at` | `TIMESTAMPTZ` | Required, default `now()`. |
+
+The up migration seeds the single disabled row `('current', false, 0, '', 1)`.
+The down migration preflights external batches, external attempts, and an
+enabled `split_llm_config` row and raises SQLSTATE `23514` when any exist;
+shutting down, cancelling, and verifying terminal external work is an
+operational prerequisite before rollback. An empty/legacy database rolls back
+to the pre-D7m1 schema with existing data unchanged.
 
 ### People organization (`v01.0040_people_org`)
 
@@ -1373,14 +1416,14 @@ Every explicit index in v01 is created and dropped concurrently:
   planning slice were removed because the table constraints
   `iteration_requirement_unique` and `release_content_unique` already enforce
   the same uniqueness; final planning numbers are `0064`–`0072`.
-- The twenty transactional table migrations (`v01.0001_shared_foundation`,
+- The twenty-one transactional table migrations (`v01.0001_shared_foundation`,
   `v01.0025_template_config`, `v01.0027` through `v01.0030`,
   `v01.0040_people_org`, `v01.0050_handover`, `v01.0051_recipient`,
   `v01.0058_baseline_change_core`, `v01.0063_planning_master`,
   `v01.0073_sync_projection`, `v01.0077_epic_solution_core`,
   `v01.0084_story_delivery_core`, `v01.0097_gate`, `v01.0098_vote`,
   `v01.0104_gate_remediation`, `v01.0105_merge_back`, `v01.0107_acceptance`,
-  and `v01.0108_split_01`) contain no explicit
+  `v01.0108_split_01`, and `v01.0112_split_d7m1`) contain no explicit
   index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
@@ -1453,6 +1496,12 @@ Safe reconciliation procedure:
   reverse dependency order (`split_node`, `split_progress`, `split_origin`,
   `split_receipt`, `split_attempt`, `split_policy`, `split_batch`) with no
   `IF EXISTS` and no `CASCADE`. It does not touch any legacy table or row.
+- `v01.0112_split_d7m1.down.sql` preflights `collab.split_batch` and
+  `collab.split_attempt` for `executor = 'external'` rows and
+  `collab.split_llm_config` for `enabled = true`, raising SQLSTATE `23514`
+  before any DDL when external records remain. It then drops
+  `collab.split_llm_config` and the D7m1 attempt/batch constraints and columns;
+  pre-existing local rows remain identical.
 - `v01.0063_planning_master.down.sql` preflights `collab.policy` before any
   table DDL: when non-UUID `subject_id` rows exist (for example valid role
   policies), it raises SQLSTATE `23514` with counts, a sample, and backup/restore
@@ -1564,7 +1613,7 @@ Future slices extend the registry in `shared/ids.go` as follows:
   increment, the `v01.0077` epic/solution increment, the `v01.0084`
   story-delivery increment, the `v01.0097`–`v01.0098` stage-gate increments,
   `v01.0104_gate_remediation`, `v01.0105_merge_back`, `v01.0107_acceptance`,
-  and `v01.0108_split_01`) run their SQL and
+  `v01.0108_split_01`, and `v01.0112_split_d7m1`) run their SQL and
   ledger insert/delete in one transaction.
   Concurrent-index migrations run their single statement outside a transaction
   and record or delete the ledger row in a short transaction, with
@@ -1603,9 +1652,9 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 45 business tables plus `schema_version`, their
+1. `up` creates the expected 46 business tables plus `schema_version`, their
    columns and constraints, the expected valid indexes (none invalid), five
-   functions, nine triggers, and 111 ledger rows in order; a repeated `up`
+   functions, nine triggers, and 112 ledger rows in order; a repeated `up`
    applies nothing. The schema test also covers fresh up/down/up, baseline
    upgrade, event compatibility before/after event migrations, policy UUID
    round trip, handover and requirement domains, the
@@ -1623,7 +1672,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the indexes, the 45 business tables, and all
+5. `down` removes the indexes, the 46 business tables, and all
    functions/triggers, leaves the ledger empty (schema retained), is repeatable,
    and can be followed by a fresh `up`; `down --to` keeps the targeted version.
    The split_01 acceptance test verifies that an incremental up to `v01.0107`,
@@ -1656,7 +1705,7 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=111 rolled_back=0
+# expected: collab migration up complete: applied=112 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
@@ -1667,17 +1716,17 @@ psql "$DATABASE_URL" -Atc "
 #           iteration_requirement, merge_back, nomination, note, notice, org, org_member,
 #           outbox, policy, projection, recipient, relation, release,
 #           release_content, request_key, requirement, review, schema_version,
-#           solution, split_attempt, split_batch, split_node, split_origin,
-#           split_policy, split_progress, split_receipt, story, sync_record, template,
-#           vote, work_link
+#           solution, split_attempt, split_batch, split_llm_config, split_node,
+#           split_origin, split_policy, split_progress, split_receipt, story,
+#           sync_record, template, vote, work_link
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 111|v01.0001_shared_foundation|v01.0111_split_origin_source_idx
+# expected: 112|v01.0001_shared_foundation|v01.0112_split_d7m1
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=111
+# expected: collab migration down complete: applied=0 rolled_back=112
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables
