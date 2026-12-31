@@ -62,8 +62,15 @@ type SplitExternalConfigAdapter struct {
 	// (workspace choices, enterprise defaults, availability and workspace
 	// policy revision). Nil keeps the legacy deployment-wide behavior.
 	ModelPolicy SplitWorkspaceModelPolicyLoader
-	Batches     SplitBatchStore
-	Now         func() time.Time
+	// TenantResolver resolves the immutable per-(tenant, workspace) config,
+	// state and workspace model policy from the primary database (ARC-MUL-430
+	// 3.4.1). When set the adapter runs in tenant mode: LocalConfig, State and
+	// ModelPolicy are ignored and there is no fallback to any deployment
+	// singleton. The production wiring injects it explicitly for tenant mode
+	// and installs a fail-closed resolver when dependencies are missing.
+	TenantResolver SplitTenantResolver
+	Batches        SplitBatchStore
+	Now            func() time.Time
 }
 
 // NewSplitExternalConfigAdapter builds the production external adapter.
@@ -125,6 +132,9 @@ func (a *SplitExternalConfigAdapter) ready(ctx context.Context) (splitllm.Config
 func (a *SplitExternalConfigAdapter) LoadSplitExternalConfig(ctx context.Context, tenantID, workspaceID string) (SplitExternalConfig, *Error) {
 	if !ValidUUID(tenantID) || !ValidUUID(workspaceID) {
 		return SplitExternalConfig{}, ErrInternal()
+	}
+	if a.tenantMode() {
+		return a.loadTenantExternalConfig(ctx, tenantID, workspaceID)
 	}
 	cfg, state, err := a.ready(ctx)
 	if err != nil {
@@ -346,15 +356,28 @@ func (a *SplitExternalConfigAdapter) ResolveSplitExternalOptions(ctx context.Con
 	if a == nil || src == nil {
 		return SplitExternalOptions{}, ErrInternal()
 	}
-	policy, perr := a.modelPolicy(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
-	if perr != nil {
-		return SplitExternalOptions{}, perr
-	}
 	issueSupported := true
 	if a.IssueSupported != nil {
 		issueSupported = a.IssueSupported()
 	}
 	steps := splitExternalStepChain(src, issueSupported)
+	if a.tenantMode() {
+		localCfg, state, policy, rerr := a.tenantScopeState(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
+		if rerr != nil {
+			return SplitExternalOptions{}, rerr
+		}
+		if !policy.Available {
+			return SplitExternalOptions{Steps: splitBlockedExternalSteps(steps, policy.UnavailableReason)}, nil
+		}
+		if !state.Enabled || !localCfg.Enabled {
+			return SplitExternalOptions{Steps: splitBlockedExternalSteps(steps, string(modelapi.ReasonInvalid))}, nil
+		}
+		return a.resolveSplitOptionsCore(ctx, ident, src, workspaceCfg, cfg, localCfg, state, &policy, steps)
+	}
+	policy, perr := a.modelPolicy(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
+	if perr != nil {
+		return SplitExternalOptions{}, perr
+	}
 	if cfg.UnavailableReason != "" {
 		return SplitExternalOptions{Steps: splitBlockedExternalSteps(steps, cfg.UnavailableReason)}, nil
 	}
@@ -365,6 +388,10 @@ func (a *SplitExternalConfigAdapter) ResolveSplitExternalOptions(ctx context.Con
 	if rerr != nil {
 		return SplitExternalOptions{}, rerr
 	}
+	return a.resolveSplitOptionsCore(ctx, ident, src, workspaceCfg, cfg, localCfg, state, policy, steps)
+}
+
+func (a *SplitExternalConfigAdapter) resolveSplitOptionsCore(ctx context.Context, ident Identity, src *SplitResolvedSource, workspaceCfg SplitWorkspaceConfig, cfg SplitExternalConfig, localCfg splitllm.Config, state splitllm.SharedState, policy *SplitWorkspaceModelPolicy, steps []SplitOptionStep) (SplitExternalOptions, *Error) {
 	expectedPolicyRev := splitExternalPolicyRev(policy, state)
 	if !state.Enabled || !localCfg.Enabled || state.Generation != cfg.Generation || expectedPolicyRev != cfg.PolicyRev {
 		return SplitExternalOptions{}, splitErrLLMUnavailable("options")
@@ -486,20 +513,40 @@ func (a *SplitExternalConfigAdapter) ResolveSplitBinding(ctx context.Context, id
 	if req.Step != SplitKindEpic && req.Step != SplitKindStory && req.Step != SplitKindIssue {
 		return SplitExternalBindingResolution{}, splitExternalBindingDenied()
 	}
-	policy, perr := a.modelPolicy(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
-	if perr != nil {
-		return SplitExternalBindingResolution{}, perr
+	var localCfg splitllm.Config
+	var state splitllm.SharedState
+	var policy *SplitWorkspaceModelPolicy
+	if a.tenantMode() {
+		tenantCfg, tenantState, tenantPolicy, rerr := a.tenantScopeState(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
+		if rerr != nil {
+			return SplitExternalBindingResolution{}, rerr
+		}
+		if !tenantPolicy.Available || !tenantState.Enabled || !tenantCfg.Enabled {
+			return SplitExternalBindingResolution{}, splitErrLLMUnavailable("binding")
+		}
+		localCfg, state, policy = tenantCfg, tenantState, &tenantPolicy
+	} else {
+		var perr *Error
+		policy, perr = a.modelPolicy(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
+		if perr != nil {
+			return SplitExternalBindingResolution{}, perr
+		}
+		if policy != nil && !policy.Available {
+			return SplitExternalBindingResolution{}, splitErrLLMUnavailable("binding")
+		}
+		var rerr *Error
+		localCfg, state, rerr = a.ready(ctx)
+		if rerr != nil {
+			return SplitExternalBindingResolution{}, rerr
+		}
+		if !state.Enabled || !localCfg.Enabled {
+			return SplitExternalBindingResolution{}, splitErrLLMUnavailable("binding")
+		}
 	}
-	if policy != nil && !policy.Available {
-		return SplitExternalBindingResolution{}, splitErrLLMUnavailable("binding")
-	}
-	localCfg, state, rerr := a.ready(ctx)
-	if rerr != nil {
-		return SplitExternalBindingResolution{}, rerr
-	}
-	if !state.Enabled || !localCfg.Enabled {
-		return SplitExternalBindingResolution{}, splitErrLLMUnavailable("binding")
-	}
+	return a.resolveSplitBindingState(ctx, ident, src, req, policy, localCfg, state)
+}
+
+func (a *SplitExternalConfigAdapter) resolveSplitBindingState(ctx context.Context, ident Identity, src *SplitResolvedSource, req SplitExternalBindingRequest, policy *SplitWorkspaceModelPolicy, localCfg splitllm.Config, state splitllm.SharedState) (SplitExternalBindingResolution, *Error) {
 	if req.Generation != state.Generation {
 		return SplitExternalBindingResolution{}, newError(409, "REV_CONFLICT", "external configuration generation changed; refresh split options", "binding.generation")
 	}
@@ -589,23 +636,47 @@ func (a *SplitExternalConfigAdapter) RevalidateSplitExternalCall(ctx context.Con
 	if facts.Step != SplitKindEpic && facts.Step != SplitKindStory && facts.Step != SplitKindIssue {
 		return ErrInternal()
 	}
-	localCfg, state, rerr := a.ready(ctx)
-	if rerr != nil {
-		return rerr
-	}
-	policy, perr := a.modelPolicy(ctx, facts.TenantID, facts.WorkspaceID)
-	if perr != nil {
-		return perr
-	}
-	if policy != nil && !policy.Available {
-		return splitErrLLMUnavailable("executor")
-	}
-	expectedPolicyRev := splitExternalPolicyRev(policy, state)
-	if !state.Enabled || !localCfg.Enabled || state.Generation != facts.Generation || expectedPolicyRev != facts.PolicyRev {
-		return splitErrLLMUnavailable("executor")
-	}
-	if !localCfg.Allows(facts.TenantID, facts.WorkspaceID) {
-		return splitExternalBindingDenied()
+	var localCfg splitllm.Config
+	var state splitllm.SharedState
+	var policy *SplitWorkspaceModelPolicy
+	var expectedPolicyRev int64
+	if a.tenantMode() {
+		tenantCfg, tenantState, tenantPolicy, rerr := a.tenantScopeState(ctx, facts.TenantID, facts.WorkspaceID)
+		if rerr != nil {
+			return rerr
+		}
+		localCfg, state, policy = tenantCfg, tenantState, &tenantPolicy
+		if !tenantPolicy.Available {
+			return splitErrLLMUnavailable("executor")
+		}
+		expectedPolicyRev = splitExternalPolicyRev(policy, state)
+		if !state.Enabled || !localCfg.Enabled || state.Generation != facts.Generation || expectedPolicyRev != facts.PolicyRev {
+			return splitErrLLMUnavailable("executor")
+		}
+		if !localCfg.Allows(facts.TenantID, facts.WorkspaceID) {
+			return splitExternalBindingDenied()
+		}
+	} else {
+		var rerr *Error
+		localCfg, state, rerr = a.ready(ctx)
+		if rerr != nil {
+			return rerr
+		}
+		var perr *Error
+		policy, perr = a.modelPolicy(ctx, facts.TenantID, facts.WorkspaceID)
+		if perr != nil {
+			return perr
+		}
+		if policy != nil && !policy.Available {
+			return splitErrLLMUnavailable("executor")
+		}
+		expectedPolicyRev = splitExternalPolicyRev(policy, state)
+		if !state.Enabled || !localCfg.Enabled || state.Generation != facts.Generation || expectedPolicyRev != facts.PolicyRev {
+			return splitErrLLMUnavailable("executor")
+		}
+		if !localCfg.Allows(facts.TenantID, facts.WorkspaceID) {
+			return splitExternalBindingDenied()
+		}
 	}
 	batch, berr := a.Batches.GetBatch(ctx, facts.TenantID, facts.BatchID)
 	if berr != nil {

@@ -68,13 +68,15 @@ func (h *Handler) recordWorkspaceModelAPIChoicesFailure(r *http.Request, request
 
 // lockModelAPIWorkspaceOwnerAdminForWrite serializes workspace choice writes
 // in the documented lock order (tenant root → workspace choice header →
-// profiles by id) and rechecks the caller's current tenant membership and
+// profiles by id). The tenant root row is locked FOR UPDATE so choice changes
+// serialize against the shared tenant send/write-back fences held by the split
+// worker. and rechecks the caller's current tenant membership and
 // workspace owner/admin role under the locks. A revocation, demotion or
 // tenant guest role committed while the request waited is therefore rejected
 // before any idempotency lookup or write.
 func lockModelAPIWorkspaceOwnerAdminForWrite(ctx context.Context, tx pgx.Tx, tenantID, workspaceID, userID string) *modelapi.ContractError {
 	var tenantStatus string
-	err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id=$1::uuid FOR SHARE`, tenantID).Scan(&tenantStatus)
+	err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id=$1::uuid FOR UPDATE`, tenantID).Scan(&tenantStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return modelAPINotFound()
 	}

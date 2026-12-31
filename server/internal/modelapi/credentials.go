@@ -320,6 +320,51 @@ func (c *SecretCatalog) ResolveSecret(ctx context.Context, tenantID, versionID u
 	return value, nil
 }
 
+// SecretResolver returns a splitllm.SecretResolver that only accepts
+// references under this catalog's fixed root and re-applies the hardened
+// file checks on every read. It is reserved for the authorized tenant-mode
+// send boundary; the reference format is file:<root>/<tenant_id>/<version_id>.
+func (c *SecretCatalog) SecretResolver() splitllm.SecretResolver {
+	return &catalogSecretResolver{catalog: c}
+}
+
+type catalogSecretResolver struct {
+	catalog *SecretCatalog
+}
+
+func (r *catalogSecretResolver) ResolveSecret(ctx context.Context, ref string) (string, error) {
+	unavailable := errors.New("modelapi: credential reference is not allowed")
+	if r == nil || r.catalog == nil || r.catalog.root == "" || !strings.HasPrefix(ref, "file:") {
+		return "", unavailable
+	}
+	path := strings.TrimPrefix(ref, "file:")
+	prefix := r.catalog.root + string(filepath.Separator)
+	if !strings.HasPrefix(path, prefix) {
+		return "", unavailable
+	}
+	segments := strings.Split(strings.TrimPrefix(path, prefix), string(filepath.Separator))
+	if len(segments) != 2 {
+		return "", unavailable
+	}
+	tenantID, err := uuid.Parse(segments[0])
+	if err != nil || tenantID == uuid.Nil || tenantID.String() != segments[0] {
+		return "", unavailable
+	}
+	versionID, err := uuid.Parse(segments[1])
+	if err != nil || versionID == uuid.Nil || versionID.String() != segments[1] {
+		return "", unavailable
+	}
+	expected, err := r.catalog.SecretRef(tenantID, versionID)
+	if err != nil || expected != ref {
+		return "", unavailable
+	}
+	value, err := r.catalog.ResolveSecret(ctx, tenantID, versionID)
+	if err != nil {
+		return "", errors.New("modelapi: credential file is unavailable")
+	}
+	return value, nil
+}
+
 // readControlledSecretFile opens <root>/<tenantID>/<versionID> and enforces
 // the deployment credential file rules: no symlinks in any owned component,
 // regular file only, no group/other permission bits, bounded size and an

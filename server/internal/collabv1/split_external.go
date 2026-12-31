@@ -79,7 +79,10 @@ func (s *SplitService) splitExternalConfig(ctx context.Context, scope Scope) (Sp
 	if !cfg.Enabled {
 		return cfg, nil
 	}
-	if cfg.Generation < 1 || cfg.PolicyRev < 1 {
+	if cfg.Generation < 0 || cfg.PolicyRev < 1 {
+		return SplitExternalConfig{}, splitErrLLMUnavailable("executor")
+	}
+	if cfg.Generation < 1 && cfg.UnavailableReason == "" {
 		return SplitExternalConfig{}, splitErrLLMUnavailable("executor")
 	}
 	return cfg, nil

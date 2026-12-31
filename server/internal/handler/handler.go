@@ -341,6 +341,9 @@ type Handler struct {
 	// request. Nil uses modelapi.LoadSecretCatalogFromEnv; tests inject a
 	// loader that returns the same catalog instance to count plaintext reads.
 	ModelAPISecretCatalog func() (*modelapi.SecretCatalog, error)
+	// ModelAPIDeploymentPolicy loads the deployment policy for tenant model
+	// API mode. Nil uses modelapi.LoadDeploymentPolicyFromEnv.
+	ModelAPIDeploymentPolicy func() (modelapi.DeploymentPolicy, error)
 	// ModelAPIProbeBeforeSend, when non-nil, is called after probe admission
 	// commits and before the send-boundary fence acquires the shared tenant
 	// lock. Production leaves it nil; tests pause there to interleave a
