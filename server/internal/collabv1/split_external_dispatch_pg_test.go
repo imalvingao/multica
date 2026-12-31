@@ -212,6 +212,15 @@ func splitPGOutboxCounts(t *testing.T, pool *pgxpool.Pool, ctx context.Context, 
 	return total, pending
 }
 
+func splitPGExternalOutboxState(t *testing.T, pool *pgxpool.Pool, ctx context.Context, outboxID string) (status string, attempt int) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `SELECT status, attempt FROM collab.outbox WHERE id=$1::uuid AND destination=$2`,
+		outboxID, SplitExternalGenerateOutboxDestination).Scan(&status, &attempt); err != nil {
+		t.Fatalf("load PG external outbox state: %v", err)
+	}
+	return status, attempt
+}
+
 func splitPGWaitAdvisoryWaiter(t *testing.T, pool *pgxpool.Pool, ctx context.Context) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -572,6 +581,49 @@ func TestPGSplitExternalBridgeCancelInFlightAndOrphanRedelivery(t *testing.T) {
 	if afterDrop.Rev != cancelled.Rev || afterDrop.Status != SplitBatchStatusReview ||
 		splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, batch.ID) != 0 {
 		t.Fatalf("PG cancelled late response mutated batch rev:%d->%d status:%s", cancelled.Rev, afterDrop.Rev, afterDrop.Status)
+	}
+
+	// A cancelled attempt whose request was already dispatched is neither
+	// unexecuted nor failed, so switching its binding must be rejected.
+	beforeSwitch := afterDrop
+	switchAttempt := splitExtAttemptRec(t, beforeSwitch, SplitKindEpic, 1)
+	extBefore, pendingBefore := splitPGOutboxCounts(t, pool, ctx, env.tenantA, batch.ID)
+	jobStateBefore, jobTriesBefore := splitPGExternalOutboxState(t, pool, ctx, job.ID)
+	switchRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA),
+		jsonBody(map[string]any{
+			"step": SplitKindEpic,
+			"binding": map[string]any{
+				"profile_id": "p2",
+				"agent_id":   env.agent2,
+				"generation": 3,
+			},
+		}),
+		writeHeaders(uuid.NewString(), fmt.Sprintf("%d", beforeSwitch.Rev)))
+	if e := assertError(t, switchRec, http.StatusConflict, CodeRevConflict); e.Field != "binding" {
+		t.Fatalf("PG switch after dispatched cancel field = %q, want binding", e.Field)
+	}
+	afterSwitch := env.getBatch(t, batch.ID)
+	if afterSwitch.Rev != beforeSwitch.Rev || len(afterSwitch.Attempts) != len(beforeSwitch.Attempts) {
+		t.Fatalf("PG switch after dispatched cancel mutated batch rev:%d->%d attempts:%d->%d",
+			beforeSwitch.Rev, afterSwitch.Rev, len(beforeSwitch.Attempts), len(afterSwitch.Attempts))
+	}
+	switchedAttempt := splitExtAttemptRec(t, afterSwitch, SplitKindEpic, 1)
+	if switchedAttempt.ID != switchAttempt.ID || switchedAttempt.CallID != switchAttempt.CallID ||
+		switchedAttempt.Status != SplitAttemptStatusCancelled || switchedAttempt.ProfileID != "p1" ||
+		switchedAttempt.AgentID != env.agent1 || switchedAttempt.Generation != 3 {
+		t.Fatalf("PG switch after dispatched cancel changed attempt: %+v", switchedAttempt)
+	}
+	if step := afterSwitch.Steps[0]; step.ProfileID == nil || *step.ProfileID != "p1" ||
+		step.AgentID == nil || *step.AgentID != env.agent1 || step.Generation != 3 {
+		t.Fatalf("PG switch after dispatched cancel changed step binding: %+v", step)
+	}
+	if extAfter, pendingAfter := splitPGOutboxCounts(t, pool, ctx, env.tenantA, batch.ID); extAfter != extBefore || pendingAfter != pendingBefore {
+		t.Fatalf("PG switch after dispatched cancel changed outbox: ext %d->%d pending %d->%d",
+			extBefore, extAfter, pendingBefore, pendingAfter)
+	}
+	if stateAfter, triesAfter := splitPGExternalOutboxState(t, pool, ctx, job.ID); stateAfter != jobStateBefore || triesAfter != jobTriesBefore {
+		t.Fatalf("PG switch after dispatched cancel changed job state: %s/%d -> %s/%d",
+			jobStateBefore, jobTriesBefore, stateAfter, triesAfter)
 	}
 
 	genRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA),

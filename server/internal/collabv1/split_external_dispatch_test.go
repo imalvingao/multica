@@ -538,6 +538,58 @@ func TestSplitExternalBridgeMemoryCancelInFlightAndManualRetry(t *testing.T) {
 		t.Fatalf("cancelled drop audits = %d, want 1", got)
 	}
 
+	retryInvoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
+		return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+			splitCandidateItem(SplitOrphanSource, "Retried After Cancel Epic"),
+		})), UsageKnown: true, CostMicros: 1}, nil
+	}}
+
+	// Switching binding after the request was already claimed/sent is refused:
+	// a cancelled dispatched attempt is neither unexecuted nor failed.
+	beforeSwitch := env.rec(t, batch.ID)
+	extJobsBefore, localJobsBefore, pendingBefore := splitExtJobCounts(env.store)
+	_, jobStatusBefore, jobTriesBefore, jobFoundBefore := splitExtJobState(env.store, job.ID)
+	switchRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA),
+		jsonBody(map[string]any{
+			"step": SplitKindEpic,
+			"binding": map[string]any{
+				"profile_id": "p2",
+				"agent_id":   env.agent2,
+				"generation": 3,
+			},
+		}),
+		writeHeaders(uuid.NewString(), fmt.Sprintf("%d", beforeSwitch.Rev)))
+	if e := assertError(t, switchRec, http.StatusConflict, CodeRevConflict); e.Field != "binding" {
+		t.Fatalf("switch after dispatched cancel field = %q, want binding", e.Field)
+	}
+	afterSwitch := env.rec(t, batch.ID)
+	if afterSwitch.Rev != beforeSwitch.Rev || len(afterSwitch.Attempts) != len(beforeSwitch.Attempts) {
+		t.Fatalf("switch after dispatched cancel mutated batch rev:%d->%d attempts:%d->%d",
+			beforeSwitch.Rev, afterSwitch.Rev, len(beforeSwitch.Attempts), len(afterSwitch.Attempts))
+	}
+	switchedAttempt := splitExtAttemptRec(t, afterSwitch, SplitKindEpic, 1)
+	firstAttempt := splitExtAttemptRec(t, beforeSwitch, SplitKindEpic, 1)
+	if switchedAttempt.ID != firstAttempt.ID || switchedAttempt.CallID != firstAttempt.CallID ||
+		switchedAttempt.Status != SplitAttemptStatusCancelled || switchedAttempt.ProfileID != "p1" ||
+		switchedAttempt.AgentID != env.agent1 || switchedAttempt.Generation != 3 {
+		t.Fatalf("switch after dispatched cancel changed attempt: %+v", switchedAttempt)
+	}
+	if step := afterSwitch.Steps[0]; step.ProfileID == nil || *step.ProfileID != "p1" ||
+		step.AgentID == nil || *step.AgentID != env.agent1 || step.Generation != 3 {
+		t.Fatalf("switch after dispatched cancel changed step binding: %+v", step)
+	}
+	if gotExt, gotLocal, gotPending := splitExtJobCounts(env.store); gotExt != extJobsBefore || gotLocal != localJobsBefore || gotPending != pendingBefore {
+		t.Fatalf("switch after dispatched cancel changed outbox: ext %d->%d local %d->%d pending %d->%d",
+			extJobsBefore, gotExt, localJobsBefore, gotLocal, pendingBefore, gotPending)
+	}
+	if _, gotStatus, gotTries, gotFound := splitExtJobState(env.store, job.ID); gotStatus != jobStatusBefore || gotTries != jobTriesBefore || gotFound != jobFoundBefore {
+		t.Fatalf("switch after dispatched cancel changed job state: %s/%d/%v -> %s/%d/%v",
+			jobStatusBefore, jobTriesBefore, jobFoundBefore, gotStatus, gotTries, gotFound)
+	}
+	if retryInvoker.count() != 0 {
+		t.Fatalf("switch after dispatched cancel invoked provider %d times", retryInvoker.count())
+	}
+
 	// A manual retry after cancellation starts a fresh attempt and call id.
 	genRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA),
 		jsonBody(map[string]any{"step": SplitKindEpic}),
@@ -569,18 +621,13 @@ func TestSplitExternalBridgeMemoryCancelInFlightAndManualRetry(t *testing.T) {
 	if job2.CallID != retryAttempt.CallID || job2.ID == job.ID {
 		t.Fatalf("claimed retry job = %+v, want call %s", job2, retryAttempt.CallID)
 	}
-	invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
-		return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
-			splitCandidateItem(SplitOrphanSource, "Retried After Cancel Epic"),
-		})), UsageKnown: true, CostMicros: 1}, nil
-	}}
-	worker := env.newBridgeWorker(invoker)
+	worker := env.newBridgeWorker(retryInvoker)
 	if err := worker.Process(env.ctx, *job2); err != nil {
 		t.Fatalf("process retry after cancel: %v", err)
 	}
 	final := env.rec(t, batch.ID)
-	if final.Status != SplitBatchStatusReview || len(final.Nodes) != 1 || invoker.count() != 1 {
-		t.Fatalf("after retry cancel success = batch:%s nodes:%d invoker:%d", final.Status, len(final.Nodes), invoker.count())
+	if final.Status != SplitBatchStatusReview || len(final.Nodes) != 1 || retryInvoker.count() != 1 {
+		t.Fatalf("after retry cancel success = batch:%s nodes:%d invoker:%d", final.Status, len(final.Nodes), retryInvoker.count())
 	}
 
 	// Once the abandoned outbox lease expires, its cancelled attempt is
@@ -596,11 +643,49 @@ func TestSplitExternalBridgeMemoryCancelInFlightAndManualRetry(t *testing.T) {
 	if err := env.bridge.Ack(env.ctx, *orphan, splitllm.ErrCallNotActive); err != nil {
 		t.Fatalf("orphan Ack: %v", err)
 	}
-	if invoker.count() != 1 {
-		t.Fatalf("provider calls after orphan claim = %d, want still 1", invoker.count())
+	if retryInvoker.count() != 1 {
+		t.Fatalf("provider calls after orphan claim = %d, want still 1", retryInvoker.count())
 	}
 	if _, status, tries, found := splitExtJobState(env.store, job.ID); !found || status != "sent" || tries != 2 {
 		t.Fatalf("orphan outbox state = status:%s tries:%d found:%v, want sent/2", status, tries, found)
+	}
+
+	// A genuinely failed layer remains switchable to another legal binding.
+	failedBatch := env.createLayered(t, "external failed binding switch", 1)
+	failJob := env.claim(t)
+	failInvoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
+		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"schema":"split.v1","step":"epic","items":[`), UsageKnown: true, CostMicros: 1}, nil
+	}}
+	if err := env.newBridgeWorker(failInvoker).Process(env.ctx, *failJob); err != nil {
+		t.Fatalf("process failed layer: %v", err)
+	}
+	failedRec := env.rec(t, failedBatch.ID)
+	failedAttempt := splitExtAttemptRec(t, failedRec, SplitKindEpic, 1)
+	if failedRec.Status != SplitBatchStatusFailed || failedAttempt.Status != SplitAttemptStatusFailed ||
+		failedAttempt.ErrorCode != SplitAttemptErrorInvalidOutput {
+		t.Fatalf("failed layer state = batch:%s attempt:%+v", failedRec.Status, failedAttempt)
+	}
+	switchRec = env.do(http.MethodPost, splitBatchPath(failedBatch.ID)+"/generate", humanP(env.memberA),
+		jsonBody(map[string]any{
+			"step":     SplitKindEpic,
+			"retry_of": 1,
+			"binding": map[string]any{
+				"profile_id": "p2",
+				"agent_id":   env.agent2,
+				"generation": 3,
+			},
+		}),
+		writeHeaders(uuid.NewString(), fmt.Sprintf("%d", failedRec.Rev)))
+	if switchRec.Code != http.StatusAccepted {
+		t.Fatalf("failed layer binding switch status = %d body=%s", switchRec.Code, switchRec.Body.String())
+	}
+	switchedFailed := splitDecodeBatch(t, switchRec, http.StatusAccepted)
+	switchedFailedAttempt := splitExtAttemptRec(t, env.rec(t, failedBatch.ID), SplitKindEpic, 2)
+	if switchedFailed.Status != SplitBatchStatusGenerating || switchedFailedAttempt.Status != SplitAttemptStatusPending ||
+		switchedFailedAttempt.ProfileID != "p2" || switchedFailedAttempt.AgentID != env.agent2 ||
+		switchedFailedAttempt.Generation != 3 || switchedFailedAttempt.CallID == "" ||
+		switchedFailedAttempt.CallID == failedAttempt.CallID {
+		t.Fatalf("failed layer binding switch = batch:%s attempt:%+v", switchedFailed.Status, switchedFailedAttempt)
 	}
 }
 

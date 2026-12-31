@@ -1062,7 +1062,7 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 				return newError(http.StatusConflict, "REV_CONFLICT", "step already has an active attempt", "step")
 			}
 		}
-		if bindingChanged && latest != nil && latest.Status == SplitAttemptStatusSucceeded {
+		if bindingChanged && latest != nil && latest.Status != SplitAttemptStatusFailed {
 			return newError(http.StatusConflict, "REV_CONFLICT", "binding can only change for an unexecuted or failed layer", "binding")
 		}
 		if req.RetryOf != nil && (latest == nil || latest.Attempt != *req.RetryOf || latest.Status != SplitAttemptStatusFailed) {
