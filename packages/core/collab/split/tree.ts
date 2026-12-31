@@ -156,10 +156,11 @@ export function addRootNode(
 export function addSiblingNode(
   nodes: SplitEditableNode[],
   nodeId: string,
+  fields?: Partial<SplitNodeFields>,
 ): { nodes: SplitEditableNode[]; addedId: string } | null {
   const target = nodes.find((node) => node.local_id === nodeId);
   if (!target) return null;
-  const node = createSplitNode(target.kind, target.parent_local_id);
+  const node = createSplitNode(target.kind, target.parent_local_id, fields);
   node.local_id = nextLocalId(nodes, target.kind);
   return { nodes: [...nodes, node], addedId: node.local_id };
 }
@@ -168,6 +169,7 @@ export function addChildNode(
   nodes: SplitEditableNode[],
   parentId: string,
   includeChildren = true,
+  fields?: Partial<SplitNodeFields>,
 ): { nodes: SplitEditableNode[]; addedId: string } | null {
   const parent = nodes.find((node) => node.local_id === parentId);
   if (!parent) return null;
@@ -175,7 +177,7 @@ export function addChildNode(
   if (!kind) return null;
   if (kind === "sub_issue" && !includeChildren) return null;
   if (nodes.length >= SPLIT_MAX_NODES) return null;
-  const node = createSplitNode(kind, parent.local_id);
+  const node = createSplitNode(kind, parent.local_id, fields);
   node.local_id = nextLocalId(nodes, kind);
   return { nodes: [...nodes, node], addedId: node.local_id };
 }
@@ -665,9 +667,19 @@ export interface SplitTreeEditState {
 }
 
 export type SplitTreeEditAction =
-  | { type: "add_root"; sourceKind: SplitSourceKind; existingPrimaryId?: string | null }
-  | { type: "add_sibling"; nodeId: string }
-  | { type: "add_child"; nodeId: string; includeChildren?: boolean }
+  | {
+      type: "add_root";
+      sourceKind: SplitSourceKind;
+      existingPrimaryId?: string | null;
+      defaultFields?: Partial<SplitNodeFields>;
+    }
+  | { type: "add_sibling"; nodeId: string; defaultFields?: Partial<SplitNodeFields> }
+  | {
+      type: "add_child";
+      nodeId: string;
+      includeChildren?: boolean;
+      defaultFields?: Partial<SplitNodeFields>;
+    }
   | { type: "delete"; nodeId: string }
   | { type: "update_fields"; nodeId: string; patch: Partial<SplitNodeFields> }
   | { type: "update_parent"; nodeId: string; parentLocalId: string | null }
@@ -696,19 +708,29 @@ export function applySplitTreeEdit(
 ): SplitTreeEditResult {
   switch (action.type) {
     case "add_root": {
-      const result = addRootNode(state.nodes, action.sourceKind, undefined, action.existingPrimaryId);
+      const result = addRootNode(
+        state.nodes,
+        action.sourceKind,
+        action.defaultFields,
+        action.existingPrimaryId,
+      );
       return {
         state: pushHistory(state, result.nodes),
         addedId: result.addedId,
       };
     }
     case "add_sibling": {
-      const result = addSiblingNode(state.nodes, action.nodeId);
+      const result = addSiblingNode(state.nodes, action.nodeId, action.defaultFields);
       if (!result) return { state, error: "NOT_FOUND" };
       return { state: pushHistory(state, result.nodes), addedId: result.addedId };
     }
     case "add_child": {
-      const result = addChildNode(state.nodes, action.nodeId, action.includeChildren ?? true);
+      const result = addChildNode(
+        state.nodes,
+        action.nodeId,
+        action.includeChildren ?? true,
+        action.defaultFields,
+      );
       if (!result) return { state, error: "NOT_ALLOWED" };
       return { state: pushHistory(state, result.nodes), addedId: result.addedId };
     }

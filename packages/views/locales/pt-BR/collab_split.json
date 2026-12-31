@@ -265,5 +265,31 @@
     "relation": "Vínculo",
     "primary": "Vínculo principal",
     "version": "v{{rev}}"
+  },
+  "solution": {
+    "lock_title": "Versões de solução travadas",
+    "lock_hint": "As histórias criadas a partir desta épica ficam vinculadas a estas versões fixas de solução.",
+    "lock_none": "Esta épica ainda não tem uma versão de solução ativa.",
+    "type_product": "Produto",
+    "type_tech": "Técnica",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "não atual",
+    "unknown_ref": "Referência {{id}} (versão não listada)",
+    "snapshot": "Snapshot de origem",
+    "change_title": "As versões de solução mudaram",
+    "change_hint": "O snapshot de origem passou para uma nova versão de solução. Este rascunho está em conflito e precisa ser revisto antes de confirmar.",
+    "change_product": "Solução de produto: {{before}} → {{after}}",
+    "change_tech": "Solução técnica: {{before}} → {{after}}",
+    "change_baseline": "Linha de base: {{before}} → {{after}}",
+    "change_snapshot": "Snapshot de origem: {{before}} → {{after}}",
+    "change_none": "(nenhuma)",
+    "old_refs_title": "Referências do rascunho antigo",
+    "old_refs_hint": "As referências antigas continuam legíveis; nada é trocado silenciosamente.",
+    "old_refs_empty": "O rascunho antigo não tem referências de solução.",
+    "ack_label": "Revisei estas mudanças e vou revisar este rascunho com o snapshot atual.",
+    "rereview": "Revisar com as versões atuais",
+    "rereviewing": "Revisando...",
+    "discard_restart": "Descartar o rascunho antigo e recomeçar",
+    "old_draft_kept": "O rascunho antigo {{id}} é mantido para rastreabilidade; suas referências continuam legíveis."
   }
 }

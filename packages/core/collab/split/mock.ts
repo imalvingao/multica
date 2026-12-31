@@ -618,7 +618,12 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     if (batchCounter === 1 && !batches.has(SPLIT_FIXTURE_IDS.batch)) {
       return SPLIT_FIXTURE_IDS.batch;
     }
-    return `40000000-0000-4000-8000-${String(batchCounter).padStart(12, "0")}`;
+    let id = `40000000-0000-4000-8000-${String(batchCounter).padStart(12, "0")}`;
+    while (batches.has(id)) {
+      batchCounter += 1;
+      id = `40000000-0000-4000-8000-${String(batchCounter).padStart(12, "0")}`;
+    }
+    return id;
   };
   const nextRunId = () => {
     generationCounter += 1;
@@ -997,7 +1002,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     }
 
     const batch = getBatchInternal(batchId, traceId);
-    if (snapshotHash !== batch.snapshot_hash) {
+    if (snapshotHash !== batch.snapshot_hash || (options.snapshot_hash && batch.snapshot_hash !== options.snapshot_hash)) {
       fail(409, "BASELINE_CHANGED", "Baseline snapshot changed", traceId, "snapshot_hash");
     }
     if (treeHash !== batch.tree_hash) {

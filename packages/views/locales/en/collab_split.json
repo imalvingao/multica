@@ -265,5 +265,31 @@
     "relation": "Link",
     "primary": "Primary link",
     "version": "v{{rev}}"
+  },
+  "solution": {
+    "lock_title": "Locked solution versions",
+    "lock_hint": "Stories created from this epic bind to these fixed solution versions.",
+    "lock_none": "No active solution version is set for this epic yet.",
+    "type_product": "Product",
+    "type_tech": "Tech",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "not current",
+    "unknown_ref": "Reference {{id}} (version not listed)",
+    "snapshot": "Source snapshot",
+    "change_title": "Solution versions changed",
+    "change_hint": "The source snapshot moved to a new solution version. This draft conflicts and must be re-reviewed before it can be confirmed.",
+    "change_product": "Product solution: {{before}} → {{after}}",
+    "change_tech": "Tech solution: {{before}} → {{after}}",
+    "change_baseline": "Baseline: {{before}} → {{after}}",
+    "change_snapshot": "Source snapshot: {{before}} → {{after}}",
+    "change_none": "(none)",
+    "old_refs_title": "References in the old draft",
+    "old_refs_hint": "Old references stay readable; nothing is swapped silently.",
+    "old_refs_empty": "The old draft has no solution references.",
+    "ack_label": "I reviewed these changes and will re-review this draft against the current snapshot.",
+    "rereview": "Re-review with current versions",
+    "rereviewing": "Re-reviewing...",
+    "discard_restart": "Discard the old draft and restart",
+    "old_draft_kept": "Old draft {{id}} is kept for traceability; its references remain readable."
   }
 }

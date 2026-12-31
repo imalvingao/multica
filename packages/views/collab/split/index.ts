@@ -7,5 +7,7 @@ export * from "./context";
 export * from "./messages";
 export * from "./split-entry-button";
 export * from "./requirement-split-section";
+export * from "./solution-lock";
+export * from "./epic-split-host";
 export * from "./story-split-panel";
 export * from "./issue-source-card";

@@ -265,5 +265,31 @@
     "relation": "關聯",
     "primary": "主關聯",
     "version": "v{{rev}}"
+  },
+  "solution": {
+    "lock_title": "鎖定的方案版本",
+    "lock_hint": "從本史詩建立的故事會綁定這些固定的方案版本。",
+    "lock_none": "本史詩尚未設定生效方案版本。",
+    "type_product": "產品",
+    "type_tech": "技術",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "非目前版本",
+    "unknown_ref": "引用 {{id}}（未列出的版本）",
+    "snapshot": "來源快照",
+    "change_title": "方案版本已變更",
+    "change_hint": "來源快照已切換到新的方案版本。目前草稿存在衝突，必須重審後才能確認。",
+    "change_product": "產品方案：{{before}} → {{after}}",
+    "change_tech": "技術方案：{{before}} → {{after}}",
+    "change_baseline": "基線：{{before}} → {{after}}",
+    "change_snapshot": "來源快照：{{before}} → {{after}}",
+    "change_none": "（無）",
+    "old_refs_title": "舊草稿中的引用",
+    "old_refs_hint": "舊引用仍可讀；不會靜默換版。",
+    "old_refs_empty": "舊草稿沒有方案引用。",
+    "ack_label": "我已核對以上差異，同意依目前快照重審此草稿。",
+    "rereview": "依目前版本重審",
+    "rereviewing": "重審中...",
+    "discard_restart": "放棄舊草稿並重新開始",
+    "old_draft_kept": "舊草稿 {{id}} 已保留以便追溯，其引用仍可讀。"
   }
 }
