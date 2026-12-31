@@ -189,7 +189,7 @@ func loadSplitNodesPG(ctx context.Context, q PGExecutor, scope Scope, batchID st
 }
 
 func loadSplitAttemptsPG(ctx context.Context, q PGExecutor, scope Scope, batchID string) ([]SplitAttemptRecord, *Error) {
-	rows, err := q.Query(ctx, `SELECT id::text, step, attempt, agent_id::text, COALESCE(task_id::text, ''),
+	rows, err := q.Query(ctx, `SELECT id::text, step, attempt, rev, agent_id::text, COALESCE(task_id::text, ''),
 		COALESCE(run_id::text, ''), input_hash, output_hash, status, deadline, error_code,
 		executor, COALESCE(profile_id, ''), generation, model, template_digest, policy_rev, COALESCE(call_id::text, '')
 		FROM collab.split_attempt
@@ -204,13 +204,14 @@ func loadSplitAttemptsPG(ctx context.Context, q PGExecutor, scope Scope, batchID
 	for rows.Next() {
 		var rec SplitAttemptRecord
 		if serr := rows.Scan(
-			&rec.ID, &rec.Step, &rec.Attempt, &rec.AgentID, &rec.TaskID,
+			&rec.ID, &rec.Step, &rec.Attempt, &rec.Rev, &rec.AgentID, &rec.TaskID,
 			&rec.RunID, &rec.InputHash, &rec.OutputHash, &rec.Status, &rec.Deadline, &rec.ErrorCode,
 			&rec.Executor, &rec.ProfileID, &rec.Generation, &rec.Model, &rec.TemplateDigest, &rec.PolicyRev, &rec.CallID,
 		); serr != nil {
 			return nil, ErrInternal()
 		}
 		rec.Executor = splitExecutorOrDefault(rec.Executor)
+		rec.Rev = splitAttemptRev(rec.Rev)
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
@@ -880,6 +881,43 @@ func (t *pgSplitTx) UpdateBatch(ctx context.Context, rec SplitBatchRecord) *Erro
 		return ErrRevConflict("")
 	}
 	return nil
+}
+
+// ConditionalUpdateAttempt performs the single conditional terminal update of
+// one external running attempt. Every identity, revision, generation, batch
+// state and deadline predicate is part of the UPDATE so exactly one caller can
+// win and zero matches leave the row untouched.
+func (t *pgSplitTx) ConditionalUpdateAttempt(ctx context.Context, update ConditionalExternalAttemptUpdate) (bool, *Error) {
+	if t == nil || t.tx == nil {
+		return false, ErrInternal()
+	}
+	if !ValidUUID(update.TenantID) || !ValidUUID(update.BatchID) || !ValidUUID(update.AttemptID) ||
+		!ValidUUID(update.CallID) || update.CallID == "" || update.ExpectedRev < 1 || update.Generation < 1 || update.At.IsZero() {
+		return false, ErrInternal()
+	}
+	switch update.Status {
+	case SplitAttemptStatusSucceeded, SplitAttemptStatusFailed:
+	default:
+		return false, ErrInternal()
+	}
+	tag, err := t.tx.Exec(ctx, `UPDATE collab.split_attempt a
+		SET status = $7, output_hash = $8, error_code = $9,
+			updated_by = $10::uuid, updated_at = $11::timestamptz, rev = a.rev + 1
+		FROM collab.split_batch b
+		WHERE b.tenant_id = $1::uuid AND b.id = $2::uuid AND b.status = 'generating'
+		  AND b.generation = $12
+		  AND a.tenant_id = $1::uuid AND a.batch_id = $2::uuid
+		  AND a.step = $3 AND a.attempt = $4 AND a.id = $5::uuid AND a.call_id = $6::uuid
+		  AND a.executor = 'external' AND a.generation = $12
+		  AND a.rev = $13 AND a.status = 'running'
+		  AND a.deadline > $11::timestamptz`,
+		update.TenantID, update.BatchID, update.Step, update.Attempt, update.AttemptID, update.CallID,
+		update.Status, update.OutputHash, update.ErrorCode, update.UpdatedBy, update.At.UTC(),
+		update.Generation, update.ExpectedRev)
+	if err != nil {
+		return false, splitMapPGError(err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (t *pgSplitTx) AddOrigin(ctx context.Context, rec SplitOriginRecord) *Error {

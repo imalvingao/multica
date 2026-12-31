@@ -215,6 +215,11 @@ type SplitTx interface {
 	// EnqueueSplitLayer writes one durable layer dispatch job in the active
 	// batch transaction.
 	EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *Error
+	// ConditionalUpdateAttempt performs the single conditional terminal update
+	// of one external running attempt. It matches every identity, revision,
+	// generation and deadline predicate atomically and reports whether one row
+	// was updated; zero matches leave the row untouched.
+	ConditionalUpdateAttempt(ctx context.Context, update ConditionalExternalAttemptUpdate) (bool, *Error)
 }
 
 // SplitBatchStore persists batches, receipts, origins and confirmation events.
@@ -572,6 +577,9 @@ func (t *memorySplitTx) CreateBatch(_ context.Context, rec SplitBatchRecord) *Er
 	if err := memoryCheckBatchExecutors(t.state, rec.ID, &rec, nil); err != nil {
 		return err
 	}
+	for i := range rec.Attempts {
+		rec.Attempts[i].Rev = 1
+	}
 	t.state.batches[key] = cloneSplitBatchRecord(rec)
 	return nil
 }
@@ -588,8 +596,60 @@ func (t *memorySplitTx) UpdateBatch(_ context.Context, rec SplitBatchRecord) *Er
 	if err := memoryCheckBatchExecutors(t.state, rec.ID, &rec, &cur); err != nil {
 		return err
 	}
+	// Mirror the PostgreSQL upsert: existing attempts bump their optimistic
+	// revision on every persisted update, new attempts start at revision 1.
+	for i := range rec.Attempts {
+		existingRev := int64(0)
+		for j := range cur.Attempts {
+			if cur.Attempts[j].ID == rec.Attempts[i].ID {
+				existingRev = splitAttemptRev(cur.Attempts[j].Rev)
+				break
+			}
+		}
+		if existingRev > 0 {
+			rec.Attempts[i].Rev = existingRev + 1
+		} else {
+			rec.Attempts[i].Rev = 1
+		}
+	}
 	t.state.batches[key] = cloneSplitBatchRecord(rec)
 	return nil
+}
+
+func (t *memorySplitTx) ConditionalUpdateAttempt(_ context.Context, update ConditionalExternalAttemptUpdate) (bool, *Error) {
+	if !ValidUUID(update.TenantID) || !ValidUUID(update.BatchID) || !ValidUUID(update.AttemptID) || !ValidUUID(update.CallID) ||
+		update.ExpectedRev < 1 || update.Generation < 1 || update.At.IsZero() {
+		return false, ErrInternal()
+	}
+	switch update.Status {
+	case SplitAttemptStatusSucceeded, SplitAttemptStatusFailed:
+	default:
+		return false, ErrInternal()
+	}
+	key := memoryBatchKey(update.TenantID, update.BatchID)
+	rec, ok := t.state.batches[key]
+	if !ok || rec.Status != SplitBatchStatusGenerating || rec.Generation != update.Generation {
+		return false, nil
+	}
+	idx := splitFindAttemptIndex(rec.Attempts, update.Step, update.Attempt)
+	if idx < 0 {
+		return false, nil
+	}
+	attempt := rec.Attempts[idx]
+	if attempt.ID != update.AttemptID || attempt.CallID != update.CallID ||
+		splitExecutorOrDefault(attempt.Executor) != SplitExecutorExternal ||
+		attempt.Generation != update.Generation || splitAttemptRev(attempt.Rev) != update.ExpectedRev ||
+		attempt.Status != SplitAttemptStatusRunning ||
+		attempt.Deadline.IsZero() || !update.At.Before(attempt.Deadline) {
+		return false, nil
+	}
+	updated := cloneSplitBatchRecord(rec)
+	updated.Attempts[idx].Status = update.Status
+	updated.Attempts[idx].OutputHash = update.OutputHash
+	updated.Attempts[idx].ErrorCode = update.ErrorCode
+	updated.Attempts[idx].Rev = update.ExpectedRev + 1
+	t.state.batches[key] = updated
+	return true, nil
 }
 
 func (t *memorySplitTx) AddOrigin(_ context.Context, rec SplitOriginRecord) *Error {
@@ -640,8 +700,7 @@ func (t *memorySplitTx) EnqueueSplitLayer(_ context.Context, job SplitLayerJob) 
 	return nil
 }
 
-// ClaimSplitLayers leases due pending layer jobs in creation order.
-func (m *MemorySplitStore) ClaimSplitLayers(_ context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
+func (m *MemorySplitStore) claimSplitLayersForDestination(destination string, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
 	if m == nil {
 		return nil, ErrInternal()
 	}
@@ -652,7 +711,7 @@ func (m *MemorySplitStore) ClaimSplitLayers(_ context.Context, now time.Time, le
 	defer m.mu.Unlock()
 	ids := make([]string, 0)
 	for id, job := range m.state.jobs {
-		if job.destination != SplitGenerateOutboxDestination {
+		if job.destination != destination {
 			continue
 		}
 		if job.status == "pending" && !job.nextAt.After(now) {
@@ -678,10 +737,7 @@ func (m *MemorySplitStore) ClaimSplitLayers(_ context.Context, now time.Time, le
 	return out, nil
 }
 
-// CompleteSplitLayer marks a claimed job delivered. The lease version must
-// still match the current claim so a stalled consumer cannot overwrite a
-// newer lease.
-func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string, leaseVersion int) *Error {
+func (m *MemorySplitStore) completeSplitLayerForDestination(destination, jobID string, leaseVersion int) *Error {
 	if m == nil {
 		return ErrInternal()
 	}
@@ -691,7 +747,7 @@ func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string, l
 	if !ok {
 		return ErrNotFound()
 	}
-	if job.destination != SplitGenerateOutboxDestination {
+	if job.destination != destination {
 		return ErrNotFound()
 	}
 	if job.status != "leased" || job.tries != leaseVersion {
@@ -702,9 +758,7 @@ func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string, l
 	return nil
 }
 
-// FailSplitLayer marks a job failed; a non-zero retryAt schedules a retry. The
-// lease version must still match the current claim.
-func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, retryAt time.Time, leaseVersion int) *Error {
+func (m *MemorySplitStore) failSplitLayerForDestination(destination, jobID string, retryAt time.Time, leaseVersion int) *Error {
 	if m == nil {
 		return ErrInternal()
 	}
@@ -714,7 +768,7 @@ func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, re
 	if !ok {
 		return ErrNotFound()
 	}
-	if job.destination != SplitGenerateOutboxDestination {
+	if job.destination != destination {
 		return ErrNotFound()
 	}
 	if job.status != "leased" || job.tries != leaseVersion {
@@ -730,8 +784,7 @@ func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, re
 	return nil
 }
 
-// GetSplitLayerJob returns the most recent job enqueued for one layer attempt.
-func (m *MemorySplitStore) GetSplitLayerJob(_ context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
+func (m *MemorySplitStore) getSplitLayerJobForDestination(destination, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
 	if m == nil {
 		return SplitLayerJob{}, false, ErrInternal()
 	}
@@ -739,7 +792,7 @@ func (m *MemorySplitStore) GetSplitLayerJob(_ context.Context, tenantID, batchID
 	defer m.mu.Unlock()
 	var found *SplitLayerJob
 	for _, job := range m.state.jobs {
-		if job.destination != SplitGenerateOutboxDestination {
+		if job.destination != destination {
 			continue
 		}
 		if job.job.TenantID != tenantID || job.job.BatchID != batchID || job.job.Step != step || job.job.Attempt != attempt {
@@ -756,9 +809,54 @@ func (m *MemorySplitStore) GetSplitLayerJob(_ context.Context, tenantID, batchID
 	return *found, true, nil
 }
 
-// ListExpiredSplitAttempts returns active attempts of generating batches whose
-// deadline has passed.
-func (m *MemorySplitStore) ListExpiredSplitAttempts(_ context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
+// ClaimSplitLayers leases due pending local layer jobs in creation order.
+func (m *MemorySplitStore) ClaimSplitLayers(_ context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
+	return m.claimSplitLayersForDestination(SplitGenerateOutboxDestination, now, lease, limit)
+}
+
+// CompleteSplitLayer marks a claimed local job delivered. The lease version
+// must still match the current claim so a stalled consumer cannot overwrite a
+// newer lease.
+func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string, leaseVersion int) *Error {
+	return m.completeSplitLayerForDestination(SplitGenerateOutboxDestination, jobID, leaseVersion)
+}
+
+// FailSplitLayer marks a local job failed; a non-zero retryAt schedules a
+// retry. The lease version must still match the current claim.
+func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, retryAt time.Time, leaseVersion int) *Error {
+	return m.failSplitLayerForDestination(SplitGenerateOutboxDestination, jobID, retryAt, leaseVersion)
+}
+
+// GetSplitLayerJob returns the most recent local job enqueued for one layer
+// attempt.
+func (m *MemorySplitStore) GetSplitLayerJob(_ context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
+	return m.getSplitLayerJobForDestination(SplitGenerateOutboxDestination, tenantID, batchID, step, attempt)
+}
+
+// ClaimSplitExternalLayers leases due pending external layer jobs in creation
+// order. External jobs are isolated from the local daemon queue.
+func (m *MemorySplitStore) ClaimSplitExternalLayers(_ context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
+	return m.claimSplitLayersForDestination(SplitExternalGenerateOutboxDestination, now, lease, limit)
+}
+
+// CompleteSplitExternalLayer marks a claimed external job delivered.
+func (m *MemorySplitStore) CompleteSplitExternalLayer(_ context.Context, jobID string, leaseVersion int) *Error {
+	return m.completeSplitLayerForDestination(SplitExternalGenerateOutboxDestination, jobID, leaseVersion)
+}
+
+// FailSplitExternalLayer marks an external job failed; a non-zero retryAt
+// schedules a redelivery without re-sending the already claimed call.
+func (m *MemorySplitStore) FailSplitExternalLayer(_ context.Context, jobID, _ string, retryAt time.Time, leaseVersion int) *Error {
+	return m.failSplitLayerForDestination(SplitExternalGenerateOutboxDestination, jobID, retryAt, leaseVersion)
+}
+
+// GetSplitExternalLayerJob returns the most recent external job enqueued for
+// one layer attempt.
+func (m *MemorySplitStore) GetSplitExternalLayerJob(_ context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
+	return m.getSplitLayerJobForDestination(SplitExternalGenerateOutboxDestination, tenantID, batchID, step, attempt)
+}
+
+func (m *MemorySplitStore) listExpiredSplitAttemptsForExecutor(executor string, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
 	if m == nil {
 		return nil, ErrInternal()
 	}
@@ -773,7 +871,7 @@ func (m *MemorySplitStore) ListExpiredSplitAttempts(_ context.Context, now time.
 			continue
 		}
 		for _, attempt := range batch.Attempts {
-			if splitExecutorOrDefault(attempt.Executor) != SplitExecutorLocal {
+			if splitExecutorOrDefault(attempt.Executor) != executor {
 				continue
 			}
 			if attempt.Status != SplitAttemptStatusPending && attempt.Status != SplitAttemptStatusRunning {
@@ -783,14 +881,17 @@ func (m *MemorySplitStore) ListExpiredSplitAttempts(_ context.Context, now time.
 				continue
 			}
 			out = append(out, SplitAttemptRef{
-				TenantID:  batch.Scope.TenantID,
-				BatchID:   batch.ID,
-				Step:      attempt.Step,
-				Attempt:   attempt.Attempt,
-				AttemptID: attempt.ID,
-				TaskID:    attempt.TaskID,
-				RunID:     attempt.RunID,
-				Deadline:  attempt.Deadline,
+				TenantID:   batch.Scope.TenantID,
+				BatchID:    batch.ID,
+				Step:       attempt.Step,
+				Attempt:    attempt.Attempt,
+				AttemptID:  attempt.ID,
+				TaskID:     attempt.TaskID,
+				RunID:      attempt.RunID,
+				CallID:     attempt.CallID,
+				ProfileID:  attempt.ProfileID,
+				Generation: attempt.Generation,
+				Deadline:   attempt.Deadline,
 			})
 		}
 	}
@@ -806,9 +907,23 @@ func (m *MemorySplitStore) ListExpiredSplitAttempts(_ context.Context, now time.
 	return out, nil
 }
 
+// ListExpiredSplitAttempts returns active local attempts of generating batches
+// whose deadline has passed.
+func (m *MemorySplitStore) ListExpiredSplitAttempts(_ context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
+	return m.listExpiredSplitAttemptsForExecutor(SplitExecutorLocal, now, limit)
+}
+
+// ListExpiredExternalSplitAttempts returns active external attempts of
+// generating batches whose deadline has passed.
+func (m *MemorySplitStore) ListExpiredExternalSplitAttempts(_ context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
+	return m.listExpiredSplitAttemptsForExecutor(SplitExecutorExternal, now, limit)
+}
+
 var (
-	_ SplitBatchStore           = (*MemorySplitStore)(nil)
-	_ SplitTx                   = (*memorySplitTx)(nil)
-	_ SplitLayerQueue           = (*MemorySplitStore)(nil)
-	_ SplitExpiredAttemptSource = (*MemorySplitStore)(nil)
+	_ SplitBatchStore                   = (*MemorySplitStore)(nil)
+	_ SplitTx                           = (*memorySplitTx)(nil)
+	_ SplitLayerQueue                   = (*MemorySplitStore)(nil)
+	_ SplitExternalLayerQueue           = (*MemorySplitStore)(nil)
+	_ SplitExpiredAttemptSource         = (*MemorySplitStore)(nil)
+	_ SplitExpiredExternalAttemptSource = (*MemorySplitStore)(nil)
 )
