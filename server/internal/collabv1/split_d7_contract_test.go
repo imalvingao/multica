@@ -422,6 +422,17 @@ func newSplitD7ExternalEnv(t *testing.T, cfg SplitExternalConfig) (*splitBatchTe
 	return env, fake
 }
 
+func newSplitD7ExternalSchedulerEnv(t *testing.T, cfg SplitExternalConfig) (*splitSchedulerEnv, *splitFakeExternalDeps) {
+	t.Helper()
+	fake := newSplitFakeExternalReady(cfg)
+	env := newSplitSchedulerEnv(t, func(deps *SplitDeps) {
+		deps.ExternalConfig = fake
+		deps.ExternalOptions = fake
+		deps.ExternalBindings = fake
+	})
+	return env, fake
+}
+
 func splitStepJSON(kind string, profileID, agentID string) map[string]any {
 	step := map[string]any{"kind": kind}
 	if profileID != "" {
@@ -606,12 +617,13 @@ func TestSplitD7ExternalOptionsCreateGenerateAndRefresh(t *testing.T) {
 }
 
 func TestSplitD7GenerateBindingSwitchConflictsAndIdempotency(t *testing.T) {
-	env, fake := newSplitD7ExternalEnv(t, SplitExternalConfig{Enabled: true, Generation: 3, PolicyRev: 4})
+	env, fake := newSplitD7ExternalSchedulerEnv(t, SplitExternalConfig{Enabled: true, Generation: 3, PolicyRev: 4})
+	benv := env.splitBatchTestEnv
 	req, _ := env.eligibleRequirement("External generate requirement", nil)
 	options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
 
 	// External batch with epic succeeded and story failed, ready for a retry.
-	createRec, batch := splitPostExternalBatch(t, env, req, options.SnapshotHash, SplitExecutorExternal, 3, []map[string]any{
+	createRec, batch := splitPostExternalBatch(t, benv, req, options.SnapshotHash, SplitExecutorExternal, 3, []map[string]any{
 		splitStepJSON(SplitKindEpic, "p1", "30000000-0000-4000-8000-000000000001"),
 		splitStepJSON(SplitKindStory, "p2", "30000000-0000-4000-8000-000000000002"),
 		splitStepJSON(SplitKindIssue, "p3", "30000000-0000-4000-8000-000000000003"),
@@ -621,7 +633,7 @@ func TestSplitD7GenerateBindingSwitchConflictsAndIdempotency(t *testing.T) {
 	}
 	// Simulate an examined tree after the epic layer and a failed story attempt.
 	var failedCallID string
-	seeded := splitUpdateStoredBatch(t, env, batch.ID, func(rec *SplitBatchRecord) {
+	seeded := splitUpdateStoredBatch(t, benv, batch.ID, func(rec *SplitBatchRecord) {
 		rec.Attempts[0].Status = SplitAttemptStatusSucceeded
 		rec.Nodes = []SplitNodeRecord{{SplitNode: splitTestNode("e1", "", SplitKindEpic, "Epic one")}}
 		failedCallID = uuid.NewString()
@@ -688,23 +700,150 @@ func TestSplitD7GenerateBindingSwitchConflictsAndIdempotency(t *testing.T) {
 	if switched.Steps[0].ProfileID == nil || *switched.Steps[0].ProfileID != "p1" || switched.Steps[0].Generation != 3 {
 		t.Fatalf("upstream epic binding changed: %+v", switched.Steps[0])
 	}
+	switchedAttempts := len(env.getBatch(t, batch.ID).Attempts)
+	switchedJobs := len(env.store.state.jobs)
+	if switchedAttempts != 3 || switchedJobs != 2 {
+		t.Fatalf("after switch attempts=%d jobs=%d, want 3/2", switchedAttempts, switchedJobs)
+	}
 
-	// Same key/body replays the exact accepted response.
+	// Same key/body replays the exact accepted response without adding an
+	// attempt or external outbox job.
 	replayRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA), jsonBody(body), writeHeaders(key, "2"))
 	replay := splitDecodeBatch(t, replayRec, http.StatusAccepted)
 	if replay.Rev != switched.Rev || replay.Attempts[2].CallID == nil || *replay.Attempts[2].CallID != *newAttempt.CallID {
 		t.Fatalf("generate replay = %+v, want call %s", replay, *newAttempt.CallID)
 	}
-	// Same key with a different body is 409 KEY_REUSED.
-	body["binding"].(map[string]any)["profile_id"] = "p2"
-	body["binding"].(map[string]any)["agent_id"] = "30000000-0000-4000-8000-000000000002"
-	reuseRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA), jsonBody(body), writeHeaders(key, "2"))
+	if got := len(env.getBatch(t, batch.ID).Attempts); got != switchedAttempts {
+		t.Fatalf("replay added attempts: %d, want %d", got, switchedAttempts)
+	}
+	if got := len(env.store.state.jobs); got != switchedJobs {
+		t.Fatalf("replay added outbox jobs: %d, want %d", got, switchedJobs)
+	}
+	// Normalized equivalent binding content is still the same request body.
+	normalizedBody := map[string]any{
+		"step":     SplitKindStory,
+		"retry_of": 1,
+		"binding": map[string]any{
+			"profile_id": " p1 ",
+			"agent_id":   strings.ToUpper("30000000-0000-4000-8000-000000000001"),
+			"generation": 4,
+		},
+	}
+	normalizedRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA), jsonBody(normalizedBody), writeHeaders(key, "2"))
+	normalizedReplay := splitDecodeBatch(t, normalizedRec, http.StatusAccepted)
+	if normalizedReplay.Rev != switched.Rev || normalizedReplay.Attempts[2].CallID == nil || *normalizedReplay.Attempts[2].CallID != *newAttempt.CallID {
+		t.Fatalf("normalized binding replay = %+v, want call %s", normalizedReplay, *newAttempt.CallID)
+	}
+	if got := len(env.store.state.jobs); got != switchedJobs {
+		t.Fatalf("normalized replay added outbox jobs: %d, want %d", got, switchedJobs)
+	}
+	// Omitting the binding after an explicit switch resolves to the same stored
+	// snapshot but is a different request body and must be 409 KEY_REUSED.
+	omitBody := map[string]any{
+		"step":     SplitKindStory,
+		"retry_of": 1,
+	}
+	omitRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA), jsonBody(omitBody), writeHeaders(key, "2"))
+	if omitRec.Code != http.StatusConflict || !strings.Contains(omitRec.Body.String(), "KEY_REUSED") {
+		t.Fatalf("omitted binding reuse = %d body=%s, want 409 KEY_REUSED", omitRec.Code, omitRec.Body.String())
+	}
+	if got := len(env.getBatch(t, batch.ID).Attempts); got != switchedAttempts {
+		t.Fatalf("omitted binding reuse added attempts: %d, want %d", got, switchedAttempts)
+	}
+	if got := len(env.store.state.jobs); got != switchedJobs {
+		t.Fatalf("omitted binding reuse added outbox jobs: %d, want %d", got, switchedJobs)
+	}
+	// Same key with a different explicit binding is 409 KEY_REUSED.
+	otherBody := map[string]any{
+		"step":     SplitKindStory,
+		"retry_of": 1,
+		"binding": map[string]any{
+			"profile_id": "p2",
+			"agent_id":   "30000000-0000-4000-8000-000000000002",
+			"generation": 4,
+		},
+	}
+	reuseRec := env.do(http.MethodPost, splitBatchPath(batch.ID)+"/generate", humanP(env.memberA), jsonBody(otherBody), writeHeaders(key, "2"))
 	if reuseRec.Code != http.StatusConflict || !strings.Contains(reuseRec.Body.String(), "KEY_REUSED") {
 		t.Fatalf("generate key reuse = %d body=%s", reuseRec.Code, reuseRec.Body.String())
 	}
+	if got := len(env.getBatch(t, batch.ID).Attempts); got != switchedAttempts {
+		t.Fatalf("different binding reuse added attempts: %d, want %d", got, switchedAttempts)
+	}
+	if got := len(env.store.state.jobs); got != switchedJobs {
+		t.Fatalf("different binding reuse added outbox jobs: %d, want %d", got, switchedJobs)
+	}
+
+	// Reverse path: omitting binding first reuses the stored snapshot and
+	// succeeds; replaying that exact omitted body returns the same call id, but
+	// explicitly repeating the same binding with that key is 409 KEY_REUSED.
+	reverseRec, reverseBatch := splitPostExternalBatch(t, benv, req, options.SnapshotHash, SplitExecutorExternal, 4, []map[string]any{
+		splitStepJSON(SplitKindEpic, "p1", "30000000-0000-4000-8000-000000000001"),
+		splitStepJSON(SplitKindStory, "p2", "30000000-0000-4000-8000-000000000002"),
+		splitStepJSON(SplitKindIssue, "p3", "30000000-0000-4000-8000-000000000003"),
+	})
+	if reverseRec.Code != http.StatusAccepted {
+		t.Fatalf("reverse create status = %d body=%s", reverseRec.Code, reverseRec.Body.String())
+	}
+	splitUpdateStoredBatch(t, benv, reverseBatch.ID, func(rec *SplitBatchRecord) {
+		rec.Attempts[0].Status = SplitAttemptStatusSucceeded
+		rec.Nodes = []SplitNodeRecord{{SplitNode: splitTestNode("e1", "", SplitKindEpic, "Epic one")}}
+		rec.Attempts = append(rec.Attempts, SplitAttemptRecord{
+			ID:             uuid.NewString(),
+			Step:           SplitKindStory,
+			Attempt:        1,
+			AgentID:        "30000000-0000-4000-8000-000000000002",
+			Executor:       SplitExecutorExternal,
+			ProfileID:      "p2",
+			Generation:     4,
+			Model:          "model-story",
+			TemplateDigest: "digest-story-3",
+			PolicyRev:      4,
+			CallID:         uuid.NewString(),
+			InputHash:      "reverse-story-attempt-1",
+			Status:         SplitAttemptStatusFailed,
+			Deadline:       env.now.Add(SplitLayerTimeout),
+			ErrorCode:      SplitAttemptErrorFailed,
+		})
+		rec.Status = SplitBatchStatusFailed
+	})
+	reverseKey := uuid.NewString()
+	reverseJobsBefore := len(env.store.state.jobs)
+	reverseGenRec := env.do(http.MethodPost, splitBatchPath(reverseBatch.ID)+"/generate", humanP(env.memberA), jsonBody(omitBody), writeHeaders(reverseKey, "2"))
+	reverseSwitched := splitDecodeBatch(t, reverseGenRec, http.StatusAccepted)
+	if len(reverseSwitched.Attempts) != 3 || reverseSwitched.Attempts[2].CallID == nil || reverseSwitched.Attempts[2].Status != SplitAttemptStatusPending {
+		t.Fatalf("reverse omitted generate = %+v", reverseSwitched)
+	}
+	reverseCallID := *reverseSwitched.Attempts[2].CallID
+	reverseAttempts := len(env.getBatch(t, reverseBatch.ID).Attempts)
+	reverseJobs := len(env.store.state.jobs)
+	if reverseAttempts != 3 || reverseJobs != reverseJobsBefore+1 {
+		t.Fatalf("reverse after omitted generate attempts=%d jobs=%d, want 3/%d", reverseAttempts, reverseJobs, reverseJobsBefore+1)
+	}
+	reverseReplayRec := env.do(http.MethodPost, splitBatchPath(reverseBatch.ID)+"/generate", humanP(env.memberA), jsonBody(omitBody), writeHeaders(reverseKey, "2"))
+	reverseReplay := splitDecodeBatch(t, reverseReplayRec, http.StatusAccepted)
+	if reverseReplay.Rev != reverseSwitched.Rev || reverseReplay.Attempts[2].CallID == nil || *reverseReplay.Attempts[2].CallID != reverseCallID {
+		t.Fatalf("reverse omit replay = %+v, want call %s", reverseReplay, reverseCallID)
+	}
+	if got := len(env.getBatch(t, reverseBatch.ID).Attempts); got != reverseAttempts {
+		t.Fatalf("reverse replay added attempts: %d, want %d", got, reverseAttempts)
+	}
+	if got := len(env.store.state.jobs); got != reverseJobs {
+		t.Fatalf("reverse replay added outbox jobs: %d, want %d", got, reverseJobs)
+	}
+	reverseExplicitRec := env.do(http.MethodPost, splitBatchPath(reverseBatch.ID)+"/generate", humanP(env.memberA), jsonBody(otherBody), writeHeaders(reverseKey, "2"))
+	if reverseExplicitRec.Code != http.StatusConflict || !strings.Contains(reverseExplicitRec.Body.String(), "KEY_REUSED") {
+		t.Fatalf("reverse explicit binding reuse = %d body=%s, want 409 KEY_REUSED", reverseExplicitRec.Code, reverseExplicitRec.Body.String())
+	}
+	if got := len(env.getBatch(t, reverseBatch.ID).Attempts); got != reverseAttempts {
+		t.Fatalf("reverse explicit reuse added attempts: %d, want %d", got, reverseAttempts)
+	}
+	if got := len(env.store.state.jobs); got != reverseJobs {
+		t.Fatalf("reverse explicit reuse added outbox jobs: %d, want %d", got, reverseJobs)
+	}
 
 	// Local batches never accept an external binding.
-	localRec, localBatch := splitPostExternalBatch(t, env, req, options.SnapshotHash, SplitExecutorLocal, 0, []map[string]any{
+	localRec, localBatch := splitPostExternalBatch(t, benv, req, options.SnapshotHash, SplitExecutorLocal, 0, []map[string]any{
 		{"kind": SplitKindEpic},
 	})
 	if localRec.Code != http.StatusCreated {
@@ -723,7 +862,7 @@ func TestSplitD7GenerateBindingSwitchConflictsAndIdempotency(t *testing.T) {
 	}
 
 	// Tree edits cannot switch an external binding but keep existing snapshots.
-	reviewRow := splitUpdateStoredBatch(t, env, batch.ID, func(rec *SplitBatchRecord) {
+	reviewRow := splitUpdateStoredBatch(t, benv, batch.ID, func(rec *SplitBatchRecord) {
 		rec.Status = SplitBatchStatusReview
 	})
 	treeRev := fmt.Sprintf("%d", reviewRow.Rev)

@@ -261,6 +261,34 @@ func (b SplitGenerateBinding) Validate() *Error {
 	return nil
 }
 
+// normalizeSplitGenerateBinding trims request binding strings and canonicalizes
+// the agent UUID so equivalent explicit bindings share one fingerprint. A nil
+// binding stays distinct from an explicit binding even when the server-side
+// snapshot resolves to the same values.
+func normalizeSplitGenerateBinding(b *SplitGenerateBinding) *SplitGenerateBinding {
+	if b == nil {
+		return nil
+	}
+	return &SplitGenerateBinding{
+		ProfileID:  strings.TrimSpace(b.ProfileID),
+		AgentID:    strings.ToLower(strings.TrimSpace(b.AgentID)),
+		Generation: b.Generation,
+	}
+}
+
+// splitGenerateBindingFingerprint returns the normalized request binding for
+// receipt hashing: nil (omitted) is distinct from an explicit object.
+func splitGenerateBindingFingerprint(b *SplitGenerateBinding) any {
+	if b == nil {
+		return nil
+	}
+	return map[string]any{
+		"profile_id": b.ProfileID,
+		"agent_id":   b.AgentID,
+		"generation": b.Generation,
+	}
+}
+
 // SplitGenerateRequest is the POST /split/batches/{b}/generate body.
 type SplitGenerateRequest struct {
 	Step    string                `json:"step"`

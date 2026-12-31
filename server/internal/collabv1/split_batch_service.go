@@ -858,6 +858,7 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 			return nil, false, err
 		}
 	}
+	requestBinding := normalizeSplitGenerateBinding(req.Binding)
 	if s.Generator == nil {
 		return nil, false, splitErrPortUnavailable(req.Step)
 	}
@@ -870,7 +871,7 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 	}
 	executor := splitExecutorOrDefault(rec.Executor)
 	external := executor == SplitExecutorExternal
-	if !external && req.Binding != nil {
+	if !external && requestBinding != nil {
 		return nil, false, newError(http.StatusConflict, "REV_CONFLICT", "local batch cannot use an external binding", "binding")
 	}
 	var externalCfg SplitExternalConfig
@@ -888,8 +889,8 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 		if !ok {
 			return nil, false, ErrInvalidField("step", "step is not an agent layer of this batch")
 		}
-		if req.Binding != nil {
-			if req.Binding.Generation != cfg.Generation {
+		if requestBinding != nil {
+			if requestBinding.Generation != cfg.Generation {
 				conflict := newError(http.StatusConflict, "REV_CONFLICT", "external configuration generation changed; refresh split options", "binding.generation")
 				return nil, false, conflict
 			}
@@ -898,8 +899,8 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 			}
 			rreq := SplitExternalBindingRequest{
 				Step:       req.Step,
-				ProfileID:  req.Binding.ProfileID,
-				AgentID:    req.Binding.AgentID,
+				ProfileID:  requestBinding.ProfileID,
+				AgentID:    requestBinding.AgentID,
 				Generation: cfg.Generation,
 			}
 			res, rerr := s.ExternalBindings.ResolveSplitBinding(ctx, ident, &base, rreq)
@@ -942,6 +943,7 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 			"expected_rev":      expectedRev,
 			"step":              req.Step,
 			"retry_of":          req.RetryOf,
+			"request_binding":   splitGenerateBindingFingerprint(requestBinding),
 			"executor":          executor,
 			"generation":        resolvedBinding.Generation,
 			"profile_id":        resolvedBinding.ProfileID,
