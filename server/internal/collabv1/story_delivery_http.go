@@ -2151,5 +2151,13 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 	for _, it := range paged {
 		views = append(views, it.view)
 	}
+	if s.authz != nil {
+		s.authz.AuditSuccess(r.Context(), ident, PermStoryRead, &ResourceMeta{
+			ID: scope.ScopeKey(), Kind: "scope", Scope: scope,
+		}, map[string]any{
+			"operation": "story.list",
+			"count":     len(views),
+		})
+	}
 	WriteList(w, r, views, nextCursor)
 }

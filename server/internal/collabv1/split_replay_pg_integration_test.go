@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,40 @@ func splitReplaySeedConfirmation(t *testing.T, h *pgStoryHarness, scope Scope, b
 	return eventID, batchID
 }
 
+func splitReplayInstallInboxFailureTrigger(t *testing.T, h *pgStoryHarness, eventID string) func() {
+	t.Helper()
+	suffix := strings.ReplaceAll(eventID, "-", "")
+	fn := "split_replay_test_fail_inbox_" + suffix
+	trg := "split_replay_test_fail_inbox_" + suffix
+	if _, err := h.pool.Exec(h.ctx, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.tenant_id = '`+h.tenantA+`'::uuid AND NEW.consumer = '`+SplitReplayConsumer+`' AND NEW.event_id = '`+eventID+`'::uuid THEN
+    RAISE EXCEPTION 'injected split replay inbox failure';
+  END IF;
+  RETURN NEW;
+END $$`); err != nil {
+		t.Fatalf("create inbox failure trigger function: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx, `CREATE TRIGGER `+trg+` BEFORE INSERT ON collab.inbox_event FOR EACH ROW EXECUTE FUNCTION `+fn+`()`); err != nil {
+		t.Fatalf("create inbox failure trigger: %v", err)
+	}
+	removed := false
+	remove := func() {
+		if removed {
+			return
+		}
+		removed = true
+		if _, err := h.pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS `+trg+` ON collab.inbox_event`); err != nil {
+			t.Errorf("drop inbox failure trigger: %v", err)
+		}
+		if _, err := h.pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`); err != nil {
+			t.Errorf("drop inbox failure trigger function: %v", err)
+		}
+	}
+	t.Cleanup(remove)
+	return remove
+}
+
 func splitReplayLoadOutbox(t *testing.T, h *pgStoryHarness, eventID string) splitReplayOutboxState {
 	t.Helper()
 	var (
@@ -87,7 +122,7 @@ func TestPGSplitReplayRetryScheduleDeadAndManualReplayIntegration(t *testing.T) 
 	var failures []SplitReplayFailure
 	w := NewSplitReplayWorker(store, nil, func() time.Time { return now })
 	w.TenantID = h.tenantA
-	w.Fault = func(context.Context, string) error { return errors.New("consumer stopped") }
+	removeInboxTrigger := splitReplayInstallInboxFailureTrigger(t, h, eventID)
 	w.NotifyFailure = func(_ context.Context, f SplitReplayFailure) error {
 		failures = append(failures, f)
 		return nil
@@ -134,11 +169,19 @@ func TestPGSplitReplayRetryScheduleDeadAndManualReplayIntegration(t *testing.T) 
 	if st.Status != "dead" || st.Attempt != SplitReplayMaxAttempts || st.Lease != nil {
 		t.Fatalf("after attempt 4 outbox = %+v", st)
 	}
+	if len(failures) != 0 {
+		t.Fatalf("failure notifications immediately after dead = %d, want 0 before notice delivery", len(failures))
+	}
+	// The durable notification intent committed with the dead transition is
+	// claimed and delivered by the next worker pass.
+	if did, aerr := w.RunOnce(h.ctx); aerr != nil || !did {
+		t.Fatalf("notice RunOnce did=%v err=%+v", did, aerr)
+	}
 	if len(failures) != 1 {
 		t.Fatalf("failure notifications = %d, want 1", len(failures))
 	}
 	f := failures[0]
-	if f.EventID != eventID || f.BatchID != batchID || f.SourceKind != SplitSourceRequirement || f.SourceID != sourceID || f.RecipientID != h.memberA || f.Attempt != SplitReplayMaxAttempts || f.Reason != "consumer stopped" {
+	if f.EventID != eventID || f.BatchID != batchID || f.SourceKind != SplitSourceRequirement || f.SourceID != sourceID || f.RecipientID != h.memberA || f.Attempt != SplitReplayMaxAttempts || f.Round != 9 || !f.Retryable || !strings.Contains(f.Reason, "mark split event sent") {
 		t.Fatalf("failure notification = %+v", f)
 	}
 	var eventCount int
@@ -174,7 +217,7 @@ func TestPGSplitReplayRetryScheduleDeadAndManualReplayIntegration(t *testing.T) 
 	}
 
 	// Restart the consumer: the requeued original event is delivered once.
-	w.Fault = nil
+	removeInboxTrigger()
 	if did, aerr := w.RunOnce(h.ctx); aerr != nil || !did {
 		t.Fatalf("replay delivery RunOnce did=%v err=%+v", did, aerr)
 	}
@@ -228,7 +271,7 @@ func TestPGSplitReplayLeaseTakeoverAndEventIDDedupIntegration(t *testing.T) {
 	if applied, _, aerr := store.MarkSplitReplaySent(h.ctx, workA, takeoverAt); aerr != nil || applied {
 		t.Fatalf("stale MarkSent applied=%v err=%+v", applied, aerr)
 	}
-	if applied, dead, aerr := store.FailSplitReplay(h.ctx, workA, takeoverAt, "stale", false); aerr != nil || applied || dead {
+	if applied, dead, aerr := store.FailSplitReplay(h.ctx, workA, takeoverAt, SplitReplayFailure{EventID: eventA, TenantID: scope.TenantID, Attempt: workA.Attempt, Reason: "stale"}, false); aerr != nil || applied || dead {
 		t.Fatalf("stale Fail applied=%v dead=%v err=%+v", applied, dead, aerr)
 	}
 	st = splitReplayLoadOutbox(t, h, eventA)
@@ -276,5 +319,158 @@ func TestPGSplitReplayLeaseTakeoverAndEventIDDedupIntegration(t *testing.T) {
 	}
 	if st := splitReplayLoadOutbox(t, h, eventB); st.Status != "sent" {
 		t.Fatalf("duplicate outbox status = %+v", st)
+	}
+}
+
+type splitReplayLoadFaultStore struct {
+	*PGSplitReplayStore
+	loadErr error
+}
+
+func (s *splitReplayLoadFaultStore) LoadSplitReplayEvent(ctx context.Context, tenantID, eventID string) (SplitReplayEvent, bool, *Error) {
+	if s.loadErr != nil {
+		return SplitReplayEvent{}, false, ErrInternal()
+	}
+	return s.PGSplitReplayStore.LoadSplitReplayEvent(ctx, tenantID, eventID)
+}
+
+type splitReplayResponseLossStore struct {
+	*PGSplitReplayStore
+	loseMarkResponse bool
+}
+
+func (s *splitReplayResponseLossStore) MarkSplitReplaySent(ctx context.Context, work SplitReplayWork, now time.Time) (bool, bool, *Error) {
+	applied, duplicate, aerr := s.PGSplitReplayStore.MarkSplitReplaySent(ctx, work, now)
+	if aerr == nil && s.loseMarkResponse {
+		return false, false, ErrInternal()
+	}
+	return applied, duplicate, aerr
+}
+
+func splitReplayLoadNoticeRows(t *testing.T, h *pgStoryHarness, eventID string) []splitReplayOutboxState {
+	t.Helper()
+	rows, err := h.pool.Query(h.ctx, `SELECT status, attempt, rev, next_at FROM collab.outbox
+		WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination LIKE $3
+		ORDER BY destination`, h.tenantA, eventID, SplitReplayFailureNoticePrefix+"%")
+	if err != nil {
+		t.Fatalf("load failure notice rows: %v", err)
+	}
+	defer rows.Close()
+	var out []splitReplayOutboxState
+	for rows.Next() {
+		var st splitReplayOutboxState
+		var nextAt time.Time
+		if err := rows.Scan(&st.Status, &st.Attempt, &st.Rev, &nextAt); err != nil {
+			t.Fatalf("scan failure notice row: %v", err)
+		}
+		st.NextAt = nextAt.UTC()
+		out = append(out, st)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate failure notice rows: %v", err)
+	}
+	return out
+}
+
+func TestPGSplitReplayLoadFailureConsumesBudgetAndDeliversDurableNotice(t *testing.T) {
+	h := newPGStoryHarness(t)
+	scope := h.proj1Scope()
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	batchID := uuid.NewString()
+	sourceID := uuid.NewString()
+	eventID, _ := splitReplaySeedConfirmation(t, h, scope, batchID, SplitSourceRequirement, sourceID, SplitReplayEventConfirmed, base)
+	baseStore := NewPGSplitReplayStore(h.pool, h.pool)
+	store := &splitReplayLoadFaultStore{PGSplitReplayStore: baseStore, loadErr: errors.New("read unavailable")}
+	now := base
+	var failures []SplitReplayFailure
+	w := NewSplitReplayWorker(store, nil, func() time.Time { return now })
+	w.TenantID = h.tenantA
+	w.NotifyFailure = func(_ context.Context, f SplitReplayFailure) error {
+		failures = append(failures, f)
+		return nil
+	}
+
+	for i, delay := range []time.Duration{time.Second, 5 * time.Second, 20 * time.Second} {
+		if did, aerr := w.RunOnce(h.ctx); aerr != nil || !did {
+			t.Fatalf("attempt %d RunOnce did=%v err=%+v", i+1, did, aerr)
+		}
+		st := splitReplayLoadOutbox(t, h, eventID)
+		if st.Status != "pending" || st.Attempt != i+1 || !st.NextAt.Equal(now.Add(delay)) || st.Lease != nil {
+			t.Fatalf("after load failure %d outbox = %+v", i+1, st)
+		}
+		now = now.Add(delay)
+	}
+	if did, aerr := w.RunOnce(h.ctx); aerr != nil || !did {
+		t.Fatalf("attempt 4 RunOnce did=%v err=%+v", did, aerr)
+	}
+	st := splitReplayLoadOutbox(t, h, eventID)
+	if st.Status != "dead" || st.Attempt != SplitReplayMaxAttempts || st.Lease != nil {
+		t.Fatalf("after exhausted load failures outbox = %+v", st)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("notifications before durable notice delivery = %d", len(failures))
+	}
+	notices := splitReplayLoadNoticeRows(t, h, eventID)
+	if len(notices) != 1 || notices[0].Status != "pending" {
+		t.Fatalf("failure notice outbox rows = %+v", notices)
+	}
+	// Recover reads; the pending durable notice is delivered once and replay
+	// stays stopped because the delivery row is dead.
+	store.loadErr = nil
+	if did, aerr := w.RunOnce(h.ctx); aerr != nil || !did {
+		t.Fatalf("notice delivery RunOnce did=%v err=%+v", did, aerr)
+	}
+	if len(failures) != 1 {
+		t.Fatalf("failure notifications = %d, want 1", len(failures))
+	}
+	f := failures[0]
+	if f.EventID != eventID || f.BatchID != batchID || f.SourceKind != SplitSourceRequirement || f.SourceID != sourceID || f.RecipientID != h.memberA || f.Attempt != SplitReplayMaxAttempts || f.Round != 9 || !f.Retryable || !strings.Contains(f.Reason, "load split event") {
+		t.Fatalf("failure notification = %+v", f)
+	}
+	notices = splitReplayLoadNoticeRows(t, h, eventID)
+	if len(notices) != 1 || notices[0].Status != "sent" || notices[0].Lease != nil {
+		t.Fatalf("failure notice outbox rows after delivery = %+v", notices)
+	}
+	if did, aerr := w.RunOnce(h.ctx); aerr != nil || did {
+		t.Fatalf("post-notification RunOnce did=%v err=%+v", did, aerr)
+	}
+}
+
+func TestPGSplitReplayLostMarkResponseReconcilesSentWithoutFailure(t *testing.T) {
+	h := newPGStoryHarness(t)
+	scope := h.proj1Scope()
+	base := time.Date(2026, 12, 31, 12, 30, 0, 0, time.UTC)
+	batchID := uuid.NewString()
+	eventID, _ := splitReplaySeedConfirmation(t, h, scope, batchID, SplitSourceRequirement, uuid.NewString(), SplitReplayEventConfirmed, base)
+	baseStore := NewPGSplitReplayStore(h.pool, h.pool)
+	store := &splitReplayResponseLossStore{PGSplitReplayStore: baseStore, loseMarkResponse: true}
+	now := base
+	var failures []SplitReplayFailure
+	w := NewSplitReplayWorker(store, nil, func() time.Time { return now })
+	w.TenantID = h.tenantA
+	w.NotifyFailure = func(_ context.Context, f SplitReplayFailure) error {
+		failures = append(failures, f)
+		return nil
+	}
+	if did, aerr := w.RunOnce(h.ctx); aerr != nil || !did {
+		t.Fatalf("lost-response RunOnce did=%v err=%+v", did, aerr)
+	}
+	st := splitReplayLoadOutbox(t, h, eventID)
+	if st.Status != "sent" || st.Attempt != 1 || st.Lease != nil {
+		t.Fatalf("outbox after lost response = %+v", st)
+	}
+	var inbox int
+	if err := h.pool.QueryRow(h.ctx, `SELECT count(*) FROM collab.inbox_event WHERE tenant_id = $1::uuid AND consumer = $2 AND event_id = $3::uuid`,
+		h.tenantA, SplitReplayConsumer, eventID).Scan(&inbox); err != nil || inbox != 1 {
+		t.Fatalf("inbox rows after lost response = %d err=%v", inbox, err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("false failure notifications = %+v", failures)
+	}
+	if notices := splitReplayLoadNoticeRows(t, h, eventID); len(notices) != 0 {
+		t.Fatalf("unexpected durable failure notices = %+v", notices)
+	}
+	if did, aerr := w.RunOnce(h.ctx); aerr != nil || did {
+		t.Fatalf("second RunOnce did=%v err=%+v", did, aerr)
 	}
 }

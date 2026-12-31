@@ -3,8 +3,10 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +32,38 @@ func splitB8Node(localID, parentID, kind, title, actor string) collabv1.SplitNod
 			Followers:   []string{actor},
 		},
 	}
+}
+
+func installSplitB8InboxFailureTrigger(t *testing.T, tenantID, consumer, eventID string) func() {
+	t.Helper()
+	ctx := context.Background()
+	suffix := strings.ReplaceAll(eventID, "-", "")
+	fn := "split_b8_test_fail_inbox_" + suffix
+	trg := "split_b8_test_fail_inbox_" + suffix
+	query := `CREATE FUNCTION ` + fn + `() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.tenant_id = '` + tenantID + `'::uuid AND NEW.consumer = '` + consumer + `' AND NEW.event_id = '` + eventID + `'::uuid THEN
+    RAISE EXCEPTION 'injected split replay inbox failure';
+  END IF;
+  RETURN NEW;
+END $$`
+	if _, err := testPool.Exec(ctx, query); err != nil {
+		t.Fatalf("create split B8 inbox trigger function: %v", err)
+	}
+	if _, err := testPool.Exec(ctx, `CREATE TRIGGER `+trg+` BEFORE INSERT ON collab.inbox_event FOR EACH ROW EXECUTE FUNCTION `+fn+`()`); err != nil {
+		t.Fatalf("create split B8 inbox trigger: %v", err)
+	}
+	removed := false
+	remove := func() {
+		if removed {
+			return
+		}
+		removed = true
+		_, _ = testPool.Exec(context.Background(), `DROP TRIGGER IF EXISTS `+trg+` ON collab.inbox_event`)
+		_, _ = testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`)
+	}
+	t.Cleanup(remove)
+	return remove
 }
 
 func TestCollabSplitB8ConfirmOutboxReplayNoticeAndRecovery(t *testing.T) {
@@ -97,39 +131,52 @@ func TestCollabSplitB8ConfirmOutboxReplayNoticeAndRecovery(t *testing.T) {
 	// The outbox row is still pending while no consumer runs: a stopped
 	// consumer leaves durable work that resumes after restart.
 	worker := env.h.CollabSplitReplayWorker
-	worker.TenantID = env.tenantID
 	if worker == nil {
 		t.Fatal("CollabSplitReplayWorker is not wired")
 	}
-	worker.Fault = func(context.Context, string) error { return context.DeadlineExceeded }
-	// Four failed deliveries: 1s, 5s, 20s retries then dead + notification.
-	for attempt := 1; attempt <= collabv1.SplitReplayMaxAttempts; attempt++ {
-		if _, err := testPool.Exec(ctx, `UPDATE collab.outbox SET next_at = now() - interval '1 second' WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination = $3`,
-			env.tenantID, eventID, collabv1.SplitReplayConsumer); err != nil {
-			t.Fatalf("force outbox due for attempt %d: %v", attempt, err)
-		}
-		did, aerr := worker.RunOnce(ctx)
-		if aerr != nil {
-			t.Fatalf("worker RunOnce attempt %d: %+v", attempt, aerr)
-		}
-		if !did {
-			t.Fatalf("worker RunOnce attempt %d did=false, want claimed", attempt)
-		}
-		if attempt < collabv1.SplitReplayMaxAttempts {
-			var status string
-			var attemptSeen int
-			var nextAt time.Time
-			if err := testPool.QueryRow(ctx, `SELECT status, attempt, next_at FROM collab.outbox WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination = $3`,
-				env.tenantID, eventID, collabv1.SplitReplayConsumer).Scan(&status, &attemptSeen, &nextAt); err != nil {
-				t.Fatalf("load outbox after attempt %d: %v", attempt, err)
+	worker.TenantID = env.tenantID
+	realNotify := worker.NotifyFailure
+	if realNotify == nil {
+		t.Fatal("CollabSplitReplayWorker.NotifyFailure is not wired")
+	}
+	// Inject a confirmation transaction failure scoped to this event so the
+	// worker observes a real MarkSplitReplaySent error, not a test hook.
+	removeInboxTrigger := installSplitB8InboxFailureTrigger(t, env.tenantID, collabv1.SplitReplayConsumer, eventID)
+
+	runFailedAttempts := func(w *collabv1.SplitReplayWorker) {
+		t.Helper()
+		for attempt := 1; attempt <= collabv1.SplitReplayMaxAttempts; attempt++ {
+			if _, err := testPool.Exec(ctx, `UPDATE collab.outbox SET next_at = now() - interval '1 second' WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination = $3`,
+				env.tenantID, eventID, collabv1.SplitReplayConsumer); err != nil {
+				t.Fatalf("force outbox due for attempt %d: %v", attempt, err)
 			}
-			wantDelay := collabv1.SplitReplayRetryDelay(attempt)
-			delta := time.Until(nextAt)
-			if status != "pending" || attemptSeen != attempt || delta < wantDelay-time.Second || delta > wantDelay+2*time.Second {
-				t.Fatalf("outbox after attempt %d = status=%s attempt=%d next_in=%s want delay %s", attempt, status, attemptSeen, delta, wantDelay)
+			did, aerr := w.RunOnce(ctx)
+			if aerr != nil {
+				t.Fatalf("worker RunOnce attempt %d: %+v", attempt, aerr)
+			}
+			if !did {
+				t.Fatalf("worker RunOnce attempt %d did=false, want claimed", attempt)
+			}
+			if attempt < collabv1.SplitReplayMaxAttempts {
+				var status string
+				var attemptSeen int
+				var nextAt time.Time
+				if err := testPool.QueryRow(ctx, `SELECT status, attempt, next_at FROM collab.outbox WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination = $3`,
+					env.tenantID, eventID, collabv1.SplitReplayConsumer).Scan(&status, &attemptSeen, &nextAt); err != nil {
+					t.Fatalf("load outbox after attempt %d: %v", attempt, err)
+				}
+				wantDelay := collabv1.SplitReplayRetryDelay(attempt)
+				delta := time.Until(nextAt)
+				if status != "pending" || attemptSeen != attempt || delta < wantDelay-time.Second || delta > wantDelay+2*time.Second {
+					t.Fatalf("outbox after attempt %d = status=%s attempt=%d next_in=%s want delay %s", attempt, status, attemptSeen, delta, wantDelay)
+				}
 			}
 		}
 	}
+
+	// First failure round: four real confirmation transaction errors schedule
+	// 1s, 5s, 20s retries and then mark the outbox dead with a durable notice.
+	runFailedAttempts(worker)
 	var outboxStatus string
 	var outboxAttempt int
 	if err := testPool.QueryRow(ctx, `SELECT status, attempt FROM collab.outbox WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination = $3`,
@@ -139,9 +186,82 @@ func TestCollabSplitB8ConfirmOutboxReplayNoticeAndRecovery(t *testing.T) {
 	if outboxStatus != "dead" || outboxAttempt != collabv1.SplitReplayMaxAttempts {
 		t.Fatalf("outbox after retries = status=%s attempt=%d", outboxStatus, outboxAttempt)
 	}
+	if got := env.count(`SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND type = 'sync.failed' AND payload->>'batch_id' = $2`, env.tenantID, batch.ID); got != 0 {
+		t.Fatalf("sync.failed before notice delivery = %d, want 0", got)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.outbox WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination LIKE $3 AND status = 'pending'`,
+		env.tenantID, eventID, collabv1.SplitReplayFailureNoticePrefix+"%"); got != 1 {
+		t.Fatalf("durable failure notice outbox rows = %d, want 1", got)
+	}
 
-	// Failure is queryable through the trace event API and creates a notice
-	// for the confirming user.
+	// Simulate the first notification attempt failing before reaching trace;
+	// the durable notice stays pending for retry instead of being dropped.
+	firstNotifyAttempts := 0
+	worker.NotifyFailure = func(ctx context.Context, failure collabv1.SplitReplayFailure) error {
+		firstNotifyAttempts++
+		return errors.New("injected first notification failure")
+	}
+	if did, aerr := worker.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("first notice delivery RunOnce did=%v err=%+v", did, aerr)
+	}
+	if firstNotifyAttempts != 1 {
+		t.Fatalf("first notify attempts = %d, want 1", firstNotifyAttempts)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND type = 'sync.failed' AND payload->>'batch_id' = $2`, env.tenantID, batch.ID); got != 0 {
+		t.Fatalf("sync.failed after failed notice delivery = %d, want 0", got)
+	}
+	if _, err := testPool.Exec(ctx, `UPDATE collab.outbox SET next_at = now() - interval '1 second' WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination LIKE $3`,
+		env.tenantID, eventID, collabv1.SplitReplayFailureNoticePrefix+"%"); err != nil {
+		t.Fatalf("force failure notice due: %v", err)
+	}
+
+	// Restart after dead with a fresh worker/store. The first notification
+	// commits the failure event and notice but loses its response; the next
+	// restart retries the same durable intent and must not duplicate either.
+	responseLoss := true
+	lostNotify := func(ctx context.Context, failure collabv1.SplitReplayFailure) error {
+		if err := realNotify(ctx, failure); err != nil {
+			return err
+		}
+		if responseLoss {
+			responseLoss = false
+			return errors.New("injected notification response loss")
+		}
+		return nil
+	}
+	restarted := collabv1.NewSplitReplayWorker(collabv1.NewPGSplitReplayStore(env.h.DB, env.h.TxStarter), nil, nil)
+	restarted.TenantID = env.tenantID
+	restarted.NotifyFailure = lostNotify
+	if did, aerr := restarted.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("restarted lost-response notice RunOnce did=%v err=%+v", did, aerr)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND type = 'sync.failed' AND payload->>'batch_id' = $2`, env.tenantID, batch.ID); got != 1 {
+		t.Fatalf("sync.failed after lost notice response = %d, want 1", got)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.outbox WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination LIKE $3 AND status = 'pending'`,
+		env.tenantID, eventID, collabv1.SplitReplayFailureNoticePrefix+"%"); got != 1 {
+		t.Fatalf("pending failure notice after response loss = %d, want 1", got)
+	}
+	if _, err := testPool.Exec(ctx, `UPDATE collab.outbox SET next_at = now() - interval '1 second' WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination LIKE $3`,
+		env.tenantID, eventID, collabv1.SplitReplayFailureNoticePrefix+"%"); err != nil {
+		t.Fatalf("force failure notice due after response loss: %v", err)
+	}
+	restartedAgain := collabv1.NewSplitReplayWorker(collabv1.NewPGSplitReplayStore(env.h.DB, env.h.TxStarter), nil, nil)
+	restartedAgain.TenantID = env.tenantID
+	restartedAgain.NotifyFailure = realNotify
+	if did, aerr := restartedAgain.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("restarted retry notice RunOnce did=%v err=%+v", did, aerr)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND type = 'sync.failed' AND payload->>'batch_id' = $2`, env.tenantID, batch.ID); got != 1 {
+		t.Fatalf("sync.failed after notice retry = %d, want 1", got)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.outbox WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND destination LIKE $3 AND status = 'sent'`,
+		env.tenantID, eventID, collabv1.SplitReplayFailureNoticePrefix+"%"); got != 1 {
+		t.Fatalf("sent failure notice outbox rows = %d, want 1", got)
+	}
+
+	// Failure is queryable through the trace event API and creates exactly one
+	// notice for the confirming user.
 	var failureEventID, failurePayload string
 	if err := testPool.QueryRow(ctx, `SELECT id::text, payload::text FROM collab.event
 		WHERE tenant_id = $1::uuid AND type = 'sync.failed' AND payload->>'batch_id' = $2 ORDER BY at DESC LIMIT 1`,
@@ -152,7 +272,7 @@ func TestCollabSplitB8ConfirmOutboxReplayNoticeAndRecovery(t *testing.T) {
 	if err := json.Unmarshal([]byte(failurePayload), &failure); err != nil {
 		t.Fatalf("decode failure payload: %v", err)
 	}
-	if failure["failure_kind"] != "sync_failed" || failure["batch_id"] != batch.ID || failure["event_id"] != eventID || failure["confirmed_by"] != testUserID {
+	if failure["failure_kind"] != "sync_failed" || failure["batch_id"] != batch.ID || failure["event_id"] != eventID || failure["confirmed_by"] != testUserID || failure["retryable"] != true {
 		t.Fatalf("failure payload = %+v", failure)
 	}
 	if got := env.count(`SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND user_id = $3::uuid`,
@@ -200,10 +320,29 @@ func TestCollabSplitB8ConfirmOutboxReplayNoticeAndRecovery(t *testing.T) {
 		t.Fatalf("manual retry requeued outbox rows = %d, want 1", got)
 	}
 
-	// Restart the consumer: the original event is delivered once and no
-	// object or event is recreated by replay.
-	worker.Fault = nil
-	did, aerr := worker.RunOnce(ctx)
+	// Second failure round is a distinct round: it gets its own failure event
+	// and notice while the same round stays deduplicated.
+	restartedAgain.NotifyFailure = realNotify
+	runFailedAttempts(restartedAgain)
+	if did, aerr := restartedAgain.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("second round notice RunOnce did=%v err=%+v", did, aerr)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND type = 'sync.failed' AND payload->>'batch_id' = $2`, env.tenantID, batch.ID); got != 2 {
+		t.Fatalf("sync.failed after second failure round = %d, want 2", got)
+	}
+	if got := env.count(`SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid AND user_id = $2::uuid AND event_id IN (SELECT id FROM collab.event WHERE tenant_id = $1::uuid AND type = 'sync.failed' AND payload->>'batch_id' = $3)`,
+		env.tenantID, testUserID, batch.ID); got != 2 {
+		t.Fatalf("failure notice rows after second round = %d, want 2", got)
+	}
+
+	// Requeue again and recover the consumer: the original event is delivered
+	// once and no object or event is recreated by replay.
+	retryRec = env.request(http.MethodPost, "/split/events/"+eventID+"/retry", map[string]any{}, retryHeaders)
+	if retryRec.Code != http.StatusAccepted {
+		t.Fatalf("second POST retry status=%d body=%s", retryRec.Code, retryRec.Body.String())
+	}
+	removeInboxTrigger()
+	did, aerr := restartedAgain.RunOnce(ctx)
 	if aerr != nil || !did {
 		t.Fatalf("replay delivery RunOnce did=%v err=%+v", did, aerr)
 	}
@@ -227,8 +366,8 @@ func TestCollabSplitB8ConfirmOutboxReplayNoticeAndRecovery(t *testing.T) {
 	if got := env.count(`SELECT count(*) FROM collab.story WHERE tenant_id = $1::uuid`, env.tenantID); got != storyCount {
 		t.Fatalf("story rows = %d, want %d", got, storyCount)
 	}
-	if got := env.count(`SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid`, env.tenantID); got != eventCountBefore+1 {
-		t.Fatalf("event rows = %d, want failure event only (%d)", got, eventCountBefore+1)
+	if got := env.count(`SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid`, env.tenantID); got != eventCountBefore+2 {
+		t.Fatalf("event rows = %d, want two failure events only (%d)", got, eventCountBefore+2)
 	}
 	// A delivered event cannot be retried again.
 	againRec := env.request(http.MethodPost, "/split/events/"+eventID+"/retry", map[string]any{}, retryHeaders)

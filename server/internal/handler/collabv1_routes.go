@@ -2,9 +2,12 @@ package handler
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/multica-ai/multica/server/internal/collab/notice"
 	"github.com/multica-ai/multica/server/internal/collab/trace"
 	"github.com/multica-ai/multica/server/internal/collabv1"
@@ -227,37 +230,64 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	splitReplayStore := collabv1.NewPGSplitReplayStore(h.DB, h.TxStarter)
 	splitReplayWorker := collabv1.NewSplitReplayWorker(splitReplayStore, auditSink, nil)
 	splitReplayWorker.NotifyFailure = func(ctx context.Context, failure collabv1.SplitReplayFailure) error {
-		refs := map[string]any{
-			"batch_id":  failure.BatchID,
-			"event_id":  failure.EventID,
-			"source_id": failure.SourceID,
+		refs := map[string]any{}
+		if id := strings.TrimSpace(failure.BatchID); collabv1.ValidUUID(id) {
+			refs["batch_id"] = id
+		}
+		if id := strings.TrimSpace(failure.EventID); collabv1.ValidUUID(id) {
+			refs["event_id"] = id
+		}
+		if id := strings.TrimSpace(failure.SourceID); collabv1.ValidUUID(id) {
+			refs["source_id"] = id
 		}
 		payload := map[string]any{
 			"batch_id":      failure.BatchID,
 			"event_id":      failure.EventID,
 			"source_kind":   failure.SourceKind,
 			"source_id":     failure.SourceID,
-			"confirmed_by":  failure.RecipientID,
-			"recipient_ids": []string{failure.RecipientID},
 			"attempt":       failure.Attempt,
+			"failure_round": failure.Round,
+		}
+		if recipient := strings.TrimSpace(failure.RecipientID); collabv1.ValidUUID(recipient) {
+			payload["confirmed_by"] = recipient
+			payload["recipient_ids"] = []string{recipient}
 		}
 		switch failure.SourceKind {
 		case collabv1.SplitSourceRequirement:
-			payload["requirement_id"] = failure.SourceID
+			if collabv1.ValidUUID(failure.SourceID) {
+				payload["requirement_id"] = failure.SourceID
+			}
 		case collabv1.SplitSourceStory:
-			payload["story_id"] = failure.SourceID
+			if collabv1.ValidUUID(failure.SourceID) {
+				payload["story_id"] = failure.SourceID
+			}
 		case collabv1.SplitSourceEpic:
-			payload["epic_id"] = failure.SourceID
+			if collabv1.ValidUUID(failure.SourceID) {
+				payload["epic_id"] = failure.SourceID
+			}
 		}
+		entityType, entityID := "split_batch", strings.TrimSpace(failure.BatchID)
+		if !collabv1.ValidUUID(entityID) {
+			entityType, entityID = "split_event", strings.TrimSpace(failure.EventID)
+		}
+		round := failure.Round
+		if round <= 0 {
+			round = int64(failure.Attempt)
+		}
+		// Stable per original event and failure round: retries after a lost
+		// notification response reuse the event ID, so the trace store returns
+		// the existing sync.failed event and notice dedupe stays exactly-once.
+		failureEventID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("split-replay-failure|%s|%s|%d", failure.TenantID, failure.EventID, round))).String()
 		_, err := traceSvc.ReportFailure(ctx, trace.FailureReport{
+			EventID:    failureEventID,
 			Kind:       trace.FailureSyncFailed,
 			Source:     trace.SourceExecution,
 			Scope:      failure.Scope,
-			EntityType: "split_batch",
-			EntityID:   failure.BatchID,
+			EntityType: entityType,
+			EntityID:   entityID,
 			Reason:     failure.Reason,
 			ErrorCode:  failure.ErrorCode,
-			Retryable:  true,
+			Retryable:  failure.Retryable,
 			OccurredAt: failure.At,
 			Refs:       refs,
 			Payload:    payload,

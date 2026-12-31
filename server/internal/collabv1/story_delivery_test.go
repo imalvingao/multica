@@ -1176,3 +1176,67 @@ func storyContainsString(raw any, want string) bool {
 	}
 	return false
 }
+
+func TestStoryListCrossProjectFilteringAndRequestAudit(t *testing.T) {
+	h := newStoryHarness(t)
+	scope1 := h.proj1Scope()
+	scope2 := h.proj2Scope()
+	_, baseline1 := h.seedReqBaseline(t, scope1, "Cross-project P1 requirement", "", "confirmed", false)
+	epic1 := h.createEpic(t, h.memberA, baseline1)
+	story1 := requirementData(t, decodeSuccess(t, h.createStory(h.memberA, map[string]any{
+		"scope": scope1, "epic": epic1["id"], "title": "Cross-project P1 story",
+	}), http.StatusCreated))
+
+	_, baseline2 := h.seedReqBaseline(t, scope2, "Cross-project P2 requirement", "", "confirmed", false)
+	epic2Rec := h.do(http.MethodPost, APIPrefix+"/epics", h.memberA, jsonBody(map[string]any{
+		"scope": scope2, "title": "Cross-project P2 epic", "baseline": baseline2,
+	}), map[string]string{HeaderIdempotencyKey: h.nextKey("p2-epic-create")})
+	epic2 := requirementData(t, decodeSuccess(t, epic2Rec, http.StatusCreated))
+	story2 := requirementData(t, decodeSuccess(t, h.createStory(h.memberA, map[string]any{
+		"scope": scope2, "epic": epic2["id"], "title": "Cross-project P2 story",
+	}), http.StatusCreated))
+
+	workspaceScope := h.scope(ScopeKindWorkspace, h.tenantA, h.wsA1, "")
+	listIDs := func() []string {
+		rec := h.do(http.MethodGet, APIPrefix+"/stories?"+h.scopeQuery(workspaceScope), h.memberA, "", nil)
+		items := listItems(t, decodeSuccess(t, rec, http.StatusOK))
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item["id"].(string))
+		}
+		return ids
+	}
+	contains := func(ids []string, id string) bool {
+		for _, got := range ids {
+			if got == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Workspace-scoped list spans both projects before a project deny policy.
+	all := listIDs()
+	if !contains(all, story1["id"].(string)) || !contains(all, story2["id"].(string)) {
+		t.Fatalf("baseline workspace list = %v, want both project stories", all)
+	}
+	// Denying story read on project 2 filters its story out of the same
+	// workspace-scoped list without emitting per-item audits.
+	h.policies.Add(Policy{ID: uuid.NewString(), TenantID: h.tenantA, Scope: scope2, Action: PermStoryRead, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny})
+	h.audit.Reset()
+	filtered := listIDs()
+	if !contains(filtered, story1["id"].(string)) {
+		t.Fatalf("filtered workspace list = %v, missing project 1 story", filtered)
+	}
+	if contains(filtered, story2["id"].(string)) {
+		t.Fatalf("filtered workspace list = %v leaked denied project 2 story", filtered)
+	}
+	records := h.audit.Records()
+	if len(records) != 1 {
+		t.Fatalf("story list audit records = %+v, want one request-level record", records)
+	}
+	rec := records[0]
+	if rec.Action != string(PermStoryRead) || rec.Result != "success" || rec.Metadata["operation"] != "story.list" || rec.Metadata["count"] != len(filtered) {
+		t.Fatalf("story list audit = %+v, want request-level story.list success", rec)
+	}
+}

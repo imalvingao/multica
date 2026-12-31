@@ -2,9 +2,12 @@ package collabv1
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,6 +29,11 @@ const (
 	SplitReplayDefaultLease  = 30 * time.Second
 	SplitReplayPollInterval  = 2 * time.Second
 	SplitReplayFailureReason = "split confirmation delivery failed after retries"
+
+	// SplitReplayFailureNoticePrefix marks durable failure-notification
+	// intents stored in collab.outbox alongside the original split.confirmed
+	// event, so a dead delivery and its pending notification commit atomically.
+	SplitReplayFailureNoticePrefix = "split.failure-notify:"
 )
 
 // SplitReplayRetryDelays is the §3.5 retry sequence. Attempt 1 schedules +1s,
@@ -82,9 +90,25 @@ type SplitEventRetryView struct {
 // SplitEventRetryRequest is the empty request body of the retry endpoint.
 type SplitEventRetryRequest struct{}
 
+// SplitReplayFailureNotice is one claimed durable failure-notification intent.
+// Destination encodes the failed attempt, failure round and reason; the outbox
+// row itself is keyed by the original split.confirmed event ID.
+type SplitReplayFailureNotice struct {
+	OutboxID    string
+	TenantID    string
+	EventID     string
+	Destination string
+	Attempt     int
+	Rev         int64
+	Scope       Scope
+	CreatedBy   string
+}
+
 // SplitReplayFailure carries the facts of an exhausted split.confirm delivery
 // to the failure notification port. The handler adapter reports it through the
 // shared trace failure channel so it is queryable and fan-out through notice.
+// Round is the dead outbox revision, which makes the failure event ID stable
+// for retries of one failure round while distinct across manual replay rounds.
 type SplitReplayFailure struct {
 	EventID     string
 	TenantID    string
@@ -94,6 +118,8 @@ type SplitReplayFailure struct {
 	SourceID    string
 	RecipientID string
 	Attempt     int
+	Round       int64
+	Retryable   bool
 	Reason      string
 	ErrorCode   string
 	At          time.Time
@@ -105,7 +131,10 @@ type SplitReplayStore interface {
 	ClaimSplitReplay(ctx context.Context, now time.Time, lease time.Duration, tenantID string) (SplitReplayWork, bool, *Error)
 	LoadSplitReplayEvent(ctx context.Context, tenantID, eventID string) (SplitReplayEvent, bool, *Error)
 	MarkSplitReplaySent(ctx context.Context, work SplitReplayWork, now time.Time) (applied, duplicate bool, aerr *Error)
-	FailSplitReplay(ctx context.Context, work SplitReplayWork, now time.Time, reason string, permanent bool) (applied, dead bool, aerr *Error)
+	FailSplitReplay(ctx context.Context, work SplitReplayWork, now time.Time, failure SplitReplayFailure, permanent bool) (applied, dead bool, aerr *Error)
+	ClaimSplitReplayNotice(ctx context.Context, now time.Time, lease time.Duration, tenantID string) (SplitReplayFailureNotice, bool, *Error)
+	MarkSplitReplayNoticeSent(ctx context.Context, work SplitReplayFailureNotice, now time.Time) (applied bool, aerr *Error)
+	FailSplitReplayNotice(ctx context.Context, work SplitReplayFailureNotice, now time.Time, reason string) (applied bool, aerr *Error)
 	RetrySplitReplayEvent(ctx context.Context, tenantID, eventID, actor string, now time.Time) (SplitEventRetryView, *Error)
 }
 
@@ -122,10 +151,9 @@ type SplitReplayWorker struct {
 	// TenantID optionally restricts claims to one tenant; empty claims across
 	// all tenants.
 	TenantID string
-	// Fault injects a transient delivery failure after loading the event and
-	// before acknowledging it. Tests and drills use it to exercise retries.
-	Fault func(ctx context.Context, eventID string) error
 	// NotifyFailure reports an exhausted delivery to the shared failure channel.
+	// A retry after a failed/uncertain notification reuses the same deterministic
+	// failure event ID, so the failure event and notice stay exactly once.
 	NotifyFailure func(ctx context.Context, failure SplitReplayFailure) error
 }
 
@@ -184,7 +212,8 @@ func (w *SplitReplayWorker) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce claims and processes at most one due split.confirm outbox item. It
+// RunOnce processes at most one due durable split operation: a pending failure
+// notification intent first, otherwise one due split.confirm outbox item. It
 // returns false when no work was due.
 func (w *SplitReplayWorker) RunOnce(ctx context.Context) (bool, *Error) {
 	if w == nil || w.store == nil {
@@ -195,6 +224,11 @@ func (w *SplitReplayWorker) RunOnce(ctx context.Context) (bool, *Error) {
 	if lease <= 0 {
 		lease = SplitReplayDefaultLease
 	}
+	if notice, claimed, aerr := w.store.ClaimSplitReplayNotice(ctx, now, lease, w.TenantID); aerr != nil {
+		return false, aerr
+	} else if claimed {
+		return true, w.deliverFailureNotice(ctx, notice, now)
+	}
 	work, claimed, aerr := w.store.ClaimSplitReplay(ctx, now, lease, w.TenantID)
 	if aerr != nil {
 		return false, aerr
@@ -204,22 +238,38 @@ func (w *SplitReplayWorker) RunOnce(ctx context.Context) (bool, *Error) {
 	}
 	event, found, aerr := w.store.LoadSplitReplayEvent(ctx, work.TenantID, work.EventID)
 	if aerr != nil {
-		return true, aerr
+		// A real read error consumes the attempt budget through the fenced
+		// failure transition; it must not leave the row leased until takeover
+		// forever. If storage is still unavailable the lease expiry preserves
+		// the same budgeted retry on the next claim.
+		return true, w.fail(ctx, work, SplitReplayEvent{}, now, "load split event: "+aerr.Message, false, false)
 	}
 	if !found {
-		return true, w.fail(ctx, work, SplitReplayEvent{}, now, "split.confirmed event not found for outbox delivery", true)
+		// The outbox row cannot be joined to its event. Replay is impossible,
+		// so stop immediately and report a non-retryable failure.
+		return true, w.fail(ctx, work, SplitReplayEvent{}, now, "split.confirmed event not found for outbox delivery", true, true)
 	}
 	if event.Type != SplitReplayEventConfirmed {
-		return true, w.fail(ctx, work, event, now, "unexpected split outbox event type "+event.Type, true)
-	}
-	if w.Fault != nil {
-		if err := w.Fault(ctx, event.EventID); err != nil {
-			return true, w.fail(ctx, work, event, now, err.Error(), false)
-		}
+		return true, w.fail(ctx, work, event, now, "unexpected split outbox event type "+event.Type, true, false)
 	}
 	applied, _, aerr := w.store.MarkSplitReplaySent(ctx, work, now)
 	if aerr != nil {
-		return true, aerr
+		// The confirmation transaction outcome is uncertain. Check committed
+		// state before treating the error as failure so an already-sent event
+		// never emits a false failure notice.
+		state, foundState, loadErr := w.store.LoadSplitReplayEvent(ctx, work.TenantID, work.EventID)
+		if loadErr != nil {
+			return true, loadErr
+		}
+		if foundState && state.OutboxStatus == "sent" {
+			return true, nil
+		}
+		if !foundState || state.OutboxStatus != "leased" || state.OutboxAttempt != work.Attempt || state.OutboxRev != work.Rev {
+			// Another worker owns a newer claim or the row already moved on;
+			// the stale holder must not write state or emit a failure notice.
+			return true, nil
+		}
+		return true, w.fail(ctx, work, event, now, "mark split event sent: "+aerr.Message, false, false)
 	}
 	if !applied {
 		// The lease expired and another worker owns a newer claim; the stale
@@ -229,25 +279,70 @@ func (w *SplitReplayWorker) RunOnce(ctx context.Context) (bool, *Error) {
 	return true, nil
 }
 
-func (w *SplitReplayWorker) fail(ctx context.Context, work SplitReplayWork, event SplitReplayEvent, now time.Time, reason string, permanent bool) *Error {
+func (w *SplitReplayWorker) fail(ctx context.Context, work SplitReplayWork, event SplitReplayEvent, now time.Time, reason string, permanent bool, directNotice bool) *Error {
 	reason = truncateSyncError(strings.TrimSpace(reason))
 	if reason == "" {
 		reason = SplitReplayFailureReason
 	}
-	applied, dead, aerr := w.store.FailSplitReplay(ctx, work, now, reason, permanent)
+	failure := splitReplayFailureFromEvent(work, event, reason, now)
+	applied, dead, aerr := w.store.FailSplitReplay(ctx, work, now, failure, permanent)
 	if aerr != nil {
 		return aerr
 	}
 	if !applied || !dead {
 		return nil
 	}
-	failure := splitReplayFailureFromEvent(work, event, reason, now)
-	if w.NotifyFailure != nil {
+	// Normal events have a durable pending notification intent committed in
+	// the same transaction as the dead transition. Only a missing event (which
+	// cannot be referenced by a new outbox row) falls back to a best-effort
+	// direct report; it has no batch/recipient and is marked non-retryable.
+	if directNotice && event.EventID == "" && w.NotifyFailure != nil {
 		if err := w.NotifyFailure(ctx, failure); err != nil {
 			slog.Default().ErrorContext(ctx, "collab split replay failure notification error", "event_id", work.EventID, "error", err.Error())
 		}
 	}
 	return nil
+}
+
+func (w *SplitReplayWorker) deliverFailureNotice(ctx context.Context, notice SplitReplayFailureNotice, now time.Time) *Error {
+	attempt, round, reason, ok := parseSplitReplayNoticeDestination(notice.Destination)
+	if !ok {
+		_, aerr := w.store.MarkSplitReplayNoticeSent(ctx, notice, now)
+		return aerr
+	}
+	event, found, aerr := w.store.LoadSplitReplayEvent(ctx, notice.TenantID, notice.EventID)
+	if aerr != nil {
+		if _, failErr := w.store.FailSplitReplayNotice(ctx, notice, now, "load split event: "+aerr.Message); failErr != nil {
+			return failErr
+		}
+		return nil
+	}
+	work := SplitReplayWork{
+		TenantID: notice.TenantID, EventID: notice.EventID,
+		Attempt: attempt, Rev: round - 1, Scope: notice.Scope, CreatedBy: notice.CreatedBy,
+	}
+	var failure SplitReplayFailure
+	if found {
+		failure = splitReplayFailureFromEvent(work, event, reason, now)
+		failure.Attempt = attempt
+		failure.Round = round
+	} else {
+		failure = SplitReplayFailure{
+			EventID: notice.EventID, TenantID: notice.TenantID, Scope: notice.Scope,
+			Attempt: attempt, Round: round, Retryable: false,
+			Reason: reason, ErrorCode: SplitReplayErrorCode, At: now.UTC(),
+		}
+	}
+	if w.NotifyFailure != nil {
+		if err := w.NotifyFailure(ctx, failure); err != nil {
+			if _, failErr := w.store.FailSplitReplayNotice(ctx, notice, now, err.Error()); failErr != nil {
+				return failErr
+			}
+			return nil
+		}
+	}
+	_, aerr = w.store.MarkSplitReplayNoticeSent(ctx, notice, now)
+	return aerr
 }
 
 func splitReplayFailureFromEvent(work SplitReplayWork, event SplitReplayEvent, reason string, now time.Time) SplitReplayFailure {
@@ -257,6 +352,8 @@ func splitReplayFailureFromEvent(work SplitReplayWork, event SplitReplayEvent, r
 		Scope:       work.Scope,
 		RecipientID: event.CreatedBy,
 		Attempt:     work.Attempt,
+		Round:       work.Rev + 1,
+		Retryable:   event.Type == SplitReplayEventConfirmed,
 		Reason:      reason,
 		ErrorCode:   SplitReplayErrorCode,
 		At:          now.UTC(),
@@ -283,6 +380,37 @@ func splitReplayFailureFromEvent(work SplitReplayWork, event SplitReplayEvent, r
 		failure.RecipientID = event.CreatedBy
 	}
 	return failure
+}
+
+func splitReplayNoticeDestination(attempt int, round int64, reason string) string {
+	if attempt <= 0 {
+		attempt = 1
+	}
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(reason))
+	return fmt.Sprintf("%s%d:%d:%s", SplitReplayFailureNoticePrefix, attempt, round, encoded)
+}
+
+func parseSplitReplayNoticeDestination(destination string) (attempt int, round int64, reason string, ok bool) {
+	if !strings.HasPrefix(destination, SplitReplayFailureNoticePrefix) {
+		return 0, 0, "", false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(destination, SplitReplayFailureNoticePrefix), ":", 3)
+	if len(parts) != 3 {
+		return 0, 0, "", false
+	}
+	parsedAttempt, err := strconv.Atoi(parts[0])
+	if err != nil || parsedAttempt <= 0 {
+		return 0, 0, "", false
+	}
+	parsedRound, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || parsedRound <= 0 {
+		return 0, 0, "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return 0, 0, "", false
+	}
+	return parsedAttempt, parsedRound, string(raw), true
 }
 
 func splitReplayMapString(m map[string]any, key string) string {

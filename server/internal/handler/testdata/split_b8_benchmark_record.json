@@ -1,12 +1,13 @@
 {
   "benchmark": "split.v1 B8 load benchmark",
-  "generated_at": "2026-12-31T01:27:06Z",
+  "generated_at": "2026-12-31T02:01:09Z",
   "environment": {
     "database": "PostgreSQL 16 (isolated test database)",
     "go": "go1.26.9",
     "os": "darwin/arm64"
   },
   "workload": {
+    "commit_time_basis": "request_start_upper_bound",
     "concurrency": 20,
     "detail_endpoint": "GET /api/collab/v1/stories/{id}",
     "detail_requests": 250,
@@ -14,849 +15,1054 @@
     "list_requests": 250,
     "projection_endpoint": "GET /api/collab/v1/split/trace?kind=requirement\u0026id={requirementID}\u0026limit=1",
     "state_changes": 100,
-    "stories": 1000
+    "stories": 1000,
+    "visible_latency_definition": "visible_at - request_start_at (conservative upper bound on commit-to-visible latency)"
   },
   "thresholds": {
+    "commit_to_visible_max_ms": 30000,
     "commit_to_visible_p95_ms": 30000,
-    "detail_list_p95_ms": 2000
+    "detail_p95_ms": 2000,
+    "list_p95_ms": 2000
   },
   "detail": {
     "requests": 250,
     "errors": 0,
-    "p50_ms": 69.24,
-    "p95_ms": 92.28,
-    "p99_ms": 124.68,
-    "max_ms": 147.46
+    "p50_ms": 50.92,
+    "p95_ms": 76.79,
+    "p99_ms": 78.79,
+    "max_ms": 82.04
   },
   "list": {
     "requests": 250,
     "errors": 0,
-    "p50_ms": 100.07,
-    "p95_ms": 151.72,
-    "p99_ms": 172.77,
-    "max_ms": 182.91
+    "p50_ms": 75.64,
+    "p95_ms": 85.45,
+    "p99_ms": 91.7,
+    "max_ms": 93.72
   },
   "combined": {
     "requests": 500,
     "errors": 0,
-    "p50_ms": 83.52,
-    "p95_ms": 138.03,
-    "p99_ms": 168.21,
-    "max_ms": 182.91
+    "p50_ms": 66.69,
+    "p95_ms": 82.88,
+    "p99_ms": 89.83,
+    "max_ms": 93.72
   },
   "state_changes": {
     "total": 100,
     "errors": 0,
-    "p50_visible_ms": 792.44,
-    "p95_visible_ms": 1412.17,
-    "p99_visible_ms": 1482.55,
-    "max_visible_ms": 1526.78,
+    "p50_visible_ms": 836.91,
+    "p95_visible_ms": 1144.03,
+    "p99_visible_ms": 1339.87,
+    "max_visible_ms": 1435.24,
     "records": [
       {
         "seq": 1,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:06.608282Z",
-        "visible_at": "2026-12-31T01:27:08.135058Z",
-        "visible_latency_ms": 1526.78
+        "request_start_at": "2026-12-31T02:01:09.740909Z",
+        "commit_at": "2026-12-31T02:01:09.764459Z",
+        "visible_at": "2026-12-31T02:01:10.5911Z",
+        "visible": true,
+        "visible_latency_ms": 850.19
       },
       {
         "seq": 2,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:08.183689Z",
-        "visible_at": "2026-12-31T01:27:09.666239Z",
-        "visible_latency_ms": 1482.55
+        "request_start_at": "2026-12-31T02:01:10.591143Z",
+        "commit_at": "2026-12-31T02:01:10.610369Z",
+        "visible_at": "2026-12-31T02:01:11.398421Z",
+        "visible": true,
+        "visible_latency_ms": 807.28
       },
       {
         "seq": 3,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:09.699168Z",
-        "visible_at": "2026-12-31T01:27:11.037775Z",
-        "visible_latency_ms": 1338.61
+        "request_start_at": "2026-12-31T02:01:11.398437Z",
+        "commit_at": "2026-12-31T02:01:11.416387Z",
+        "visible_at": "2026-12-31T02:01:12.235349Z",
+        "visible": true,
+        "visible_latency_ms": 836.91
       },
       {
         "seq": 4,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:11.076687Z",
-        "visible_at": "2026-12-31T01:27:12.531236Z",
-        "visible_latency_ms": 1454.55
+        "request_start_at": "2026-12-31T02:01:12.235362Z",
+        "commit_at": "2026-12-31T02:01:12.253081Z",
+        "visible_at": "2026-12-31T02:01:13.033577Z",
+        "visible": true,
+        "visible_latency_ms": 798.22
       },
       {
         "seq": 5,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:12.560066Z",
-        "visible_at": "2026-12-31T01:27:14.001728Z",
-        "visible_latency_ms": 1441.66
+        "request_start_at": "2026-12-31T02:01:13.033601Z",
+        "commit_at": "2026-12-31T02:01:13.051471Z",
+        "visible_at": "2026-12-31T02:01:13.815049Z",
+        "visible": true,
+        "visible_latency_ms": 781.45
       },
       {
         "seq": 6,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:14.071976Z",
-        "visible_at": "2026-12-31T01:27:15.48415Z",
-        "visible_latency_ms": 1412.17
+        "request_start_at": "2026-12-31T02:01:13.81506Z",
+        "commit_at": "2026-12-31T02:01:13.832806Z",
+        "visible_at": "2026-12-31T02:01:14.641911Z",
+        "visible": true,
+        "visible_latency_ms": 826.85
       },
       {
         "seq": 7,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:15.512491Z",
-        "visible_at": "2026-12-31T01:27:16.908734Z",
-        "visible_latency_ms": 1396.24
+        "request_start_at": "2026-12-31T02:01:14.641926Z",
+        "commit_at": "2026-12-31T02:01:14.659624Z",
+        "visible_at": "2026-12-31T02:01:15.44625Z",
+        "visible": true,
+        "visible_latency_ms": 804.32
       },
       {
         "seq": 8,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:16.94663Z",
-        "visible_at": "2026-12-31T01:27:18.294497Z",
-        "visible_latency_ms": 1347.87
+        "request_start_at": "2026-12-31T02:01:15.446261Z",
+        "commit_at": "2026-12-31T02:01:15.463866Z",
+        "visible_at": "2026-12-31T02:01:16.273054Z",
+        "visible": true,
+        "visible_latency_ms": 826.79
       },
       {
         "seq": 9,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:18.325895Z",
-        "visible_at": "2026-12-31T01:27:19.593497Z",
-        "visible_latency_ms": 1267.6
+        "request_start_at": "2026-12-31T02:01:16.273071Z",
+        "commit_at": "2026-12-31T02:01:16.292805Z",
+        "visible_at": "2026-12-31T02:01:17.069849Z",
+        "visible": true,
+        "visible_latency_ms": 796.78
       },
       {
         "seq": 10,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:19.620453Z",
-        "visible_at": "2026-12-31T01:27:20.839618Z",
-        "visible_latency_ms": 1219.17
+        "request_start_at": "2026-12-31T02:01:17.069861Z",
+        "commit_at": "2026-12-31T02:01:17.087532Z",
+        "visible_at": "2026-12-31T02:01:17.853272Z",
+        "visible": true,
+        "visible_latency_ms": 783.41
       },
       {
         "seq": 11,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:20.86644Z",
-        "visible_at": "2026-12-31T01:27:21.895734Z",
-        "visible_latency_ms": 1029.29
+        "request_start_at": "2026-12-31T02:01:17.853285Z",
+        "commit_at": "2026-12-31T02:01:17.870914Z",
+        "visible_at": "2026-12-31T02:01:18.699893Z",
+        "visible": true,
+        "visible_latency_ms": 846.61
       },
       {
         "seq": 12,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:21.940454Z",
-        "visible_at": "2026-12-31T01:27:23.121668Z",
-        "visible_latency_ms": 1181.21
+        "request_start_at": "2026-12-31T02:01:18.699912Z",
+        "commit_at": "2026-12-31T02:01:18.717624Z",
+        "visible_at": "2026-12-31T02:01:19.481876Z",
+        "visible": true,
+        "visible_latency_ms": 781.96
       },
       {
         "seq": 13,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:23.145468Z",
-        "visible_at": "2026-12-31T01:27:24.519712Z",
-        "visible_latency_ms": 1374.24
+        "request_start_at": "2026-12-31T02:01:19.481889Z",
+        "commit_at": "2026-12-31T02:01:19.499641Z",
+        "visible_at": "2026-12-31T02:01:20.323664Z",
+        "visible": true,
+        "visible_latency_ms": 841.78
       },
       {
         "seq": 14,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:24.571193Z",
-        "visible_at": "2026-12-31T01:27:25.71826Z",
-        "visible_latency_ms": 1147.07
+        "request_start_at": "2026-12-31T02:01:20.323676Z",
+        "commit_at": "2026-12-31T02:01:20.344251Z",
+        "visible_at": "2026-12-31T02:01:21.116301Z",
+        "visible": true,
+        "visible_latency_ms": 792.63
       },
       {
         "seq": 15,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:25.737358Z",
-        "visible_at": "2026-12-31T01:27:26.580625Z",
-        "visible_latency_ms": 843.27
+        "request_start_at": "2026-12-31T02:01:21.116316Z",
+        "commit_at": "2026-12-31T02:01:21.133526Z",
+        "visible_at": "2026-12-31T02:01:21.905364Z",
+        "visible": true,
+        "visible_latency_ms": 789.05
       },
       {
         "seq": 16,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:26.600268Z",
-        "visible_at": "2026-12-31T01:27:27.642682Z",
-        "visible_latency_ms": 1042.41
+        "request_start_at": "2026-12-31T02:01:21.905376Z",
+        "commit_at": "2026-12-31T02:01:21.923377Z",
+        "visible_at": "2026-12-31T02:01:22.728891Z",
+        "visible": true,
+        "visible_latency_ms": 823.52
       },
       {
         "seq": 17,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:27.661675Z",
-        "visible_at": "2026-12-31T01:27:28.536021Z",
-        "visible_latency_ms": 874.35
+        "request_start_at": "2026-12-31T02:01:22.728902Z",
+        "commit_at": "2026-12-31T02:01:22.745972Z",
+        "visible_at": "2026-12-31T02:01:23.511799Z",
+        "visible": true,
+        "visible_latency_ms": 782.9
       },
       {
         "seq": 18,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:28.553839Z",
-        "visible_at": "2026-12-31T01:27:29.380195Z",
-        "visible_latency_ms": 826.36
+        "request_start_at": "2026-12-31T02:01:23.511811Z",
+        "commit_at": "2026-12-31T02:01:23.529653Z",
+        "visible_at": "2026-12-31T02:01:24.331179Z",
+        "visible": true,
+        "visible_latency_ms": 819.37
       },
       {
         "seq": 19,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:29.399023Z",
-        "visible_at": "2026-12-31T01:27:30.236267Z",
-        "visible_latency_ms": 837.24
+        "request_start_at": "2026-12-31T02:01:24.331202Z",
+        "commit_at": "2026-12-31T02:01:24.348714Z",
+        "visible_at": "2026-12-31T02:01:25.130296Z",
+        "visible": true,
+        "visible_latency_ms": 799.09
       },
       {
         "seq": 20,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:30.254677Z",
-        "visible_at": "2026-12-31T01:27:31.072272Z",
-        "visible_latency_ms": 817.6
+        "request_start_at": "2026-12-31T02:01:25.13031Z",
+        "commit_at": "2026-12-31T02:01:25.147749Z",
+        "visible_at": "2026-12-31T02:01:25.919338Z",
+        "visible": true,
+        "visible_latency_ms": 789.03
       },
       {
         "seq": 21,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:31.091656Z",
-        "visible_at": "2026-12-31T01:27:31.876498Z",
-        "visible_latency_ms": 784.84
+        "request_start_at": "2026-12-31T02:01:25.919353Z",
+        "commit_at": "2026-12-31T02:01:25.936916Z",
+        "visible_at": "2026-12-31T02:01:26.75219Z",
+        "visible": true,
+        "visible_latency_ms": 832.84
       },
       {
         "seq": 22,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:31.89418Z",
-        "visible_at": "2026-12-31T01:27:32.664114Z",
-        "visible_latency_ms": 769.93
+        "request_start_at": "2026-12-31T02:01:26.752201Z",
+        "commit_at": "2026-12-31T02:01:26.769546Z",
+        "visible_at": "2026-12-31T02:01:27.536152Z",
+        "visible": true,
+        "visible_latency_ms": 783.95
       },
       {
         "seq": 23,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:32.681798Z",
-        "visible_at": "2026-12-31T01:27:33.471662Z",
-        "visible_latency_ms": 789.86
+        "request_start_at": "2026-12-31T02:01:27.536163Z",
+        "commit_at": "2026-12-31T02:01:27.553994Z",
+        "visible_at": "2026-12-31T02:01:28.356654Z",
+        "visible": true,
+        "visible_latency_ms": 820.49
       },
       {
         "seq": 24,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:33.488672Z",
-        "visible_at": "2026-12-31T01:27:34.254146Z",
-        "visible_latency_ms": 765.47
+        "request_start_at": "2026-12-31T02:01:28.356667Z",
+        "commit_at": "2026-12-31T02:01:28.373916Z",
+        "visible_at": "2026-12-31T02:01:29.142713Z",
+        "visible": true,
+        "visible_latency_ms": 786.05
       },
       {
         "seq": 25,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:34.271457Z",
-        "visible_at": "2026-12-31T01:27:35.041762Z",
-        "visible_latency_ms": 770.31
+        "request_start_at": "2026-12-31T02:01:29.142725Z",
+        "commit_at": "2026-12-31T02:01:29.159851Z",
+        "visible_at": "2026-12-31T02:01:29.924836Z",
+        "visible": true,
+        "visible_latency_ms": 782.11
       },
       {
         "seq": 26,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:35.059252Z",
-        "visible_at": "2026-12-31T01:27:35.816697Z",
-        "visible_latency_ms": 757.45
+        "request_start_at": "2026-12-31T02:01:29.92486Z",
+        "commit_at": "2026-12-31T02:01:29.94213Z",
+        "visible_at": "2026-12-31T02:01:30.764651Z",
+        "visible": true,
+        "visible_latency_ms": 839.79
       },
       {
         "seq": 27,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:35.837473Z",
-        "visible_at": "2026-12-31T01:27:36.605848Z",
-        "visible_latency_ms": 768.38
+        "request_start_at": "2026-12-31T02:01:30.764662Z",
+        "commit_at": "2026-12-31T02:01:30.781789Z",
+        "visible_at": "2026-12-31T02:01:31.554222Z",
+        "visible": true,
+        "visible_latency_ms": 789.56
       },
       {
         "seq": 28,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:36.623337Z",
-        "visible_at": "2026-12-31T01:27:37.431608Z",
-        "visible_latency_ms": 808.27
+        "request_start_at": "2026-12-31T02:01:31.554237Z",
+        "commit_at": "2026-12-31T02:01:31.572757Z",
+        "visible_at": "2026-12-31T02:01:32.385975Z",
+        "visible": true,
+        "visible_latency_ms": 831.74
       },
       {
         "seq": 29,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:37.449017Z",
-        "visible_at": "2026-12-31T01:27:38.207726Z",
-        "visible_latency_ms": 758.71
+        "request_start_at": "2026-12-31T02:01:32.385986Z",
+        "commit_at": "2026-12-31T02:01:32.403315Z",
+        "visible_at": "2026-12-31T02:01:33.179226Z",
+        "visible": true,
+        "visible_latency_ms": 793.24
       },
       {
         "seq": 30,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:38.225171Z",
-        "visible_at": "2026-12-31T01:27:39.034408Z",
-        "visible_latency_ms": 809.24
+        "request_start_at": "2026-12-31T02:01:33.179239Z",
+        "commit_at": "2026-12-31T02:01:33.196675Z",
+        "visible_at": "2026-12-31T02:01:33.964813Z",
+        "visible": true,
+        "visible_latency_ms": 785.57
       },
       {
         "seq": 31,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:39.051923Z",
-        "visible_at": "2026-12-31T01:27:39.825685Z",
-        "visible_latency_ms": 773.76
+        "request_start_at": "2026-12-31T02:01:33.964825Z",
+        "commit_at": "2026-12-31T02:01:33.982476Z",
+        "visible_at": "2026-12-31T02:01:34.795476Z",
+        "visible": true,
+        "visible_latency_ms": 830.65
       },
       {
         "seq": 32,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:39.843061Z",
-        "visible_at": "2026-12-31T01:27:40.604566Z",
-        "visible_latency_ms": 761.51
+        "request_start_at": "2026-12-31T02:01:34.795487Z",
+        "commit_at": "2026-12-31T02:01:34.813174Z",
+        "visible_at": "2026-12-31T02:01:35.596355Z",
+        "visible": true,
+        "visible_latency_ms": 800.87
       },
       {
         "seq": 33,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:40.621635Z",
-        "visible_at": "2026-12-31T01:27:41.414073Z",
-        "visible_latency_ms": 792.44
+        "request_start_at": "2026-12-31T02:01:35.59638Z",
+        "commit_at": "2026-12-31T02:01:35.614024Z",
+        "visible_at": "2026-12-31T02:01:36.430705Z",
+        "visible": true,
+        "visible_latency_ms": 834.33
       },
       {
         "seq": 34,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:41.431799Z",
-        "visible_at": "2026-12-31T01:27:42.215386Z",
-        "visible_latency_ms": 783.59
+        "request_start_at": "2026-12-31T02:01:36.430722Z",
+        "commit_at": "2026-12-31T02:01:36.448874Z",
+        "visible_at": "2026-12-31T02:01:37.220297Z",
+        "visible": true,
+        "visible_latency_ms": 789.58
       },
       {
         "seq": 35,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:42.23322Z",
-        "visible_at": "2026-12-31T01:27:43.037081Z",
-        "visible_latency_ms": 803.86
+        "request_start_at": "2026-12-31T02:01:37.22031Z",
+        "commit_at": "2026-12-31T02:01:37.237708Z",
+        "visible_at": "2026-12-31T02:01:38.006161Z",
+        "visible": true,
+        "visible_latency_ms": 785.85
       },
       {
         "seq": 36,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:43.054728Z",
-        "visible_at": "2026-12-31T01:27:43.821549Z",
-        "visible_latency_ms": 766.82
+        "request_start_at": "2026-12-31T02:01:38.006182Z",
+        "commit_at": "2026-12-31T02:01:38.023347Z",
+        "visible_at": "2026-12-31T02:01:38.834002Z",
+        "visible": true,
+        "visible_latency_ms": 827.82
       },
       {
         "seq": 37,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:43.839072Z",
-        "visible_at": "2026-12-31T01:27:44.60324Z",
-        "visible_latency_ms": 764.17
+        "request_start_at": "2026-12-31T02:01:38.834015Z",
+        "commit_at": "2026-12-31T02:01:38.851107Z",
+        "visible_at": "2026-12-31T02:01:39.618396Z",
+        "visible": true,
+        "visible_latency_ms": 784.38
       },
       {
         "seq": 38,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:44.620639Z",
-        "visible_at": "2026-12-31T01:27:45.419896Z",
-        "visible_latency_ms": 799.26
+        "request_start_at": "2026-12-31T02:01:39.618408Z",
+        "commit_at": "2026-12-31T02:01:39.636065Z",
+        "visible_at": "2026-12-31T02:01:40.45936Z",
+        "visible": true,
+        "visible_latency_ms": 840.95
       },
       {
         "seq": 39,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:45.440186Z",
-        "visible_at": "2026-12-31T01:27:46.209724Z",
-        "visible_latency_ms": 769.54
+        "request_start_at": "2026-12-31T02:01:40.459373Z",
+        "commit_at": "2026-12-31T02:01:40.480246Z",
+        "visible_at": "2026-12-31T02:01:41.247808Z",
+        "visible": true,
+        "visible_latency_ms": 788.44
       },
       {
         "seq": 40,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:46.227104Z",
-        "visible_at": "2026-12-31T01:27:47.08949Z",
-        "visible_latency_ms": 862.39
+        "request_start_at": "2026-12-31T02:01:41.247827Z",
+        "commit_at": "2026-12-31T02:01:41.264932Z",
+        "visible_at": "2026-12-31T02:01:42.041319Z",
+        "visible": true,
+        "visible_latency_ms": 793.49
       },
       {
         "seq": 41,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:47.107114Z",
-        "visible_at": "2026-12-31T01:27:47.879314Z",
-        "visible_latency_ms": 772.2
+        "request_start_at": "2026-12-31T02:01:42.04133Z",
+        "commit_at": "2026-12-31T02:01:42.058177Z",
+        "visible_at": "2026-12-31T02:01:43.129616Z",
+        "visible": true,
+        "visible_latency_ms": 1088.29
       },
       {
         "seq": 42,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:47.89716Z",
-        "visible_at": "2026-12-31T01:27:48.662288Z",
-        "visible_latency_ms": 765.13
+        "request_start_at": "2026-12-31T02:01:43.129628Z",
+        "commit_at": "2026-12-31T02:01:43.147481Z",
+        "visible_at": "2026-12-31T02:01:44.01978Z",
+        "visible": true,
+        "visible_latency_ms": 890.15
       },
       {
         "seq": 43,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:48.679711Z",
-        "visible_at": "2026-12-31T01:27:49.580226Z",
-        "visible_latency_ms": 900.52
+        "request_start_at": "2026-12-31T02:01:44.019793Z",
+        "commit_at": "2026-12-31T02:01:44.038318Z",
+        "visible_at": "2026-12-31T02:01:44.889594Z",
+        "visible": true,
+        "visible_latency_ms": 869.8
       },
       {
         "seq": 44,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:49.600879Z",
-        "visible_at": "2026-12-31T01:27:50.441867Z",
-        "visible_latency_ms": 840.99
+        "request_start_at": "2026-12-31T02:01:44.889605Z",
+        "commit_at": "2026-12-31T02:01:44.909564Z",
+        "visible_at": "2026-12-31T02:01:45.753047Z",
+        "visible": true,
+        "visible_latency_ms": 863.44
       },
       {
         "seq": 45,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:50.463461Z",
-        "visible_at": "2026-12-31T01:27:51.575524Z",
-        "visible_latency_ms": 1112.06
+        "request_start_at": "2026-12-31T02:01:45.753061Z",
+        "commit_at": "2026-12-31T02:01:45.771866Z",
+        "visible_at": "2026-12-31T02:01:46.621946Z",
+        "visible": true,
+        "visible_latency_ms": 868.89
       },
       {
         "seq": 46,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:51.610762Z",
-        "visible_at": "2026-12-31T01:27:52.693577Z",
-        "visible_latency_ms": 1082.82
+        "request_start_at": "2026-12-31T02:01:46.621965Z",
+        "commit_at": "2026-12-31T02:01:46.641913Z",
+        "visible_at": "2026-12-31T02:01:47.522112Z",
+        "visible": true,
+        "visible_latency_ms": 900.15
       },
       {
         "seq": 47,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:52.718087Z",
-        "visible_at": "2026-12-31T01:27:53.927243Z",
-        "visible_latency_ms": 1209.16
+        "request_start_at": "2026-12-31T02:01:47.522126Z",
+        "commit_at": "2026-12-31T02:01:47.542615Z",
+        "visible_at": "2026-12-31T02:01:48.430487Z",
+        "visible": true,
+        "visible_latency_ms": 908.36
       },
       {
         "seq": 48,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:53.954329Z",
-        "visible_at": "2026-12-31T01:27:55.245762Z",
-        "visible_latency_ms": 1291.43
+        "request_start_at": "2026-12-31T02:01:48.430506Z",
+        "commit_at": "2026-12-31T02:01:48.448656Z",
+        "visible_at": "2026-12-31T02:01:49.269351Z",
+        "visible": true,
+        "visible_latency_ms": 838.85
       },
       {
         "seq": 49,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:55.269498Z",
-        "visible_at": "2026-12-31T01:27:56.455574Z",
-        "visible_latency_ms": 1186.08
+        "request_start_at": "2026-12-31T02:01:49.269368Z",
+        "commit_at": "2026-12-31T02:01:49.28787Z",
+        "visible_at": "2026-12-31T02:01:50.081418Z",
+        "visible": true,
+        "visible_latency_ms": 812.05
       },
       {
         "seq": 50,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:56.496558Z",
-        "visible_at": "2026-12-31T01:27:57.678212Z",
-        "visible_latency_ms": 1181.65
+        "request_start_at": "2026-12-31T02:01:50.081484Z",
+        "commit_at": "2026-12-31T02:01:50.099376Z",
+        "visible_at": "2026-12-31T02:01:50.944607Z",
+        "visible": true,
+        "visible_latency_ms": 863.12
       },
       {
         "seq": 51,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:27:57.706469Z",
-        "visible_at": "2026-12-31T01:27:58.90435Z",
-        "visible_latency_ms": 1197.88
+        "request_start_at": "2026-12-31T02:01:50.94462Z",
+        "commit_at": "2026-12-31T02:01:50.963262Z",
+        "visible_at": "2026-12-31T02:01:51.770614Z",
+        "visible": true,
+        "visible_latency_ms": 825.99
       },
       {
         "seq": 52,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:27:58.954677Z",
-        "visible_at": "2026-12-31T01:28:00.04671Z",
-        "visible_latency_ms": 1092.03
+        "request_start_at": "2026-12-31T02:01:51.770638Z",
+        "commit_at": "2026-12-31T02:01:51.791067Z",
+        "visible_at": "2026-12-31T02:01:52.71152Z",
+        "visible": true,
+        "visible_latency_ms": 940.88
       },
       {
         "seq": 53,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:00.074611Z",
-        "visible_at": "2026-12-31T01:28:01.489988Z",
-        "visible_latency_ms": 1415.38
+        "request_start_at": "2026-12-31T02:01:52.711532Z",
+        "commit_at": "2026-12-31T02:01:52.731016Z",
+        "visible_at": "2026-12-31T02:01:53.589822Z",
+        "visible": true,
+        "visible_latency_ms": 878.29
       },
       {
         "seq": 54,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:01.543203Z",
-        "visible_at": "2026-12-31T01:28:02.696231Z",
-        "visible_latency_ms": 1153.03
+        "request_start_at": "2026-12-31T02:01:53.589838Z",
+        "commit_at": "2026-12-31T02:01:53.608826Z",
+        "visible_at": "2026-12-31T02:01:54.473203Z",
+        "visible": true,
+        "visible_latency_ms": 883.37
       },
       {
         "seq": 55,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:02.726914Z",
-        "visible_at": "2026-12-31T01:28:03.864713Z",
-        "visible_latency_ms": 1137.8
+        "request_start_at": "2026-12-31T02:01:54.473229Z",
+        "commit_at": "2026-12-31T02:01:54.492411Z",
+        "visible_at": "2026-12-31T02:01:55.293462Z",
+        "visible": true,
+        "visible_latency_ms": 820.23
       },
       {
         "seq": 56,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:03.88478Z",
-        "visible_at": "2026-12-31T01:28:04.94262Z",
-        "visible_latency_ms": 1057.84
+        "request_start_at": "2026-12-31T02:01:55.293475Z",
+        "commit_at": "2026-12-31T02:01:55.311945Z",
+        "visible_at": "2026-12-31T02:01:56.117435Z",
+        "visible": true,
+        "visible_latency_ms": 823.96
       },
       {
         "seq": 57,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:04.969704Z",
-        "visible_at": "2026-12-31T01:28:05.952241Z",
-        "visible_latency_ms": 982.54
+        "request_start_at": "2026-12-31T02:01:56.117447Z",
+        "commit_at": "2026-12-31T02:01:56.135915Z",
+        "visible_at": "2026-12-31T02:01:57.166725Z",
+        "visible": true,
+        "visible_latency_ms": 1049.28
       },
       {
         "seq": 58,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:05.972917Z",
-        "visible_at": "2026-12-31T01:28:06.902929Z",
-        "visible_latency_ms": 930.01
+        "request_start_at": "2026-12-31T02:01:57.166741Z",
+        "commit_at": "2026-12-31T02:01:57.185907Z",
+        "visible_at": "2026-12-31T02:01:58.081905Z",
+        "visible": true,
+        "visible_latency_ms": 915.16
       },
       {
         "seq": 59,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:06.925246Z",
-        "visible_at": "2026-12-31T01:28:07.794485Z",
-        "visible_latency_ms": 869.24
+        "request_start_at": "2026-12-31T02:01:58.08192Z",
+        "commit_at": "2026-12-31T02:01:58.100382Z",
+        "visible_at": "2026-12-31T02:01:59.016848Z",
+        "visible": true,
+        "visible_latency_ms": 934.93
       },
       {
         "seq": 60,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:07.813712Z",
-        "visible_at": "2026-12-31T01:28:08.721749Z",
-        "visible_latency_ms": 908.04
+        "request_start_at": "2026-12-31T02:01:59.01686Z",
+        "commit_at": "2026-12-31T02:01:59.035027Z",
+        "visible_at": "2026-12-31T02:01:59.890892Z",
+        "visible": true,
+        "visible_latency_ms": 874.03
       },
       {
         "seq": 61,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:08.744094Z",
-        "visible_at": "2026-12-31T01:28:09.713051Z",
-        "visible_latency_ms": 968.96
+        "request_start_at": "2026-12-31T02:01:59.890902Z",
+        "commit_at": "2026-12-31T02:01:59.909198Z",
+        "visible_at": "2026-12-31T02:02:00.901181Z",
+        "visible": true,
+        "visible_latency_ms": 1010.28
       },
       {
         "seq": 62,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:09.731828Z",
-        "visible_at": "2026-12-31T01:28:10.515278Z",
-        "visible_latency_ms": 783.45
+        "request_start_at": "2026-12-31T02:02:00.901197Z",
+        "commit_at": "2026-12-31T02:02:00.919183Z",
+        "visible_at": "2026-12-31T02:02:01.779374Z",
+        "visible": true,
+        "visible_latency_ms": 878.18
       },
       {
         "seq": 63,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:10.532664Z",
-        "visible_at": "2026-12-31T01:28:11.313233Z",
-        "visible_latency_ms": 780.57
+        "request_start_at": "2026-12-31T02:02:01.779385Z",
+        "commit_at": "2026-12-31T02:02:01.797446Z",
+        "visible_at": "2026-12-31T02:02:02.856604Z",
+        "visible": true,
+        "visible_latency_ms": 1077.22
       },
       {
         "seq": 64,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:11.33132Z",
-        "visible_at": "2026-12-31T01:28:12.094133Z",
-        "visible_latency_ms": 762.81
+        "request_start_at": "2026-12-31T02:02:02.856631Z",
+        "commit_at": "2026-12-31T02:02:02.874462Z",
+        "visible_at": "2026-12-31T02:02:03.646502Z",
+        "visible": true,
+        "visible_latency_ms": 789.87
       },
       {
         "seq": 65,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:12.111632Z",
-        "visible_at": "2026-12-31T01:28:12.877028Z",
-        "visible_latency_ms": 765.4
+        "request_start_at": "2026-12-31T02:02:03.646515Z",
+        "commit_at": "2026-12-31T02:02:03.665031Z",
+        "visible_at": "2026-12-31T02:02:04.553192Z",
+        "visible": true,
+        "visible_latency_ms": 906.68
       },
       {
         "seq": 66,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:12.894696Z",
-        "visible_at": "2026-12-31T01:28:13.683473Z",
-        "visible_latency_ms": 788.78
+        "request_start_at": "2026-12-31T02:02:04.553205Z",
+        "commit_at": "2026-12-31T02:02:04.571868Z",
+        "visible_at": "2026-12-31T02:02:05.364437Z",
+        "visible": true,
+        "visible_latency_ms": 811.23
       },
       {
         "seq": 67,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:13.700664Z",
-        "visible_at": "2026-12-31T01:28:14.457737Z",
-        "visible_latency_ms": 757.07
+        "request_start_at": "2026-12-31T02:02:05.364449Z",
+        "commit_at": "2026-12-31T02:02:05.382609Z",
+        "visible_at": "2026-12-31T02:02:06.209297Z",
+        "visible": true,
+        "visible_latency_ms": 844.85
       },
       {
         "seq": 68,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:14.475387Z",
-        "visible_at": "2026-12-31T01:28:15.265483Z",
-        "visible_latency_ms": 790.1
+        "request_start_at": "2026-12-31T02:02:06.209309Z",
+        "commit_at": "2026-12-31T02:02:06.229577Z",
+        "visible_at": "2026-12-31T02:02:07.125334Z",
+        "visible": true,
+        "visible_latency_ms": 916.03
       },
       {
         "seq": 69,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:15.282987Z",
-        "visible_at": "2026-12-31T01:28:16.026074Z",
-        "visible_latency_ms": 743.09
+        "request_start_at": "2026-12-31T02:02:07.125347Z",
+        "commit_at": "2026-12-31T02:02:07.144848Z",
+        "visible_at": "2026-12-31T02:02:08.125199Z",
+        "visible": true,
+        "visible_latency_ms": 999.85
       },
       {
         "seq": 70,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:16.043492Z",
-        "visible_at": "2026-12-31T01:28:16.795147Z",
-        "visible_latency_ms": 751.66
+        "request_start_at": "2026-12-31T02:02:08.125216Z",
+        "commit_at": "2026-12-31T02:02:08.146571Z",
+        "visible_at": "2026-12-31T02:02:09.269246Z",
+        "visible": true,
+        "visible_latency_ms": 1144.03
       },
       {
         "seq": 71,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:16.812495Z",
-        "visible_at": "2026-12-31T01:28:17.606554Z",
-        "visible_latency_ms": 794.06
+        "request_start_at": "2026-12-31T02:02:09.269268Z",
+        "commit_at": "2026-12-31T02:02:09.29201Z",
+        "visible_at": "2026-12-31T02:02:10.609141Z",
+        "visible": true,
+        "visible_latency_ms": 1339.87
       },
       {
         "seq": 72,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:17.624605Z",
-        "visible_at": "2026-12-31T01:28:18.3779Z",
-        "visible_latency_ms": 753.3
+        "request_start_at": "2026-12-31T02:02:10.609156Z",
+        "commit_at": "2026-12-31T02:02:10.633314Z",
+        "visible_at": "2026-12-31T02:02:11.875313Z",
+        "visible": true,
+        "visible_latency_ms": 1266.16
       },
       {
         "seq": 73,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:18.396739Z",
-        "visible_at": "2026-12-31T01:28:19.183981Z",
-        "visible_latency_ms": 787.24
+        "request_start_at": "2026-12-31T02:02:11.87533Z",
+        "commit_at": "2026-12-31T02:02:11.900904Z",
+        "visible_at": "2026-12-31T02:02:13.310574Z",
+        "visible": true,
+        "visible_latency_ms": 1435.24
       },
       {
         "seq": 74,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:19.201138Z",
-        "visible_at": "2026-12-31T01:28:19.956327Z",
-        "visible_latency_ms": 755.19
+        "request_start_at": "2026-12-31T02:02:13.31059Z",
+        "commit_at": "2026-12-31T02:02:13.334177Z",
+        "visible_at": "2026-12-31T02:02:14.55113Z",
+        "visible": true,
+        "visible_latency_ms": 1240.54
       },
       {
         "seq": 75,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:19.974021Z",
-        "visible_at": "2026-12-31T01:28:20.721176Z",
-        "visible_latency_ms": 747.16
+        "request_start_at": "2026-12-31T02:02:14.551145Z",
+        "commit_at": "2026-12-31T02:02:14.5769Z",
+        "visible_at": "2026-12-31T02:02:15.864826Z",
+        "visible": true,
+        "visible_latency_ms": 1313.68
       },
       {
         "seq": 76,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:20.73912Z",
-        "visible_at": "2026-12-31T01:28:21.526962Z",
-        "visible_latency_ms": 787.84
+        "request_start_at": "2026-12-31T02:02:15.864838Z",
+        "commit_at": "2026-12-31T02:02:15.888374Z",
+        "visible_at": "2026-12-31T02:02:16.958088Z",
+        "visible": true,
+        "visible_latency_ms": 1093.25
       },
       {
         "seq": 77,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:21.544872Z",
-        "visible_at": "2026-12-31T01:28:22.30018Z",
-        "visible_latency_ms": 755.31
+        "request_start_at": "2026-12-31T02:02:16.9581Z",
+        "commit_at": "2026-12-31T02:02:16.98463Z",
+        "visible_at": "2026-12-31T02:02:18.075974Z",
+        "visible": true,
+        "visible_latency_ms": 1117.87
       },
       {
         "seq": 78,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:22.317772Z",
-        "visible_at": "2026-12-31T01:28:23.120575Z",
-        "visible_latency_ms": 802.8
+        "request_start_at": "2026-12-31T02:02:18.075987Z",
+        "commit_at": "2026-12-31T02:02:18.096361Z",
+        "visible_at": "2026-12-31T02:02:19.042425Z",
+        "visible": true,
+        "visible_latency_ms": 966.44
       },
       {
         "seq": 79,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:23.138246Z",
-        "visible_at": "2026-12-31T01:28:23.888704Z",
-        "visible_latency_ms": 750.46
+        "request_start_at": "2026-12-31T02:02:19.042456Z",
+        "commit_at": "2026-12-31T02:02:19.060306Z",
+        "visible_at": "2026-12-31T02:02:19.848926Z",
+        "visible": true,
+        "visible_latency_ms": 806.47
       },
       {
         "seq": 80,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:23.907079Z",
-        "visible_at": "2026-12-31T01:28:24.904001Z",
-        "visible_latency_ms": 996.92
+        "request_start_at": "2026-12-31T02:02:19.848939Z",
+        "commit_at": "2026-12-31T02:02:19.867283Z",
+        "visible_at": "2026-12-31T02:02:20.761674Z",
+        "visible": true,
+        "visible_latency_ms": 912.74
       },
       {
         "seq": 81,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:24.928539Z",
-        "visible_at": "2026-12-31T01:28:25.720409Z",
-        "visible_latency_ms": 791.87
+        "request_start_at": "2026-12-31T02:02:20.761686Z",
+        "commit_at": "2026-12-31T02:02:20.780274Z",
+        "visible_at": "2026-12-31T02:02:21.568582Z",
+        "visible": true,
+        "visible_latency_ms": 806.9
       },
       {
         "seq": 82,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:25.737732Z",
-        "visible_at": "2026-12-31T01:28:26.482851Z",
-        "visible_latency_ms": 745.12
+        "request_start_at": "2026-12-31T02:02:21.5686Z",
+        "commit_at": "2026-12-31T02:02:21.588169Z",
+        "visible_at": "2026-12-31T02:02:22.406966Z",
+        "visible": true,
+        "visible_latency_ms": 838.37
       },
       {
         "seq": 83,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:26.500456Z",
-        "visible_at": "2026-12-31T01:28:27.293813Z",
-        "visible_latency_ms": 793.36
+        "request_start_at": "2026-12-31T02:02:22.40698Z",
+        "commit_at": "2026-12-31T02:02:22.428676Z",
+        "visible_at": "2026-12-31T02:02:23.265644Z",
+        "visible": true,
+        "visible_latency_ms": 858.66
       },
       {
         "seq": 84,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:27.312014Z",
-        "visible_at": "2026-12-31T01:28:28.067689Z",
-        "visible_latency_ms": 755.68
+        "request_start_at": "2026-12-31T02:02:23.265656Z",
+        "commit_at": "2026-12-31T02:02:23.283461Z",
+        "visible_at": "2026-12-31T02:02:24.212006Z",
+        "visible": true,
+        "visible_latency_ms": 946.35
       },
       {
         "seq": 85,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:28.085303Z",
-        "visible_at": "2026-12-31T01:28:28.837518Z",
-        "visible_latency_ms": 752.22
+        "request_start_at": "2026-12-31T02:02:24.212023Z",
+        "commit_at": "2026-12-31T02:02:24.23153Z",
+        "visible_at": "2026-12-31T02:02:25.25637Z",
+        "visible": true,
+        "visible_latency_ms": 1044.35
       },
       {
         "seq": 86,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:28.854844Z",
-        "visible_at": "2026-12-31T01:28:29.636499Z",
-        "visible_latency_ms": 781.66
+        "request_start_at": "2026-12-31T02:02:25.256385Z",
+        "commit_at": "2026-12-31T02:02:25.276885Z",
+        "visible_at": "2026-12-31T02:02:26.199673Z",
+        "visible": true,
+        "visible_latency_ms": 943.29
       },
       {
         "seq": 87,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:29.654037Z",
-        "visible_at": "2026-12-31T01:28:30.414433Z",
-        "visible_latency_ms": 760.4
+        "request_start_at": "2026-12-31T02:02:26.199686Z",
+        "commit_at": "2026-12-31T02:02:26.21895Z",
+        "visible_at": "2026-12-31T02:02:27.177907Z",
+        "visible": true,
+        "visible_latency_ms": 978.22
       },
       {
         "seq": 88,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:30.431823Z",
-        "visible_at": "2026-12-31T01:28:31.20894Z",
-        "visible_latency_ms": 777.12
+        "request_start_at": "2026-12-31T02:02:27.177919Z",
+        "commit_at": "2026-12-31T02:02:27.196825Z",
+        "visible_at": "2026-12-31T02:02:28.000636Z",
+        "visible": true,
+        "visible_latency_ms": 822.72
       },
       {
         "seq": 89,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:31.226787Z",
-        "visible_at": "2026-12-31T01:28:31.975333Z",
-        "visible_latency_ms": 748.55
+        "request_start_at": "2026-12-31T02:02:28.000648Z",
+        "commit_at": "2026-12-31T02:02:28.020593Z",
+        "visible_at": "2026-12-31T02:02:29.015173Z",
+        "visible": true,
+        "visible_latency_ms": 1014.53
       },
       {
         "seq": 90,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:31.998754Z",
-        "visible_at": "2026-12-31T01:28:32.758791Z",
-        "visible_latency_ms": 760.04
+        "request_start_at": "2026-12-31T02:02:29.015186Z",
+        "commit_at": "2026-12-31T02:02:29.059715Z",
+        "visible_at": "2026-12-31T02:02:29.906555Z",
+        "visible": true,
+        "visible_latency_ms": 891.37
       },
       {
         "seq": 91,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:32.777065Z",
-        "visible_at": "2026-12-31T01:28:33.557498Z",
-        "visible_latency_ms": 780.43
+        "request_start_at": "2026-12-31T02:02:29.906596Z",
+        "commit_at": "2026-12-31T02:02:29.924559Z",
+        "visible_at": "2026-12-31T02:02:30.779091Z",
+        "visible": true,
+        "visible_latency_ms": 872.5
       },
       {
         "seq": 92,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:33.575452Z",
-        "visible_at": "2026-12-31T01:28:34.325424Z",
-        "visible_latency_ms": 749.97
+        "request_start_at": "2026-12-31T02:02:30.779102Z",
+        "commit_at": "2026-12-31T02:02:30.797751Z",
+        "visible_at": "2026-12-31T02:02:31.647262Z",
+        "visible": true,
+        "visible_latency_ms": 868.16
       },
       {
         "seq": 93,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:34.342938Z",
-        "visible_at": "2026-12-31T01:28:35.139032Z",
-        "visible_latency_ms": 796.09
+        "request_start_at": "2026-12-31T02:02:31.647275Z",
+        "commit_at": "2026-12-31T02:02:31.665129Z",
+        "visible_at": "2026-12-31T02:02:32.443392Z",
+        "visible": true,
+        "visible_latency_ms": 796.12
       },
       {
         "seq": 94,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:35.156135Z",
-        "visible_at": "2026-12-31T01:28:35.904229Z",
-        "visible_latency_ms": 748.09
+        "request_start_at": "2026-12-31T02:02:32.443403Z",
+        "commit_at": "2026-12-31T02:02:32.461119Z",
+        "visible_at": "2026-12-31T02:02:33.329066Z",
+        "visible": true,
+        "visible_latency_ms": 885.66
       },
       {
         "seq": 95,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:35.92115Z",
-        "visible_at": "2026-12-31T01:28:36.67888Z",
-        "visible_latency_ms": 757.73
+        "request_start_at": "2026-12-31T02:02:33.329078Z",
+        "commit_at": "2026-12-31T02:02:33.347035Z",
+        "visible_at": "2026-12-31T02:02:34.132164Z",
+        "visible": true,
+        "visible_latency_ms": 803.09
       },
       {
         "seq": 96,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:36.69659Z",
-        "visible_at": "2026-12-31T01:28:37.494934Z",
-        "visible_latency_ms": 798.34
+        "request_start_at": "2026-12-31T02:02:34.132175Z",
+        "commit_at": "2026-12-31T02:02:34.149748Z",
+        "visible_at": "2026-12-31T02:02:34.991555Z",
+        "visible": true,
+        "visible_latency_ms": 859.38
       },
       {
         "seq": 97,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:37.512608Z",
-        "visible_at": "2026-12-31T01:28:38.26686Z",
-        "visible_latency_ms": 754.25
+        "request_start_at": "2026-12-31T02:02:34.991572Z",
+        "commit_at": "2026-12-31T02:02:35.00906Z",
+        "visible_at": "2026-12-31T02:02:35.78607Z",
+        "visible": true,
+        "visible_latency_ms": 794.5
       },
       {
         "seq": 98,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:38.285307Z",
-        "visible_at": "2026-12-31T01:28:39.073599Z",
-        "visible_latency_ms": 788.29
+        "request_start_at": "2026-12-31T02:02:35.786082Z",
+        "commit_at": "2026-12-31T02:02:35.803481Z",
+        "visible_at": "2026-12-31T02:02:36.560845Z",
+        "visible": true,
+        "visible_latency_ms": 774.76
       },
       {
         "seq": 99,
         "state": "in_development",
         "expected_projection": "in_progress",
-        "commit_at": "2026-12-31T01:28:39.090834Z",
-        "visible_at": "2026-12-31T01:28:39.837709Z",
-        "visible_latency_ms": 746.88
+        "request_start_at": "2026-12-31T02:02:36.560856Z",
+        "commit_at": "2026-12-31T02:02:36.578226Z",
+        "visible_at": "2026-12-31T02:02:37.379736Z",
+        "visible": true,
+        "visible_latency_ms": 818.88
       },
       {
         "seq": 100,
         "state": "done",
         "expected_projection": "done",
-        "commit_at": "2026-12-31T01:28:39.85506Z",
-        "visible_at": "2026-12-31T01:28:40.612585Z",
-        "visible_latency_ms": 757.53
+        "request_start_at": "2026-12-31T02:02:37.379747Z",
+        "commit_at": "2026-12-31T02:02:37.396871Z",
+        "visible_at": "2026-12-31T02:02:38.164534Z",
+        "visible": true,
+        "visible_latency_ms": 784.79
       }
     ]
   },
   "checks": {
+    "commit_to_visible_max_within_30s": true,
     "commit_to_visible_p95_within_30s": true,
-    "detail_list_p95_within_2s": true
+    "detail_p95_within_2s": true,
+    "list_p95_within_2s": true
   },
   "passed": true
 }

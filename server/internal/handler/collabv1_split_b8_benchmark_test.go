@@ -34,8 +34,10 @@ type splitB8StateChangeRecord struct {
 	Seq             int     `json:"seq"`
 	State           string  `json:"state"`
 	ExpectedProject string  `json:"expected_projection"`
+	RequestStartAt  string  `json:"request_start_at"`
 	CommitAt        string  `json:"commit_at"`
 	VisibleAt       string  `json:"visible_at"`
+	Visible         bool    `json:"visible"`
 	VisibleLatency  float64 `json:"visible_latency_ms"`
 }
 
@@ -215,18 +217,22 @@ func TestCollabSplitB8LoadBenchmark(t *testing.T) {
 			"database": "PostgreSQL 16 (isolated test database)",
 		},
 		Workload: map[string]any{
-			"stories":             storyTotal,
-			"concurrency":         concurrency,
-			"detail_requests":     detailRequests,
-			"list_requests":       listRequests,
-			"state_changes":       stateChangeTotal,
-			"detail_endpoint":     "GET /api/collab/v1/stories/{id}",
-			"list_endpoint":       "GET /api/collab/v1/stories?epic={epicID}&limit=100",
-			"projection_endpoint": "GET /api/collab/v1/split/trace?kind=requirement&id={requirementID}&limit=1",
+			"stories":                    storyTotal,
+			"concurrency":                concurrency,
+			"detail_requests":            detailRequests,
+			"list_requests":              listRequests,
+			"state_changes":              stateChangeTotal,
+			"detail_endpoint":            "GET /api/collab/v1/stories/{id}",
+			"list_endpoint":              "GET /api/collab/v1/stories?epic={epicID}&limit=100",
+			"projection_endpoint":        "GET /api/collab/v1/split/trace?kind=requirement&id={requirementID}&limit=1",
+			"commit_time_basis":          "request_start_upper_bound",
+			"visible_latency_definition": "visible_at - request_start_at (conservative upper bound on commit-to-visible latency)",
 		},
 		Thresholds: map[string]float64{
-			"detail_list_p95_ms":       2000,
+			"detail_p95_ms":            2000,
+			"list_p95_ms":              2000,
 			"commit_to_visible_p95_ms": 30000,
+			"commit_to_visible_max_ms": 30000,
 		},
 		Checks: map[string]bool{},
 	}
@@ -239,6 +245,7 @@ func TestCollabSplitB8LoadBenchmark(t *testing.T) {
 	record.StateChanges.Records = make([]splitB8StateChangeRecord, 0, stateChangeTotal)
 	visibleLatencies := make([]float64, 0, stateChangeTotal)
 	rev := int64(1)
+stateLoop:
 	for i := 1; i <= stateChangeTotal; i++ {
 		targetState := "done"
 		expectedProjection := collabv1.SplitProgressDone
@@ -251,18 +258,24 @@ func TestCollabSplitB8LoadBenchmark(t *testing.T) {
 			collabv1.HeaderIdempotencyKey: uuid.NewString(),
 			"If-Match":                    `"` + strconv.FormatInt(rev, 10) + `"`,
 		}
+		// Measure from request initiation: this is a conservative upper bound
+		// on the actual commit time (the server commits no earlier than the
+		// request starts), independent of response handling overhead.
+		requestStart := time.Now().UTC()
 		status, respBody, _ := splitB8BenchmarkRequest(env.router, env.tenantID, http.MethodPatch, "/stories/"+env.storyID, body, headers)
+		commitObservedAt := time.Now().UTC()
 		if status != http.StatusOK {
 			record.StateChanges.Errors++
 			t.Fatalf("state change %d PATCH status=%d body=%s", i, status, string(respBody))
 		}
-		commitAt := time.Now().UTC()
 		rev++
+		deadline := requestStart.Add(30 * time.Second)
 		var visibleAt time.Time
-		deadline := time.Now().Add(30 * time.Second)
+		visible := false
 		for {
 			traceStatus, traceBody, _ := splitB8BenchmarkRequest(env.router, env.tenantID, http.MethodGet,
 				"/split/trace?kind=requirement&id="+env.requirementID+"&limit=1", nil, nil)
+			now := time.Now().UTC()
 			if traceStatus == http.StatusOK {
 				var envelope struct {
 					Data struct {
@@ -272,34 +285,57 @@ func TestCollabSplitB8LoadBenchmark(t *testing.T) {
 					} `json:"data"`
 				}
 				if err := json.Unmarshal(traceBody, &envelope); err == nil && envelope.Data.Progress.Value == expectedProjection {
-					visibleAt = time.Now().UTC()
+					visibleAt = now
+					visible = !visibleAt.After(deadline)
 					break
 				}
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("state change %d projection %q not visible within 30s; last status=%d body=%s", i, expectedProjection, traceStatus, string(traceBody))
+			if !now.Before(deadline) {
+				visibleAt = now
+				break
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		latencyMS := float64(visibleAt.Sub(commitAt).Microseconds()) / 1000.0
+		latencyMS := float64(visibleAt.Sub(requestStart).Microseconds()) / 1000.0
+		if !visible {
+			record.StateChanges.Errors++
+			t.Logf("state change %d projection %q not visible within 30s (latency %.2fms)", i, expectedProjection, latencyMS)
+		}
 		visibleLatencies = append(visibleLatencies, latencyMS)
+		visibleAtRecord := ""
+		if visible {
+			visibleAtRecord = visibleAt.Format(time.RFC3339Nano)
+		}
 		record.StateChanges.Records = append(record.StateChanges.Records, splitB8StateChangeRecord{
 			Seq:             i,
 			State:           targetState,
 			ExpectedProject: expectedProjection,
-			CommitAt:        commitAt.Format(time.RFC3339Nano),
-			VisibleAt:       visibleAt.Format(time.RFC3339Nano),
+			RequestStartAt:  requestStart.Format(time.RFC3339Nano),
+			CommitAt:        commitObservedAt.Format(time.RFC3339Nano),
+			VisibleAt:       visibleAtRecord,
+			Visible:         visible,
 			VisibleLatency:  math.Round(latencyMS*100) / 100,
 		})
+		if !visible {
+			break stateLoop
+		}
 	}
 	stateStats := splitB8Stats(visibleLatencies, record.StateChanges.Errors)
 	record.StateChanges.P50MS = stateStats.P50MS
 	record.StateChanges.P95MS = stateStats.P95MS
 	record.StateChanges.P99MS = stateStats.P99MS
 	record.StateChanges.MaxMS = stateStats.MaxMS
-	record.Checks["detail_list_p95_within_2s"] = record.Combined.P95MS <= 2000 && record.Combined.Errors == 0
-	record.Checks["commit_to_visible_p95_within_30s"] = record.StateChanges.P95MS <= 30000 && record.StateChanges.Errors == 0
-	record.Passed = record.Checks["detail_list_p95_within_2s"] && record.Checks["commit_to_visible_p95_within_30s"]
+	allStateChangesRecorded := len(record.StateChanges.Records) == stateChangeTotal
+	record.Checks["detail_p95_within_2s"] = record.Detail.P95MS <= 2000 && record.Detail.Errors == 0 && record.Detail.Requests == detailRequests
+	record.Checks["list_p95_within_2s"] = record.List.P95MS <= 2000 && record.List.Errors == 0 && record.List.Requests == listRequests
+	record.Checks["commit_to_visible_p95_within_30s"] = record.StateChanges.P95MS <= 30000 && record.StateChanges.Errors == 0 && allStateChangesRecorded
+	record.Checks["commit_to_visible_max_within_30s"] = record.StateChanges.MaxMS <= 30000 && record.StateChanges.Errors == 0 && allStateChangesRecorded
+	record.Passed = true
+	for _, passed := range record.Checks {
+		if !passed {
+			record.Passed = false
+		}
+	}
 
 	raw, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
