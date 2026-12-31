@@ -274,6 +274,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		LocalConfig: splitLLMLocalConfig,
 		State:       splitLLMState,
 		Secrets:     splitllm.NewEnvSecretResolver(),
+		Invoker:     splitllm.NewAdapter(splitllm.AdapterOptions{}),
 		Guard: splitllm.Guard{
 			AuthorizeSend: func(ctx context.Context, job splitllm.Job) error {
 				return splitLLMGuard.authorize(ctx, job, "send")

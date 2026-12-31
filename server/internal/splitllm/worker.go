@@ -3,6 +3,7 @@ package splitllm
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -62,6 +63,13 @@ type Job struct {
 	TemplateDigest string
 	ActorID        string
 	Deadline       time.Time
+	// Input is the restricted split layer input JSON (collabv1.SplitLayerInput:
+	// schema, step, source, parents, constraints and remaining quota, plus the
+	// server-owned batch id and optional existing primary id). The worker
+	// carries it opaquely; the adapter decodes, desensitizes and validates it
+	// before any egress and never sends batch ids, existing primary ids or
+	// other real identifiers.
+	Input json.RawMessage
 }
 
 // Validate checks the minimum fields needed before any pre-send check.
