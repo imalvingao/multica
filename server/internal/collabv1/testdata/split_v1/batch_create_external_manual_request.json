@@ -1,0 +1,19 @@
+{
+  "source": {
+    "kind": "requirement",
+    "id": "20000000-0000-4000-8000-000000000001",
+    "rev": 5
+  },
+  "snapshot_hash": "3f7c9a2e5b1d4c8a9e6f0b2d4a8c1e7f3b5d9a0c2e4f6b8d1a3c5e7f9b0d2a4c",
+  "executor": "external",
+  "generation": 3,
+  "steps": [
+    {
+      "kind": "epic"
+    },
+    {
+      "kind": "story"
+    }
+  ],
+  "include_children": false
+}

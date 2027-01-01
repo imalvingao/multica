@@ -1,0 +1,9 @@
+{
+  "step": "story",
+  "retry_of": 1,
+  "binding": {
+    "profile_id": "p2",
+    "agent_id": "30000000-0000-4000-8000-000000000002",
+    "generation": 4
+  }
+}

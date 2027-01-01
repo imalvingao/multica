@@ -22,6 +22,7 @@ import {
   type ExtraSettingsTab,
 } from "./settings-tab-content";
 import { InitNavPanel, useInitMenuNavigation } from "./init-nav-panel";
+import { ModelApiScopeProvider } from "./model-api-scope";
 import { PageHeader } from "../../layout/page-header";
 import { useT } from "../../i18n";
 
@@ -47,7 +48,7 @@ export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
   const isGuest = role === "guest";
   const shell = useAppShell();
   const showOwnNav = !shell || shell.v1Enabled;
-  const { active, location, href } = useInitMenuNavigation({
+  const { active, location, href, modelApiAccess } = useInitMenuNavigation({
     isGuest,
     extraDeviceTabs,
   });
@@ -114,6 +115,11 @@ export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
   const showTopChromeTitle = detailOpen || scrolled;
 
   return (
+    <ModelApiScopeProvider
+      surface="workspace"
+      tenantId={null}
+      access={modelApiAccess}
+    >
     <div
       data-mc="init-page"
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background min-[901px]:flex-row"
@@ -203,5 +209,6 @@ export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
       </div>
       </div>
     </div>
+    </ModelApiScopeProvider>
   );
 }

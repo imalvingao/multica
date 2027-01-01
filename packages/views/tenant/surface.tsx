@@ -26,6 +26,7 @@ import { TenantMembersPage } from "./members-page";
 import { TenantMigrationPage } from "./migration-page";
 import { TenantOverviewPage } from "./overview-page";
 import { TenantSettingsPage } from "./settings-page";
+import { TenantInitPage } from "./init-page";
 import { TenantWorkspacesPage } from "./workspaces-page";
 import { TenantsHomePage } from "./tenants-page";
 
@@ -53,6 +54,8 @@ function TenantSectionContent({ tenantId, section }: { tenantId: string; section
       return <TenantMigrationPage tenantId={tenantId} />;
     case "settings":
       return <TenantSettingsPage tenantId={tenantId} />;
+    case "init":
+      return <TenantInitPage tenantId={tenantId} />;
     default:
       // Unknown sections (and the bare tenant path) fall back to overview so a
       // stale bookmark still lands inside the tenant console.

@@ -103,6 +103,12 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 		return 0, err
 	}
 
+	// Reconnecting re-probes the restricted module registry for the current
+	// configuration generation before deciding whether the handshake may
+	// advertise split-restricted-v1.
+	d.refreshRestrictedCapabilities()
+	splitRestricted := d.allRuntimesRestrictedCapable(runtimeIDs)
+
 	headers := http.Header{}
 	if token := d.client.Token(); token != "" {
 		headers.Set("Authorization", "Bearer "+token)
@@ -117,8 +123,9 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 		headers.Set("X-Client-OS", d.client.os)
 	}
 	// WS claims use the common capabilities plus scheduling hints that only the
-	// healthy-connection poller can consume.
-	headers.Set("X-Client-Capabilities", daemonClientCapabilities())
+	// healthy-connection poller can consume. split-restricted-v1 is added only
+	// when all runtimes on this connection currently qualify.
+	headers.Set("X-Client-Capabilities", daemonClientCapabilitiesForWS(splitRestricted))
 
 	// A hand-built websocket.Dialer has Proxy == nil, which gorilla reads as
 	// "dial direct" — unlike websocket.DefaultDialer, it does not fall back to
@@ -135,10 +142,13 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 		// which case the handshake trusts them like the HTTP client does.
 		TLSClientConfig: httptransport.TLSClientConfig(),
 	}
+	d.wsSplitAdvertised.Store(false)
 	conn, _, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil {
 		return 0, err
 	}
+	d.wsSplitAdvertised.Store(splitRestricted)
+	defer d.wsSplitAdvertised.Store(false)
 	connectedAt := time.Now()
 	uptime := func() time.Duration { return time.Since(connectedAt) }
 	defer conn.Close()

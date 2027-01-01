@@ -100,7 +100,8 @@
     "transitionAction": "遷移",
     "readOnly": "閲覧のみ",
     "previous": "前へ",
-    "next": "次へ"
+    "next": "次へ",
+    "colDevStatus": "開発ステータス"
   },
   "create": {
     "title": "要件を作成",

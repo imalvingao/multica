@@ -189,6 +189,11 @@ type StoryDeps struct {
 	Templates    TemplateStore
 	Planning     PlanningStore
 	Upstream     StoryIssuePort
+	// UpstreamPG is the underlying PostgreSQL issue read port used for
+	// transactional target revalidation even when Upstream is wrapped with an
+	// issue-creation adapter.
+	UpstreamPG *PGStoryUpstreamPort
+	Tx         PGTxBeginner
 }
 
 type StoryService struct {
@@ -200,6 +205,7 @@ type StoryService struct {
 	Templates    TemplateStore
 	Planning     PlanningStore
 	Upstream     StoryIssuePort
+	Tx           PGTxBeginner
 	Audit        AuditSink
 	Now          func() time.Time
 	authz        *Authorizer
@@ -210,6 +216,7 @@ func NewStoryService(deps StoryDeps) *StoryService {
 		Stories: deps.Stories, Epics: deps.Epics, Solutions: deps.Solutions,
 		Baselines: deps.Baselines, Requirements: deps.Requirements,
 		Templates: deps.Templates, Planning: deps.Planning, Upstream: deps.Upstream,
+		Tx:    bindTxStarter(deps.Tx),
 		Audit: NopAuditSink{}, Now: time.Now,
 	}
 }
@@ -245,8 +252,14 @@ func RegisterStoryRoutes(rt *Router, deps StoryDeps) *StoryService {
 	}
 	svc := NewStoryService(deps)
 	if pgStore, ok := deps.Stories.(*PGStoryStore); ok {
-		if port, ok := deps.Upstream.(*PGStoryUpstreamPort); ok {
-			pgStore.SetUpstreamPort(port)
+		upstreamPG := deps.UpstreamPG
+		if upstreamPG == nil {
+			if port, ok := deps.Upstream.(*PGStoryUpstreamPort); ok {
+				upstreamPG = port
+			}
+		}
+		if upstreamPG != nil {
+			pgStore.SetUpstreamPort(upstreamPG)
 		}
 	}
 	if memStory, ok := deps.Stories.(*MemoryStoryStore); ok {
@@ -1360,7 +1373,8 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, storyArchivedError())
 		return
 	}
-	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, PermStoryDispatch, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
+	baselineRec, requirementRec, baseErr := s.loadPinnedBaseline(r.Context(), ident, PermStoryDispatch, epicRec.BaselineID, epicRec.Scope)
+	if baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
 	}
@@ -1410,6 +1424,10 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidField("issue", "issue must be a canonical UUID"))
 		return
 	}
+	wantGenerateIssue := false
+	var generateCreator StoryIssueCreatorTx
+	generateTitle := ""
+	generateDescription := ""
 	if req.GenerateIssue.Set && req.GenerateIssue.Value {
 		if primaryIssueID != "" {
 			WriteError(w, r, ErrInvalidField("issue", "provide either issue or generate_issue"))
@@ -1436,21 +1454,15 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		creator, ok := s.Upstream.(StoryIssueCreator)
-		if !ok || creator == nil {
-			WriteError(w, r, ErrInvalidField("issue", "issue creation port is unavailable; enable association-only mode and link an existing issue"))
+		creator, ok := s.Upstream.(StoryIssueCreatorTx)
+		if !ok || creator == nil || s.Tx == nil {
+			WriteError(w, r, ErrSplitPortUnavailable("issue"))
 			return
 		}
-		created, createErr := creator.CreateUnassignedIssue(r.Context(), current.Scope.TenantID, current.Scope, title, description)
-		if createErr != nil {
-			WriteError(w, r, createErr)
-			return
-		}
-		if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
-			WriteError(w, r, ErrScopeMismatch("generated issue is outside the story scope"))
-			return
-		}
-		primaryIssueID = created.ID
+		generateCreator = creator
+		wantGenerateIssue = true
+		generateTitle = title
+		generateDescription = description
 	}
 	if req.SubIssues.Set {
 		if req.SubIssues.Invalid || req.SubIssues.Null {
@@ -1499,10 +1511,73 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		}
 		mutation.Stage = stage
 	}
-	mutation.PrimaryIssueID = primaryIssueID
-	updated, err := s.Stories.ApplyDispatch(r.Context(), current.Scope.TenantID, current.ID, meta.Rev, mutation, ident.ActorID(), s.now())
-	if err != nil {
-		WriteError(w, r, err)
+	applyDispatch := func(ctx context.Context) (StoryRecord, *Error) {
+		mutation.PrimaryIssueID = primaryIssueID
+		return s.Stories.ApplyDispatch(ctx, current.Scope.TenantID, current.ID, meta.Rev, mutation, ident.ActorID(), s.now())
+	}
+	var updated StoryRecord
+	var dispatchErr *Error
+	if wantGenerateIssue {
+		chain := splitIssueStoryChain{
+			Story: current, EpicID: epicRec.ID, EpicCode: epicRec.Code, EpicTitle: epicRec.Title,
+			EpicRev: epicRec.Rev, EpicBaseID: epicRec.BaselineID, ReqID: requirementRec.ID,
+			ReqTitle: requirementRec.Title, ReqRev: requirementRec.Rev, ReqBaseID: requirementRec.CurrentBaseline,
+			BaseNo: baselineRec.No, BaseTitle: baselineRec.Title, BaseRev: baselineRec.Rev, BaseState: baselineRec.State,
+		}
+		values := splitIssueNodeValues{Description: generateDescription, Criteria: append([]string{}, current.Criteria...)}
+		generatedDescription, descErr := splitBuildIssueDescription(values, chain)
+		if descErr != nil {
+			WriteError(w, r, ErrInvalidField("description", descErr.Message))
+			return
+		}
+		tx, txErr := s.Tx.Begin(r.Context())
+		if txErr != nil || tx == nil {
+			WriteError(w, r, ErrInternal())
+			return
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback(context.Background())
+			}
+		}()
+		txCtx := withContextTx(r.Context(), tx)
+		if locker, ok := s.Stories.(StoryPrimaryEdgeLocker); ok && locker != nil {
+			primary, lockErr := locker.LockStoryPrimaryEdge(txCtx, current.Scope.TenantID, current.ID, meta.Rev)
+			if lockErr != nil {
+				WriteError(w, r, lockErr)
+				return
+			}
+			if primary != "" {
+				WriteError(w, r, ErrSplitAlreadyLinked("story already has a primary issue: "+primary, "issue"))
+				return
+			}
+		}
+		created, createErr := generateCreator.CreateUnassignedIssueTx(txCtx, tx, current.Scope.TenantID, ident.ActorID(), current.Scope, generateTitle, generatedDescription)
+		if createErr != nil {
+			WriteError(w, r, createErr)
+			return
+		}
+		if created.TenantID != current.Scope.TenantID || !ScopeCovers(current.Scope, created.Scope()) {
+			WriteError(w, r, ErrScopeMismatch("generated issue is outside the story scope"))
+			return
+		}
+		primaryIssueID = created.ID
+		updated, dispatchErr = applyDispatch(txCtx)
+		if dispatchErr != nil {
+			WriteError(w, r, dispatchErr)
+			return
+		}
+		if commitErr := tx.Commit(txCtx); commitErr != nil {
+			WriteError(w, r, ErrInternal())
+			return
+		}
+		committed = true
+	} else {
+		updated, dispatchErr = applyDispatch(r.Context())
+	}
+	if dispatchErr != nil {
+		WriteError(w, r, dispatchErr)
 		return
 	}
 	view, viewErr := s.detailView(r.Context(), ident, updated)
@@ -1524,7 +1599,7 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 func storyIssueResourceMeta(issue StoryIssue) *ResourceMeta {
 	return &ResourceMeta{
 		ID: issue.ID, Kind: "issue", Subtype: "issue",
-		Scope: issue.Scope(), State: issue.Status,
+		Scope: issue.Scope(), State: issue.Status, Rev: issue.Rev,
 	}
 }
 
@@ -2033,6 +2108,10 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 		view StoryView
 	}
 	items := make([]storyListItem, 0, len(records))
+	// Read visibility depends only on the resource scope, so evaluate each
+	// distinct scope once per list request instead of once per story. List
+	// filtering is side-effect free and must not emit one audit row per item.
+	scopeReadAllowed := map[Scope]bool{}
 	for _, rec := range records {
 		visibleTarget := true
 		for _, issueScope := range filterIssueScopes {
@@ -2051,7 +2130,16 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if s.authz != nil {
-			if _, authErr := s.authz.AuthorizeObject(r.Context(), ident, PermStoryRead, scope, storyResourceMeta(rec)); authErr != nil {
+			allowed, evaluated := scopeReadAllowed[rec.Scope]
+			if !evaluated {
+				var authErr *Error
+				allowed, authErr = s.authz.CanAccessScope(r.Context(), ident, PermStoryRead, rec.Scope)
+				if authErr != nil {
+					allowed = false
+				}
+				scopeReadAllowed[rec.Scope] = allowed
+			}
+			if !allowed {
 				continue
 			}
 		}
@@ -2062,6 +2150,14 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 	views := make([]StoryView, 0, len(paged))
 	for _, it := range paged {
 		views = append(views, it.view)
+	}
+	if s.authz != nil {
+		s.authz.AuditSuccess(r.Context(), ident, PermStoryRead, &ResourceMeta{
+			ID: scope.ScopeKey(), Kind: "scope", Scope: scope,
+		}, map[string]any{
+			"operation": "story.list",
+			"count":     len(views),
+		})
 	}
 	WriteList(w, r, views, nextCursor)
 }

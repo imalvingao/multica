@@ -1,0 +1,25 @@
+{
+  "rev": 1,
+  "config": {
+    "enabled": true,
+    "agents": {
+      "epic": null,
+      "story": null,
+      "issue": null
+    },
+    "story_to_epic": {
+      "draft": "draft",
+      "todo": "draft",
+      "in_progress": "active",
+      "active": "active",
+      "blocked": "blocked",
+      "done": "done"
+    },
+    "epic_to_requirement": {
+      "draft": "pending",
+      "active": "in_progress",
+      "blocked": "blocked",
+      "done": "done"
+    }
+  }
+}

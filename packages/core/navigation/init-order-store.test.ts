@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   INIT_MENU_DEVICE_TABS,
+  INIT_MENU_ENTERPRISE_TABS,
   INIT_MENU_INTEGRATION_TABS,
   hasCustomInitMenuOrder,
   mergeVisibleInitOrder,
@@ -55,6 +56,7 @@ describe("resolveInitGroupOrder", () => {
     expect(resolveInitMenuOrder(null)).toEqual({
       integrations: [...INIT_MENU_INTEGRATION_TABS],
       device: [...INIT_MENU_DEVICE_TABS],
+      enterprise: [...INIT_MENU_ENTERPRISE_TABS],
     });
   });
 });

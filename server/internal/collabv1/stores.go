@@ -159,6 +159,12 @@ func (s *PGAuditSink) record(ctx context.Context, db audit.Execer, rec AuditReco
 	if actorType == "" {
 		actorType = audit.ActorUser
 	}
+	result := rec.Result
+	// Collaboration services use "failed" for failed operations; the shared
+	// audit_event constraint stores that outcome as "failure".
+	if result == "failed" {
+		result = audit.ResultFailure
+	}
 	err := audit.Record(ctx, db, audit.Event{
 		OccurredAt:  rec.OccurredAt,
 		TenantID:    rec.TenantID,
@@ -170,7 +176,7 @@ func (s *PGAuditSink) record(ctx context.Context, db audit.Execer, rec AuditReco
 		ActorID:     rec.ActorID,
 		TargetType:  targetType,
 		TargetID:    rec.TargetID,
-		Result:      rec.Result,
+		Result:      result,
 		ReasonCode:  rec.ReasonCode,
 		Metadata:    rec.Metadata,
 		RequestID:   rec.RequestID,

@@ -12,7 +12,13 @@ import {
   createMockCollabTemplateApi,
   type MockCollabTemplateApi,
 } from "@multica/core/collab/mock";
+import {
+  createMockSplitClient,
+  defaultSplitPolicyConfig,
+  type SplitPolicyConfig,
+} from "@multica/core/collab/split";
 import { renderWithI18n } from "../test/i18n";
+import { SplitClientProvider } from "./split";
 import {
   PROJECT_SCOPE,
   TENANT_SCOPE,
@@ -874,5 +880,99 @@ describe("CollabTemplatesPage unsaved changes, load errors, and localization", (
     expect(screen.getAllByRole("button", { name: "新建版本" }).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "停用" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "流转矩阵" })).toBeInTheDocument();
+  });
+});
+
+describe("CollabTemplatesPage split policy integration", () => {
+  it("loads the selected template split policy and saves the toggled policy", async () => {
+    const user = userEvent.setup();
+    const mock = setMock({
+      templates: [
+        makeFeatureRecord("tpl-ws1", WORKSPACE_SCOPE, {
+          state: "draft",
+          rev: 5,
+          allowedActions: ["update", "activate", "archive"],
+        }),
+      ],
+    });
+    const splitClient = createMockSplitClient();
+    splitClient.mock.setPolicy("tpl-ws1", defaultSplitPolicyConfig(), 5);
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    renderWithI18n(
+      <QueryClientProvider client={qc}>
+        <SplitClientProvider client={splitClient}>
+          <CollabTemplatesPage
+            tenantId="t1"
+            userId="u1"
+            workspaceId="ws1"
+            scopePermissions={{ tenant: false, workspace: true }}
+          />
+        </SplitClientProvider>
+      </QueryClientProvider>,
+    );
+
+    const editor = await screen.findByTestId("split-policy-editor");
+    expect(editor).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        splitClient.mock.calls.some(
+          (call) => call.method === "getPolicy" && call.args[0] === "tpl-ws1",
+        ),
+      ).toBe(true);
+    });
+    const toggle = screen.getByTestId("split-policy-enabled");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    await user.click(toggle);
+    const save = screen.getByTestId("split-policy-save");
+    expect(save).toBeEnabled();
+    await user.click(save);
+
+    await waitFor(() => {
+      expect(splitClient.mock.calls.some((call) => call.method === "putPolicy")).toBe(true);
+    });
+    const putCall = splitClient.mock.calls.find((call) => call.method === "putPolicy")!;
+    expect(putCall.args[0]).toBe("tpl-ws1");
+    expect((putCall.args[1] as SplitPolicyConfig).enabled).toBe(false);
+    expect(putCall.args[2]).toMatchObject({ rev: 5 });
+    expect((putCall.args[2] as { idempotencyKey?: string }).idempotencyKey).toBeTruthy();
+    expect(await screen.findByTestId("split-policy-saved")).toHaveTextContent(
+      "Split policy saved.",
+    );
+    // Saving the split policy must not write the template document itself.
+    expect(mock.calls.some((call) => call.method === "updateTemplate")).toBe(false);
+  });
+
+  it("renders shared split policy controls read-only for an inherited template", async () => {
+    setMock({
+      templates: [makeFeatureRecord("tpl-tenant", TENANT_SCOPE, { rev: 3, version: 1 })],
+    });
+    const splitClient = createMockSplitClient();
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    renderWithI18n(
+      <QueryClientProvider client={qc}>
+        <SplitClientProvider client={splitClient}>
+          <CollabTemplatesPage
+            tenantId="t1"
+            userId="u1"
+            workspaceId="ws1"
+            scopePermissions={{ tenant: false, workspace: true }}
+          />
+        </SplitClientProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Inherited template preview")).toBeInTheDocument();
+    expect(await screen.findByTestId("split-policy-editor")).toBeInTheDocument();
+    expect(screen.getByTestId("split-policy-read-only")).toBeInTheDocument();
+    expect(screen.queryByTestId("split-policy-save")).toBeNull();
+    expect(screen.getByTestId("split-policy-enabled")).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(splitClient.mock.calls.some((call) => call.method === "putPolicy")).toBe(false);
   });
 });

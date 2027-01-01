@@ -100,7 +100,8 @@
     "transitionAction": "Transicionar",
     "readOnly": "Solo lectura",
     "previous": "Anterior",
-    "next": "Siguiente"
+    "next": "Siguiente",
+    "colDevStatus": "Estado de desarrollo"
   },
   "create": {
     "title": "Nuevo requisito",

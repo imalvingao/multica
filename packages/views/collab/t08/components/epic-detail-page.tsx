@@ -38,6 +38,10 @@ import {
   useEpicStateLabel,
 } from "./collab-ui";
 import { SolutionVersionsTab } from "./solution-versions-tab";
+import {
+  EpicSolutionLockSummary,
+  EpicSplitHost,
+} from "../../split/epic-split-host";
 
 function StorySolutionRefs({
   story,
@@ -112,6 +116,12 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
     () => solutions.filter((s) => s.stale),
     [solutions],
   );
+
+  const reloadEpicData = () => {
+    void epicQuery.refetch();
+    void storiesQuery.refetch();
+    void solutionsQuery.refetch();
+  };
 
   const backLink = (
     <AppLink
@@ -196,6 +206,11 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                 <Badge variant={stateVariant(epicState)} size="sm">
                   {stateLabel(epicState)}
                 </Badge>
+                <EpicSplitHost
+                  epic={epic}
+                  solutions={solutions}
+                  onCommitted={reloadEpicData}
+                />
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-muted-foreground">
                 <EpicProgress value={epic.progress} />
@@ -276,6 +291,10 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                     </div>
                   ) : null}
                 </section>
+
+                {!solutionsQuery.isLoading && !solutionsQuery.isError ? (
+                  <EpicSolutionLockSummary solutions={solutions} />
+                ) : null}
 
                 <section
                   aria-label={t(($) => $.stories.title)}
@@ -362,11 +381,7 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                   epicId={epicId}
                   requirementId={epic.requirementId}
                   epicArchived={epicArchived}
-                  onReload={() => {
-                    void epicQuery.refetch();
-                    void storiesQuery.refetch();
-                    void solutionsQuery.refetch();
-                  }}
+                  onReload={reloadEpicData}
                 />
               </TabsContent>
             </Tabs>

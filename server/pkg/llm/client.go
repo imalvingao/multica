@@ -60,6 +60,13 @@
 //     compact summary (capped at 3500 runes). Attachment contents and URLs are
 //     never sent; only attachment filenames and MIME types are included as
 //     metadata.
+//   - Split external candidate drafting — server/internal/splitllm/adapter.go.
+//     Sends one fixed read-only system template and one serialized,
+//     desensitized layer payload (authorized source/parent text, parent keys,
+//     constraints and remaining quota) as a single request with retries
+//     disabled. Tools, browsing, streaming and multiple choices are not
+//     requested and are rejected on response; attachments, identities,
+//     identifiers and credentials are never included.
 //
 // Request shape beyond the prompts is deployment-controlled and lives in
 // Config: MaxRetries (transport budget) and DisableThinking, which appends

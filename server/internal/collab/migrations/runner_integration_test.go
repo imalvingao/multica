@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back", "acceptance"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back", "acceptance", "split_batch", "split_node", "split_attempt", "split_receipt", "split_origin", "split_policy", "split_progress", "split_llm_config"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -423,6 +423,29 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"acceptance_baseline_no_check":                            "c",
 		"acceptance_created_by_kind_check":                        "c",
 		"acceptance_round_unique":                                 "u",
+		"split_batch_source_kind_check":                           "c",
+		"split_batch_status_check":                                "c",
+		"split_batch_committed_check":                             "c",
+		"split_node_batch_local_unique":                           "u",
+		"split_node_kind_check":                                   "c",
+		"split_attempt_batch_step_attempt_unique":                 "u",
+		"split_attempt_status_check":                              "c",
+		"split_receipt_actor_operation_key_unique":                "u",
+		"split_origin_parent_unique":                              "u",
+		"split_origin_batch_local_unique":                         "u",
+		"split_policy_template_rev_unique":                        "u",
+		"split_progress_target_unique":                            "u",
+		"split_progress_value_check":                              "c",
+		"split_batch_executor_check":                              "c",
+		"split_batch_generation_check":                            "c",
+		"split_attempt_executor_check":                            "c",
+		"split_attempt_binding_check":                             "c",
+		"split_attempt_call_id_unique":                            "u",
+		"split_llm_config_pkey":                                   "p",
+		"split_llm_config_name_check":                             "c",
+		"split_llm_config_rev_check":                              "c",
+		"split_llm_config_generation_check":                       "c",
+		"split_llm_config_digest_check":                           "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -595,6 +618,32 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"gate_subject_list_idx",
 		"gate_active_unique",
 		"vote_gate_list_idx",
+		"split_batch_pkey",
+		"split_batch_tenant_id_id_key",
+		"split_node_pkey",
+		"split_node_tenant_id_id_key",
+		"split_node_batch_local_unique",
+		"split_attempt_pkey",
+		"split_attempt_tenant_id_id_key",
+		"split_attempt_batch_step_attempt_unique",
+		"split_attempt_run_idx",
+		"split_receipt_pkey",
+		"split_receipt_tenant_id_id_key",
+		"split_receipt_actor_operation_key_unique",
+		"split_origin_pkey",
+		"split_origin_tenant_id_id_key",
+		"split_origin_parent_unique",
+		"split_origin_batch_local_unique",
+		"split_origin_target_idx",
+		"split_origin_source_idx",
+		"split_policy_pkey",
+		"split_policy_tenant_id_id_key",
+		"split_policy_template_rev_unique",
+		"split_progress_pkey",
+		"split_progress_tenant_id_id_key",
+		"split_progress_target_unique",
+		"split_attempt_call_id_unique",
+		"split_llm_config_pkey",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1803,7 +1852,7 @@ func V01TableNamesForTest() []string {
 }
 
 func collabTableNamesForTest() []string {
-	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back", "acceptance")
+	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back", "acceptance", "split_batch", "split_node", "split_attempt", "split_receipt", "split_origin", "split_policy", "split_progress")
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -2227,6 +2276,97 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"status":        {"text", "NO"},
 			"proof_json":    {"jsonb", "YES"},
 		},
+		"split_batch": {
+			"actor":            {"uuid", "NO"},
+			"source_kind":      {"text", "NO"},
+			"source_id":        {"uuid", "NO"},
+			"source_rev":       {"bigint", "NO"},
+			"baseline_id":      {"uuid", "NO"},
+			"template_rev":     {"bigint", "NO"},
+			"snapshot_hash":    {"text", "NO"},
+			"steps":            {"jsonb", "NO"},
+			"status":           {"text", "NO"},
+			"tree_hash":        {"text", "NO"},
+			"include_children": {"boolean", "NO"},
+			"confirmed_by":     {"uuid", "YES"},
+			"confirmed_at":     {"timestamp with time zone", "YES"},
+			"result":           {"jsonb", "YES"},
+			"executor":         {"text", "NO"},
+			"generation":       {"bigint", "NO"},
+		},
+		"split_node": {
+			"batch_id":        {"uuid", "NO"},
+			"local_id":        {"text", "NO"},
+			"parent_local_id": {"text", "YES"},
+			"kind":            {"text", "NO"},
+			"fields":          {"jsonb", "NO"},
+			"reason":          {"text", "NO"},
+			"origin":          {"text", "NO"},
+			"attempt_id":      {"uuid", "YES"},
+			"edited":          {"boolean", "NO"},
+			"original_fields": {"jsonb", "NO"},
+			"diff":            {"jsonb", "NO"},
+			"target_id":       {"uuid", "YES"},
+		},
+		"split_attempt": {
+			"batch_id":        {"uuid", "NO"},
+			"step":            {"text", "NO"},
+			"attempt":         {"integer", "NO"},
+			"agent_id":        {"uuid", "NO"},
+			"task_id":         {"uuid", "YES"},
+			"run_id":          {"uuid", "YES"},
+			"input_hash":      {"text", "NO"},
+			"output_hash":     {"text", "NO"},
+			"status":          {"text", "NO"},
+			"deadline":        {"timestamp with time zone", "NO"},
+			"error_code":      {"text", "NO"},
+			"executor":        {"text", "NO"},
+			"profile_id":      {"text", "YES"},
+			"generation":      {"bigint", "NO"},
+			"model":           {"text", "NO"},
+			"template_digest": {"text", "NO"},
+			"policy_rev":      {"bigint", "NO"},
+			"call_id":         {"uuid", "YES"},
+		},
+		"split_receipt": {
+			"actor":        {"uuid", "NO"},
+			"operation":    {"text", "NO"},
+			"key":          {"text", "NO"},
+			"request_hash": {"text", "NO"},
+			"batch_id":     {"uuid", "YES"},
+			"response":     {"jsonb", "NO"},
+		},
+		"split_origin": {
+			"parent_kind": {"text", "NO"},
+			"parent_id":   {"uuid", "NO"},
+			"baseline_id": {"uuid", "NO"},
+			"kind":        {"text", "NO"},
+			"fingerprint": {"text", "NO"},
+			"target_id":   {"uuid", "NO"},
+			"batch_id":    {"uuid", "NO"},
+			"local_id":    {"text", "NO"},
+		},
+		"split_policy": {
+			"template_id": {"uuid", "NO"},
+			"config":      {"jsonb", "NO"},
+		},
+		"split_progress": {
+			"kind":         {"text", "NO"},
+			"subject_id":   {"uuid", "NO"},
+			"baseline_id":  {"uuid", "NO"},
+			"value":        {"text", "NO"},
+			"source_event": {"uuid", "YES"},
+			"policy_rev":   {"bigint", "NO"},
+		},
+		"split_llm_config": {
+			"name":       {"text", "NO"},
+			"enabled":    {"boolean", "NO"},
+			"generation": {"bigint", "NO"},
+			"digest":     {"text", "NO"},
+			"rev":        {"bigint", "NO"},
+			"created_at": {"timestamp with time zone", "NO"},
+			"updated_at": {"timestamp with time zone", "NO"},
+		},
 		"acceptance": {
 			"subject_kind":           {"text", "NO"},
 			"subject_id":             {"uuid", "NO"},
@@ -2255,7 +2395,10 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"created_by_kind":        {"text", "NO"},
 		},
 	}
-	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
+	out := map[string]map[string]columnSpec{
+		"schema_version":   specific["schema_version"],
+		"split_llm_config": specific["split_llm_config"],
+	}
 	for _, table := range collabTableNamesForTest() {
 		cols := map[string]columnSpec{}
 		for name, spec := range common {

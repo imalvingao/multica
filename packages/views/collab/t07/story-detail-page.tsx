@@ -57,6 +57,7 @@ import {
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
 import { ActorPicker } from "./actor-picker";
+import { StorySplitPanel } from "../split/story-split-panel";
 
 function isExternalUrl(value: string | null | undefined): boolean {
   return !!value && /^https?:\/\//i.test(value.trim());
@@ -389,6 +390,26 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
         subtitle={story.code ? `${story.code} · ${story.id}` : story.id}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <StorySplitPanel
+              storyId={story.id || storyId}
+              storyCode={story.code}
+              storyTitle={story.title}
+              storyRev={story.rev}
+              baselineId={trace?.baseline_id || story.baseline_id || null}
+              existingPrimary={
+                mainIssue?.issue_id
+                  ? {
+                      id: mainIssue.issue_id,
+                      title: mainIssue.target_title,
+                      code: issueIdentifier(
+                        mainIssue.issue_id,
+                        mainIssue.issue_number,
+                        issuePrefix,
+                      ),
+                    }
+                  : null
+              }
+            />
             <Button
               variant="outline"
               size="sm"

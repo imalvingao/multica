@@ -100,7 +100,8 @@
     "transitionAction": "流轉",
     "readOnly": "唯讀",
     "previous": "上一頁",
-    "next": "下一頁"
+    "next": "下一頁",
+    "colDevStatus": "研發狀態"
   },
   "create": {
     "title": "新增需求",

@@ -313,6 +313,38 @@ describe("Setup landing entry", () => {
     expect(searchSettings(entries, "代码托管")[0]).toMatchObject({ tab: "code" });
   });
 
+  it("indexes the enterprise model API entry only when the Setup tab is visible", () => {
+    const hidden = renderIndex(initPages, { role: "member" });
+    expect(hidden.some((entry) => entry.tab === "model-api")).toBe(false);
+
+    const visible = renderIndex(
+      [...initPages, { value: "model-api", label: "Model API" }],
+      { role: "member" },
+    );
+    expect(visible.find((entry) => entry.tab === "model-api")).toMatchObject({
+      title: "Model API",
+      description: enSettings.model_api.description,
+    });
+    expect(searchSettings(visible, "model API")[0]).toMatchObject({
+      tab: "model-api",
+      title: "Model API",
+    });
+
+    const zhVisible = renderIndex(
+      [
+        { value: "code", label: zhSettings.page.tabs.code },
+        { value: "model-api", label: zhSettings.page.tabs.model_api },
+      ],
+      { role: "member", locale: "zh-Hans" },
+    );
+    expect(
+      searchSettings(zhVisible, zhSettings.page.tabs.model_api)[0],
+    ).toMatchObject({
+      tab: "model-api",
+      title: zhSettings.model_api.title,
+    });
+  });
+
   it("omits the Setup entry when no Setup tabs are indexed", () => {
     const entries = renderIndex([{ value: "profile", label: "Profile" }], {
       role: "member",

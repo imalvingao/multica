@@ -40,6 +40,10 @@
     "./collab/acceptances": "./collab/acceptances.ts",
     "./collab/acceptances-api": "./collab/acceptances-api.ts",
     "./collab/acceptances-mock": "./collab/acceptances-mock.ts",
+    "./model-api": "./model-api/index.ts",
+    "./model-api/api": "./model-api/api.ts",
+    "./model-api/queries": "./model-api/queries.ts",
+    "./model-api/schema": "./model-api/schema.ts",
     "./tenant": "./tenant/index.ts",
     "./tenant/api": "./tenant/api.ts",
     "./tenant/errors": "./tenant/errors.ts",
@@ -284,6 +288,8 @@
     "./collab/t08/*": "./collab/t08/*.ts",
     "./collab/t10": "./collab/t10/index.ts",
     "./collab/t10/*": "./collab/t10/*.ts",
+    "./collab/split": "./collab/split/index.ts",
+    "./collab/split/*": "./collab/split/*.ts",
     "./collab/nav": "./collab/nav.ts"
   },
   "dependencies": {
