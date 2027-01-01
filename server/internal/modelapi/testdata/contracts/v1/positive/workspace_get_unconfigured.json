@@ -1,0 +1,16 @@
+{
+  "configured": false,
+  "rev": 0,
+  "generation": 0,
+  "enabled": false,
+  "base_url": "",
+  "environment": "",
+  "limits": null,
+  "default_profiles": {},
+  "profiles": [],
+  "available": false,
+  "reason": "MISSING",
+  "choice_rev": 0,
+  "choices": {},
+  "invalid_steps": []
+}

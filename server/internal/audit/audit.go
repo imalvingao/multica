@@ -34,6 +34,7 @@ const (
 	CategoryOffboarding    = "offboarding"
 	CategoryPlatform       = "platform"
 	CategoryPlatformAccess = "platform_access"
+	CategoryModelAPI       = "model_api"
 )
 
 // Actor types.

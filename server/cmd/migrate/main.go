@@ -214,6 +214,7 @@ var concurrentIndexCleanups = map[string]string{
 	"1060_qoder_session_cleanup_workspace_idx":                  "idx_qoder_session_cleanup_workspace",
 	"1151_two_factor_grant_user_idx":                            "idx_two_factor_grant_user",
 	"1152_workspace_join_request_workspace_idx":                 "idx_workspace_join_request_workspace",
+	"1154_workspace_tenant_id_id_key":                           "uq_workspace_tenant_id_id",
 	"1149_user_acquisition_channel_created_at_idx":              "idx_user_acquisition_channel_created_at",
 	"1145_app_action_request_workspace_idx":                     "idx_app_action_request_workspace",
 	"1143_share_link_code_hash_uidx":                            "workspace_share_link_code_hash_uidx",

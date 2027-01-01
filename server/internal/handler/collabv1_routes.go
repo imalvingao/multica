@@ -227,11 +227,13 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Progress:        collabv1.NewPGSplitProgressReader(h.DB),
 		StateSync:       splitSync,
 	}
-	splitLLMConfig, splitLLMConfigErr := splitllm.LoadFromEnv()
-	splitLLMLocalConfig := func() (splitllm.Config, error) {
-		return splitLLMConfig, splitLLMConfigErr
+	var splitLLMLocalConfig func() (splitllm.Config, error)
+	var splitLLMState splitllm.StateStore
+	splitTenantMode := h.splitTenantModeRequested()
+	if !splitTenantMode {
+		splitLLMLocalConfig = h.legacySplitLLMLocalConfig()
+		splitLLMState = splitllm.NewPGStateStore(h.DB, h.TxStarter, collabSplitLLMChangeRecorder{audit: auditSink})
 	}
-	splitLLMState := splitllm.NewPGStateStore(h.DB, h.TxStarter, collabSplitLLMChangeRecorder{audit: auditSink})
 	splitExternalResolver := &collabv1.SplitEligibilityResolver{
 		Requirements: reqStore,
 		Templates:    templateStore,
@@ -255,9 +257,11 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		IssueProjects: splitDeps.IssueProjects,
 	}
 	splitProtectedTargets, splitProtectedTargetsErr := collabv1.LoadSplitProtectedTargetsFromEnv()
-	splitExternalAdapter := collabv1.NewSplitExternalConfigAdapter(collabv1.SplitExternalConfigAdapter{
-		LocalConfig:         splitLLMLocalConfig,
-		State:               splitLLMState,
+	tenantSplitWiring := tenantSplitLLMWiring{}
+	if splitTenantMode {
+		tenantSplitWiring = h.buildTenantSplitLLMWiring(splitBatches)
+	}
+	splitExternalAdapterOpts := collabv1.SplitExternalConfigAdapter{
 		Authz:               h.CollabV1.Authorizer(),
 		Resolver:            splitExternalResolver,
 		Guard:               splitExternalGuard,
@@ -268,7 +272,14 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		BannedGroups:        splitProtectedTargets.GroupIDs,
 		ProtectedTargetsErr: splitProtectedTargetsErr,
 		Batches:             splitBatches,
-	})
+	}
+	if splitTenantMode {
+		splitExternalAdapterOpts.TenantResolver = tenantSplitWiring.resolver
+	} else {
+		splitExternalAdapterOpts.LocalConfig = splitLLMLocalConfig
+		splitExternalAdapterOpts.State = splitLLMState
+	}
+	splitExternalAdapter := collabv1.NewSplitExternalConfigAdapter(splitExternalAdapterOpts)
 	splitDeps.ExternalConfig = splitExternalAdapter
 	splitDeps.ExternalOptions = splitExternalAdapter
 	splitDeps.ExternalBindings = splitExternalAdapter
@@ -277,15 +288,12 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	splitExternalBridge.RevalidateWriteBack = func(ctx context.Context, facts collabv1.SplitExternalCallFacts) *collabv1.Error {
 		return splitExternalAdapter.RevalidateSplitExternalCall(ctx, facts, "writeback")
 	}
-	h.CollabSplitLLMWorker = splitllm.NewWorker(splitllm.WorkerOptions{
-		LocalConfig: splitLLMLocalConfig,
-		State:       splitLLMState,
-		Secrets:     splitllm.NewEnvSecretResolver(),
-		Invoker:     splitllm.NewAdapter(splitllm.AdapterOptions{}),
-		Source:      splitExternalBridge,
-		Locker:      splitExternalBridge,
-		Writer:      splitExternalBridge,
-		Acker:       splitExternalBridge,
+	splitLLMWorkerOpts := splitllm.WorkerOptions{
+		Invoker: splitllm.NewAdapter(splitllm.AdapterOptions{}),
+		Source:  splitExternalBridge,
+		Locker:  splitExternalBridge,
+		Writer:  splitExternalBridge,
+		Acker:   splitExternalBridge,
 		Guard: splitllm.Guard{
 			AuthorizeSend: func(ctx context.Context, job splitllm.Job) error {
 				return splitLLMGuard.authorize(ctx, job, "send")
@@ -294,7 +302,16 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 				return splitLLMGuard.authorize(ctx, job, "writeback")
 			},
 		},
-	})
+	}
+	if splitTenantMode {
+		splitLLMWorkerOpts.TenantGate = tenantSplitWiring.gate
+		splitLLMWorkerOpts.Secrets = tenantSplitWiring.secrets
+	} else {
+		splitLLMWorkerOpts.LocalConfig = splitLLMLocalConfig
+		splitLLMWorkerOpts.State = splitLLMState
+		splitLLMWorkerOpts.Secrets = splitllm.NewEnvSecretResolver()
+	}
+	h.CollabSplitLLMWorker = splitllm.NewWorker(splitLLMWorkerOpts)
 	if splitIssueAvailable {
 		splitWriters[collabv1.SplitKindIssue] = collabv1.NewSplitIssueWriter(h.DB, splitIssuePort)
 		splitWriters[collabv1.SplitKindSubIssue] = collabv1.NewSplitSubIssueWriter(h.DB, splitIssuePort)

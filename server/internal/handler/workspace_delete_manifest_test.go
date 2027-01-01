@@ -238,6 +238,17 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"workspace":                          workspaceDelete,
 	"workspace_invitation":               workspaceDelete,
 	"workspace_share_link":               workspaceDelete,
+	"workspace_model_choice":             workspaceDelete,
+	"workspace_model_choice_item":        workspaceDelete,
+	// Tenant-level model API configuration, command receipts, change outbox
+	// and shared rate-limit windows are shared across a tenant's workspaces
+	// and have no workspace_id; deleting one workspace must keep them.
+	"tenant_model_config":         workspaceDeleteKeep,
+	"tenant_model_profile":        workspaceDeleteKeep,
+	"model_api_deployment_mode":   workspaceDeleteKeep,
+	"model_api_rate_limit_window": workspaceDeleteKeep,
+	"model_change_outbox":         workspaceDeleteKeep,
+	"model_command":               workspaceDeleteKeep,
 }
 
 func TestWorkspaceDeletionManifestCoversPublicSchema(t *testing.T) {

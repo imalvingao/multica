@@ -116,8 +116,8 @@ func TestRouteInventoryMatchesGuardMatrix(t *testing.T) {
 	wantCategories := map[string]int{
 		CategoryPlatform:            19 + len(contentPatterns()),
 		CategoryOnboarding:          7,
-		CategoryTenantConsole:       20,
-		CategoryWorkspaceGovernance: 5,
+		CategoryTenantConsole:       25,
+		CategoryWorkspaceGovernance: 7,
 		CategoryAgentGovernance:     10,
 	}
 	for cat, want := range wantCategories {

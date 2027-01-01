@@ -45,10 +45,12 @@ import (
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/modelapi"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/splitllm"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -328,6 +330,25 @@ type Handler struct {
 	// CollabSplitLLMWorker polls the shared external split configuration state
 	// and drives the fail-closed in-process external execution skeleton.
 	CollabSplitLLMWorker interface{ Run(context.Context) }
+	// ModelAPIEgress customizes the guarded HTTP transport used by the tenant
+	// model API connectivity probe. The zero value uses the hardened defaults
+	// (real resolver/dialer); tests inject a deterministic transport here.
+	ModelAPIEgress splitllm.EgressOptions
+	// ModelAPINow overrides the clock used for credential validity checks.
+	// Nil uses time.Now.
+	ModelAPINow func() time.Time
+	// ModelAPISecretCatalog loads the deployment credential catalog for a
+	// request. Nil uses modelapi.LoadSecretCatalogFromEnv; tests inject a
+	// loader that returns the same catalog instance to count plaintext reads.
+	ModelAPISecretCatalog func() (*modelapi.SecretCatalog, error)
+	// ModelAPIDeploymentPolicy loads the deployment policy for tenant model
+	// API mode. Nil uses modelapi.LoadDeploymentPolicyFromEnv.
+	ModelAPIDeploymentPolicy func() (modelapi.DeploymentPolicy, error)
+	// ModelAPIProbeBeforeSend, when non-nil, is called after probe admission
+	// commits and before the send-boundary fence acquires the shared tenant
+	// lock. Production leaves it nil; tests pause there to interleave a
+	// configuration change deterministically.
+	ModelAPIProbeBeforeSend func(context.Context)
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.

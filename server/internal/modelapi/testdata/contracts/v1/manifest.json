@@ -1,0 +1,949 @@
+{
+  "contract": "M1",
+  "source": "ARC-MUL-430 v1.0 / platform history 2, section 3.1 and 3.2",
+  "notes": "All response headers are no-store; T ETag is the quoted rev and W ETag is the quoted rev-choice_rev. Error responses use the status mapped from code.",
+  "samples": [
+    {
+      "id": "tenant_get_unconfigured",
+      "kind": "response",
+      "schema": "TenantConfigResponse",
+      "endpoint": "GET /api/tenants/{tid}/model-api",
+      "status": 200,
+      "file": "positive/tenant_get_unconfigured.json",
+      "headers": {
+        "cache-control": "no-store",
+        "etag": "\"0\""
+      }
+    },
+    {
+      "id": "tenant_get_configured",
+      "kind": "response",
+      "schema": "TenantConfigResponse",
+      "endpoint": "GET /api/tenants/{tid}/model-api",
+      "status": 200,
+      "file": "positive/tenant_get_configured.json",
+      "headers": {
+        "cache-control": "no-store",
+        "etag": "\"7\""
+      }
+    },
+    {
+      "id": "tenant_get_created_disabled",
+      "kind": "response",
+      "schema": "TenantConfigResponse",
+      "endpoint": "GET /api/tenants/{tid}/model-api",
+      "status": 200,
+      "file": "positive/tenant_get_created_disabled.json",
+      "headers": {
+        "cache-control": "no-store",
+        "etag": "\"1\""
+      }
+    },
+    {
+      "id": "workspace_get_unconfigured",
+      "kind": "response",
+      "schema": "WorkspaceConfigResponse",
+      "endpoint": "GET /api/workspaces/{wid}/model-api",
+      "status": 200,
+      "file": "positive/workspace_get_unconfigured.json",
+      "headers": {
+        "cache-control": "no-store",
+        "etag": "\"0-0\""
+      }
+    },
+    {
+      "id": "workspace_get_configured",
+      "kind": "response",
+      "schema": "WorkspaceConfigResponse",
+      "endpoint": "GET /api/workspaces/{wid}/model-api",
+      "status": 200,
+      "file": "positive/workspace_get_configured.json",
+      "headers": {
+        "cache-control": "no-store",
+        "etag": "\"7-3\""
+      }
+    },
+    {
+      "id": "workspace_get_invalid_choice",
+      "kind": "response",
+      "schema": "WorkspaceConfigResponse",
+      "endpoint": "GET /api/workspaces/{wid}/model-api",
+      "status": 200,
+      "file": "positive/workspace_get_invalid_choice.json",
+      "headers": {
+        "cache-control": "no-store",
+        "etag": "\"8-2\""
+      }
+    },
+    {
+      "id": "post_test_response",
+      "kind": "response",
+      "schema": "TestResponse",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "status": 200,
+      "file": "positive/post_test_response.json",
+      "headers": {
+        "cache-control": "no-store"
+      }
+    },
+    {
+      "id": "put_tenant_request",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "status": 200,
+      "file": "positive/put_tenant_request.json",
+      "state_enabled": true
+    },
+    {
+      "id": "put_tenant_first_create_request",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "status": 200,
+      "file": "positive/put_tenant_first_create_request.json"
+    },
+    {
+      "id": "put_state_request",
+      "kind": "request",
+      "schema": "PutStateRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api/state",
+      "status": 200,
+      "file": "positive/put_state_request.json"
+    },
+    {
+      "id": "put_secret_request",
+      "kind": "request",
+      "schema": "PutSecretRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api/secret",
+      "status": 200,
+      "file": "positive/put_secret_request.json"
+    },
+    {
+      "id": "put_choices_request",
+      "kind": "request",
+      "schema": "PutChoicesRequest",
+      "endpoint": "PUT /api/workspaces/{wid}/model-api/choices",
+      "status": 200,
+      "file": "positive/put_choices_request.json"
+    },
+    {
+      "id": "put_choices_clear_request",
+      "kind": "request",
+      "schema": "PutChoicesRequest",
+      "endpoint": "PUT /api/workspaces/{wid}/model-api/choices",
+      "status": 200,
+      "file": "positive/put_choices_clear_request.json"
+    },
+    {
+      "id": "post_test_request",
+      "kind": "request",
+      "schema": "TestRequest",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "status": 200,
+      "file": "positive/post_test_request.json"
+    },
+    {
+      "id": "error_invalid_body",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "positive/error_invalid_body.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "limits"
+      }
+    },
+    {
+      "id": "error_unauthenticated",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "GET /api/tenants/{tid}/model-api",
+      "file": "positive/error_unauthenticated.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "UNAUTHENTICATED",
+        "reason": null,
+        "field": null
+      }
+    },
+    {
+      "id": "error_forbidden",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "GET /api/tenants/{tid}/model-api",
+      "file": "positive/error_forbidden.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "FORBIDDEN",
+        "reason": null,
+        "field": null
+      }
+    },
+    {
+      "id": "error_not_found",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "GET /api/workspaces/{wid}/model-api",
+      "file": "positive/error_not_found.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "NOT_FOUND",
+        "reason": null,
+        "field": null
+      }
+    },
+    {
+      "id": "error_precondition_required",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "positive/error_precondition_required.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "PRECONDITION_REQUIRED",
+        "reason": null,
+        "field": null
+      }
+    },
+    {
+      "id": "error_rev_conflict",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "positive/error_rev_conflict.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "REV_CONFLICT",
+        "reason": "STALE",
+        "field": null
+      }
+    },
+    {
+      "id": "error_key_reused",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "positive/error_key_reused.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "KEY_REUSED",
+        "reason": null,
+        "field": null
+      }
+    },
+    {
+      "id": "error_in_progress",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "positive/error_in_progress.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "IN_PROGRESS",
+        "reason": null,
+        "field": null
+      }
+    },
+    {
+      "id": "error_unavailable",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "positive/error_unavailable.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "UNAVAILABLE",
+        "reason": "DISABLED",
+        "field": null
+      }
+    },
+    {
+      "id": "error_invalid_config",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "positive/error_invalid_config.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "default_profiles"
+      }
+    },
+    {
+      "id": "error_invalid_profile",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "positive/error_invalid_profile.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "error_unsafe_endpoint",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "positive/error_unsafe_endpoint.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "UNSAFE_ENDPOINT",
+        "reason": "INVALID",
+        "field": "base_url"
+      }
+    },
+    {
+      "id": "error_rate_limited",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "positive/error_rate_limited.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "RATE_LIMITED",
+        "reason": "LIMIT",
+        "field": null
+      }
+    },
+    {
+      "id": "error_provider_failed",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "positive/error_provider_failed.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "PROVIDER_FAILED",
+        "reason": "UPSTREAM",
+        "field": null
+      }
+    },
+    {
+      "id": "error_dependency_unavailable",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "positive/error_dependency_unavailable.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "reason": "UPSTREAM",
+        "field": null
+      }
+    },
+    {
+      "id": "error_timeout",
+      "kind": "response",
+      "schema": "ErrorResponse",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "positive/error_timeout.json",
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status_by_code": true,
+      "expect": {
+        "code": "TIMEOUT",
+        "reason": "UPSTREAM",
+        "field": null
+      }
+    },
+    {
+      "id": "put_tenant_unknown_field",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_unknown_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "put_tenant_case_alias",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_case_alias.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "put_tenant_duplicate_key",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_duplicate_key.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "put_tenant_missing_field",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_missing_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "limits"
+      }
+    },
+    {
+      "id": "put_tenant_wrong_type",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_wrong_type.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "egress_permit"
+      }
+    },
+    {
+      "id": "put_tenant_wrong_integer_type",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_wrong_integer_type.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_invalid_profile_id",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_invalid_profile_id.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_invalid_label_too_long",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_invalid_label_too_long.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_model_too_long",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_model_too_long.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_invalid_steps_empty",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_invalid_steps_empty.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_invalid_steps_duplicate",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_invalid_steps_duplicate.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_invalid_steps_unknown",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_invalid_steps_unknown.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_duplicate_profile_id",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_duplicate_profile_id.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_profile_non_positive_limit",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_profile_non_positive_limit.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_cost_exceeds_limit",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_cost_exceeds_limit.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_PROFILE",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_limit_non_positive",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_limit_non_positive.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "limits"
+      }
+    },
+    {
+      "id": "put_tenant_limit_above_safe_integer",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_limit_above_safe_integer.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "limits"
+      }
+    },
+    {
+      "id": "put_tenant_environment_empty",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_environment_empty.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "environment"
+      }
+    },
+    {
+      "id": "put_tenant_default_unknown_profile",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_default_unknown_profile.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "default_profiles"
+      }
+    },
+    {
+      "id": "put_tenant_default_disabled_profile",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_default_disabled_profile.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "default_profiles"
+      }
+    },
+    {
+      "id": "put_tenant_default_wrong_step",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_default_wrong_step.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "default_profiles"
+      }
+    },
+    {
+      "id": "put_tenant_default_unknown_step",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_default_unknown_step.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "default_profiles"
+      }
+    },
+    {
+      "id": "put_tenant_default_incomplete_when_enabled",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_default_incomplete_when_enabled.json",
+      "state_enabled": true,
+      "expect": {
+        "status": 422,
+        "code": "INVALID_CONFIG",
+        "reason": "INVALID",
+        "field": "default_profiles"
+      }
+    },
+    {
+      "id": "put_tenant_unsafe_endpoint_http",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_unsafe_endpoint_http.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "UNSAFE_ENDPOINT",
+        "reason": "INVALID",
+        "field": "base_url"
+      }
+    },
+    {
+      "id": "put_tenant_unsafe_endpoint_loopback",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_unsafe_endpoint_loopback.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "UNSAFE_ENDPOINT",
+        "reason": "INVALID",
+        "field": "base_url"
+      }
+    },
+    {
+      "id": "put_tenant_unsafe_endpoint_userinfo",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_unsafe_endpoint_userinfo.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 422,
+        "code": "UNSAFE_ENDPOINT",
+        "reason": "INVALID",
+        "field": "base_url"
+      }
+    },
+    {
+      "id": "put_tenant_unknown_nested_field",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_unknown_nested_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_missing_profile_field",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_missing_profile_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "profiles"
+      }
+    },
+    {
+      "id": "put_tenant_duplicate_profile_key",
+      "kind": "request",
+      "schema": "PutTenantRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api",
+      "file": "negative/put_tenant_duplicate_profile_key.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "put_state_wrong_type",
+      "kind": "request",
+      "schema": "PutStateRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api/state",
+      "file": "negative/put_state_wrong_type.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "enabled"
+      }
+    },
+    {
+      "id": "put_state_unknown_field",
+      "kind": "request",
+      "schema": "PutStateRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api/state",
+      "file": "negative/put_state_unknown_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "put_secret_invalid_uuid",
+      "kind": "request",
+      "schema": "PutSecretRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api/secret",
+      "file": "negative/put_secret_invalid_uuid.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "version_id"
+      }
+    },
+    {
+      "id": "put_secret_extra_field",
+      "kind": "request",
+      "schema": "PutSecretRequest",
+      "endpoint": "PUT /api/tenants/{tid}/model-api/secret",
+      "file": "negative/put_secret_extra_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "put_choices_unknown_step",
+      "kind": "request",
+      "schema": "PutChoicesRequest",
+      "endpoint": "PUT /api/workspaces/{wid}/model-api/choices",
+      "file": "negative/put_choices_unknown_step.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "choices"
+      }
+    },
+    {
+      "id": "put_choices_bad_profile_id",
+      "kind": "request",
+      "schema": "PutChoicesRequest",
+      "endpoint": "PUT /api/workspaces/{wid}/model-api/choices",
+      "file": "negative/put_choices_bad_profile_id.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "choices"
+      }
+    },
+    {
+      "id": "put_choices_unknown_field",
+      "kind": "request",
+      "schema": "PutChoicesRequest",
+      "endpoint": "PUT /api/workspaces/{wid}/model-api/choices",
+      "file": "negative/put_choices_unknown_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "put_choices_duplicate_key",
+      "kind": "request",
+      "schema": "PutChoicesRequest",
+      "endpoint": "PUT /api/workspaces/{wid}/model-api/choices",
+      "file": "negative/put_choices_duplicate_key.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    },
+    {
+      "id": "post_test_bad_profile_id",
+      "kind": "request",
+      "schema": "TestRequest",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "negative/post_test_bad_profile_id.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": "profile_id"
+      }
+    },
+    {
+      "id": "post_test_unknown_field",
+      "kind": "request",
+      "schema": "TestRequest",
+      "endpoint": "POST /api/tenants/{tid}/model-api/test",
+      "file": "negative/post_test_unknown_field.json",
+      "state_enabled": false,
+      "expect": {
+        "status": 400,
+        "code": "INVALID_BODY",
+        "reason": "INVALID",
+        "field": null
+      }
+    }
+  ]
+}

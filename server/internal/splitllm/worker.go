@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,11 @@ var (
 	// ErrCallNotActive reports that the attempt is cancelled, superseded,
 	// already terminal or no longer part of a generating batch. No send occurs.
 	ErrCallNotActive = errors.New("splitllm: external call is not active")
+	// ErrInvocationFailed is the fixed safe error returned when the provider
+	// invoker fails without a recognized safe classification. Raw provider or
+	// transport error text is never echoed to callers, logs or persisted
+	// tracking.
+	ErrInvocationFailed = errors.New("splitllm: external invocation failed")
 	// ErrPricingUnavailable reports that the selected profile has no positive
 	// token pricing. No send occurs: unknown cost is never treated as zero.
 	ErrPricingUnavailable = errors.New("splitllm: external pricing is unavailable")
@@ -136,6 +142,10 @@ type Invocation struct {
 	MaxCostPerCallMicros         int64
 	InputMicrosPerMillionTokens  int64
 	OutputMicrosPerMillionTokens int64
+	// OnRequestWritten, when non-nil, is invoked once the HTTP request bytes
+	// have been written to the provider connection. Tenant-mode sends use it
+	// to release the shared tenant fence before waiting for the response.
+	OnRequestWritten func()
 }
 
 // Result is the invoker's provider outcome. It carries only metadata and the
@@ -206,6 +216,55 @@ type Guard struct {
 	AuthorizeWriteBack func(ctx context.Context, job Job) error
 }
 
+// TenantScope is the immutable per-tenant configuration, state and workspace
+// policy revision resolved for one job in tenant mode.
+type TenantScope struct {
+	Config    Config
+	State     SharedState
+	PolicyRev int64
+}
+
+// TenantScopeState is the lightweight current state used to detect that an
+// in-flight call's tenant or workspace scope changed.
+type TenantScopeState struct {
+	Enabled    bool
+	Generation int64
+	PolicyRev  int64
+}
+
+// TenantLease is the effective scope resolved under a shared tenant fence plus
+// the release callback. For a send lease Release must run once the request
+// bytes have been written (or the send aborted); for a write-back lease it
+// must run after the write-back commits.
+type TenantLease struct {
+	Scope   TenantScope
+	Release func()
+}
+
+// TenantGate is the tenant-mode boundary between the split worker and the
+// per-tenant resolver. Every method reads the primary database and fails
+// closed; sends and write-backs run under the shared tenant read fence that
+// conflicts with tenant configuration writes.
+type TenantGate interface {
+	// ResolveForJob resolves the immutable tenant scope for the job after
+	// verifying the job's tenant/workspace ownership.
+	ResolveForJob(ctx context.Context, job Job) (TenantScope, error)
+	// LockSend acquires the shared tenant fence, re-resolves and revalidates
+	// the job under it, and returns the effective scope plus release.
+	LockSend(ctx context.Context, job Job) (TenantLease, error)
+	// LockWriteBack acquires the shared tenant fence for the write-back and
+	// revalidates the job; Release runs after the write-back commits.
+	LockWriteBack(ctx context.Context, job Job) (TenantLease, error)
+	// CheckScope returns the current generation, policy revision and enabled
+	// flag for a tenant/workspace so the worker can cancel in-flight calls.
+	CheckScope(ctx context.Context, tenantID, workspaceID string) (TenantScopeState, error)
+	// MarkGenerationUnavailable persists a provider authentication or
+	// configuration failure for the job's tenant and generation. Every
+	// instance and restart fails closed for that generation until an explicit
+	// configuration change advances it.
+	MarkGenerationUnavailable(ctx context.Context, job Job) error
+}
+
 // WorkerOptions configures the in-process external split worker skeleton.
 type WorkerOptions struct {
 	LocalConfig  func() (Config, error)
@@ -220,12 +279,45 @@ type WorkerOptions struct {
 	Now          func() time.Time
 	PollInterval time.Duration
 	Clock        func() time.Time
+	// TenantGate, when non-nil, selects tenant mode: every job resolves its own
+	// tenant Config/SharedState from the primary database and sends and
+	// write-backs run under the shared tenant fence. LocalConfig and State are
+	// ignored in tenant mode.
+	TenantGate TenantGate
 }
 
 type activeCall struct {
-	cancel   context.CancelFunc
+	cancel      context.CancelFunc
+	done        chan struct{}
+	once        sync.Once
+	tenantID    string
+	workspaceID string
+	generation  int64
+	policyRev   int64
+	release     func()
+	// tenant is the normalized per-tenant accounting key; reserved is the
+	// pre-call worst-case cost reservation held for that tenant.
 	tenant   string
 	reserved int64
+}
+
+func (c *activeCall) cancelNow() {
+	if c == nil {
+		return
+	}
+	c.once.Do(func() {
+		if c.done != nil {
+			close(c.done)
+		}
+		if c.cancel != nil {
+			c.cancel()
+		}
+	})
+}
+
+type pinnedSecret struct {
+	ref         string
+	fingerprint string
 }
 
 // Worker is the in-process skeleton that claims external split jobs, checks
@@ -235,6 +327,7 @@ type activeCall struct {
 type Worker struct {
 	localConfig  func() (Config, error)
 	state        StateStore
+	tenantGate   TenantGate
 	secrets      SecretResolver
 	guard        Guard
 	invoker      Invoker
@@ -261,9 +354,9 @@ type Worker struct {
 	costWindow        time.Duration
 	metrics           workerMetrics
 
-	pinnedSecretGeneration  int64
-	pinnedSecretRef         string
-	pinnedSecretFingerprint string
+	pinnedSecrets      map[string]pinnedSecret
+	revokedScopes      map[string]bool
+	revokedGenerations map[string]bool
 }
 
 // NewWorker builds the worker from the given options.
@@ -280,23 +373,27 @@ func NewWorker(opts WorkerOptions) *Worker {
 		interval = time.Second
 	}
 	return &Worker{
-		localConfig:       opts.LocalConfig,
-		state:             opts.State,
-		secrets:           opts.Secrets,
-		guard:             opts.Guard,
-		invoker:           opts.Invoker,
-		writer:            opts.Writer,
-		source:            opts.Source,
-		locker:            opts.Locker,
-		acker:             opts.Acker,
-		now:               now,
-		pollInterval:      interval,
-		active:            map[string]*activeCall{},
-		revokedCh:         make(chan struct{}),
-		activeByTenant:    map[string]int{},
-		sendTimesByTenant: map[string][]time.Time{},
-		tenantSpend:       map[string][]costEntry{},
-		tenantReserved:    map[string]int64{},
+		localConfig:        opts.LocalConfig,
+		state:              opts.State,
+		tenantGate:         opts.TenantGate,
+		secrets:            opts.Secrets,
+		guard:              opts.Guard,
+		invoker:            opts.Invoker,
+		writer:             opts.Writer,
+		source:             opts.Source,
+		locker:             opts.Locker,
+		acker:              opts.Acker,
+		now:                now,
+		pollInterval:       interval,
+		active:             map[string]*activeCall{},
+		revokedCh:          make(chan struct{}),
+		activeByTenant:     map[string]int{},
+		sendTimesByTenant:  map[string][]time.Time{},
+		tenantSpend:        map[string][]costEntry{},
+		tenantReserved:     map[string]int64{},
+		pinnedSecrets:      map[string]pinnedSecret{},
+		revokedScopes:      map[string]bool{},
+		revokedGenerations: map[string]bool{},
 	}
 }
 
@@ -325,7 +422,7 @@ func (w *Worker) revokeLocked() {
 	close(w.revokedCh)
 	w.revokedCh = make(chan struct{})
 	for _, call := range w.active {
-		call.cancel()
+		call.cancelNow()
 	}
 }
 
@@ -342,11 +439,20 @@ func (w *Worker) ActiveCalls() int {
 // RefreshState reloads the local configuration and the shared PG state. Any
 // disabled flag, generation mismatch, local digest mismatch, missing permit or
 // validation failure revokes all in-flight calls and keeps new sends blocked.
+// In tenant mode it re-checks the current scope of every in-flight call from
+// the primary database and cancels only calls whose own tenant, workspace,
+// generation or policy revision changed; other tenants and workspaces stay
+// unaffected.
 func (w *Worker) RefreshState(ctx context.Context) error {
-	if w == nil || w.state == nil || w.localConfig == nil {
-		if w != nil {
-			w.BroadcastRevocation()
-		}
+	if w == nil {
+		return nil
+	}
+	if w.tenantGate != nil {
+		w.refreshTenantScopes(ctx)
+		return nil
+	}
+	if w.state == nil || w.localConfig == nil {
+		w.BroadcastRevocation()
 		return ErrRevoked
 	}
 	w.refreshMu.Lock()
@@ -356,7 +462,7 @@ func (w *Worker) RefreshState(ctx context.Context) error {
 		w.revokeCurrent()
 		return err
 	}
-	if _, err := w.resolveVerifiedSecret(ctx, cfg); err != nil {
+	if _, err := w.resolveVerifiedSecret(ctx, "", cfg); err != nil {
 		w.revokeCurrent()
 		return err
 	}
@@ -384,6 +490,86 @@ func (w *Worker) revokeCurrent() {
 	w.mu.Lock()
 	w.revokeLocked()
 	w.mu.Unlock()
+}
+
+// refreshTenantScopes cancels only the in-flight calls whose tenant/workspace
+// scope is disabled or whose generation or policy revision moved on.
+func (w *Worker) refreshTenantScopes(ctx context.Context) {
+	w.mu.Lock()
+	calls := make([]*activeCall, 0, len(w.active))
+	for _, call := range w.active {
+		if call != nil && call.tenantID != "" {
+			calls = append(calls, call)
+		}
+	}
+	w.mu.Unlock()
+	if len(calls) == 0 {
+		return
+	}
+	type scopeKey struct{ tenantID, workspaceID string }
+	states := map[scopeKey]TenantScopeState{}
+	failed := map[scopeKey]bool{}
+	for _, call := range calls {
+		key := scopeKey{call.tenantID, call.workspaceID}
+		state, ok := states[key]
+		if !failed[key] && !ok {
+			resolved, err := w.tenantGate.CheckScope(ctx, call.tenantID, call.workspaceID)
+			if err != nil {
+				failed[key] = true
+			} else {
+				states[key] = resolved
+				state = resolved
+				ok = true
+			}
+		}
+		if failed[key] || !ok {
+			// A transient primary read failure cancels the affected in-flight
+			// calls fail-closed but does not permanently revoke the scope;
+			// the next send revalidates from primary rows under the fence.
+			call.cancelNow()
+			continue
+		}
+		invalid := !state.Enabled || state.Generation != call.generation || state.PolicyRev != call.policyRev
+		if !invalid {
+			continue
+		}
+		w.mu.Lock()
+		w.revokedScopes[tenantScopeKey(call.tenantID, call.workspaceID, call.generation, call.policyRev)] = true
+		w.mu.Unlock()
+		call.cancelNow()
+	}
+	if len(states) > 0 {
+		w.mu.Lock()
+		for key, state := range states {
+			prefix := key.tenantID + "|" + key.workspaceID + "|"
+			for revoked := range w.revokedScopes {
+				if !strings.HasPrefix(revoked, prefix) {
+					continue
+				}
+				var gen, policy int64
+				if _, err := fmt.Sscanf(strings.TrimPrefix(revoked, prefix), "%d|%d", &gen, &policy); err != nil {
+					continue
+				}
+				if gen < state.Generation || (gen == state.Generation && policy < state.PolicyRev) {
+					delete(w.revokedScopes, revoked)
+				}
+			}
+			genPrefix := key.tenantID + "|"
+			for revoked := range w.revokedGenerations {
+				if !strings.HasPrefix(revoked, genPrefix) {
+					continue
+				}
+				var gen int64
+				if _, err := fmt.Sscanf(strings.TrimPrefix(revoked, genPrefix), "%d", &gen); err != nil {
+					continue
+				}
+				if gen < state.Generation {
+					delete(w.revokedGenerations, revoked)
+				}
+			}
+		}
+		w.mu.Unlock()
+	}
 }
 
 func (w *Worker) loadActiveConfig() (Config, error) {
@@ -434,7 +620,8 @@ func (w *Worker) isRevoked() bool {
 // it matches the credential version bound to this generation. A same-reference
 // credential rotation without a generation bump, or a mismatch between
 // instances sharing one generation, is rejected without exposing the value.
-func (w *Worker) resolveVerifiedSecret(ctx context.Context, cfg Config) (string, error) {
+// Fingerprints are isolated per tenant/generation in tenant mode.
+func (w *Worker) resolveVerifiedSecret(ctx context.Context, scopeKey string, cfg Config) (string, error) {
 	if w == nil || w.secrets == nil {
 		return "", ErrSecretUnavailable
 	}
@@ -449,68 +636,227 @@ func (w *Worker) resolveVerifiedSecret(ctx context.Context, cfg Config) (string,
 		}
 		return secret, nil
 	}
+	key := scopeKey + "|" + cfg.SecretRef + "|" + strconv.FormatInt(cfg.Generation, 10)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.pinnedSecretFingerprint == "" || w.pinnedSecretGeneration != cfg.Generation || w.pinnedSecretRef != cfg.SecretRef {
-		w.pinnedSecretGeneration = cfg.Generation
-		w.pinnedSecretRef = cfg.SecretRef
-		w.pinnedSecretFingerprint = fingerprint
+	pinned, ok := w.pinnedSecrets[key]
+	if !ok {
+		w.pinnedSecrets[key] = pinnedSecret{ref: cfg.SecretRef, fingerprint: fingerprint}
 		return secret, nil
 	}
-	if subtle.ConstantTimeCompare([]byte(w.pinnedSecretFingerprint), []byte(fingerprint)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(pinned.fingerprint), []byte(fingerprint)) != 1 {
 		return "", ErrStale
 	}
 	return secret, nil
 }
 
+type callScope struct {
+	cfg        Config
+	state      SharedState
+	policyRev  int64
+	tenantMode bool
+}
+
+func tenantScopeKey(tenantID, workspaceID string, generation, policyRev int64) string {
+	return tenantID + "|" + workspaceID + "|" + strconv.FormatInt(generation, 10) + "|" + strconv.FormatInt(policyRev, 10)
+}
+
+func checkTenantScope(scope TenantScope, job Job) error {
+	if !scope.State.Enabled || !scope.Config.Enabled || !scope.Config.Allows(job.TenantID, job.WorkspaceID) {
+		return ErrRevoked
+	}
+	if scope.State.Generation != job.Generation || scope.Config.Generation != job.Generation {
+		return ErrStale
+	}
+	if scope.PolicyRev < 1 || scope.PolicyRev != job.PolicyRev {
+		return ErrStale
+	}
+	cfg := scope.Config.clone()
+	cfg.Normalize()
+	if scope.State.Digest != "" && scope.State.Digest != cfg.Digest() {
+		return ErrStale
+	}
+	return nil
+}
+
+func tenantGenerationKey(tenantID string, generation int64) string {
+	return tenantID + "|" + strconv.FormatInt(generation, 10)
+}
+
+func (w *Worker) isScopeRevokedLocked(job Job) bool {
+	if w.tenantGate == nil {
+		return w.revoked
+	}
+	if w.revoked {
+		return true
+	}
+	if w.revokedGenerations[tenantGenerationKey(job.TenantID, job.Generation)] {
+		return true
+	}
+	return w.revokedScopes[tenantScopeKey(job.TenantID, job.WorkspaceID, job.Generation, job.PolicyRev)]
+}
+
+func (w *Worker) isScopeRevoked(job Job) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.isScopeRevokedLocked(job)
+}
+
+func (w *Worker) activeForScopeLocked(tenantID string, tenantMode bool) int {
+	if !tenantMode {
+		return len(w.active)
+	}
+	count := 0
+	for _, call := range w.active {
+		if call != nil && call.tenantID == tenantID {
+			count++
+		}
+	}
+	return count
+}
+
+func (w *Worker) rateKey(job Job, tenantMode bool) string {
+	if tenantMode {
+		return job.TenantID
+	}
+	return ""
+}
+
 // resolveInvocation validates the job against the active configuration and
 // resolves server-side credentials. It never returns credential material in an
 // error.
-func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *activeCall, <-chan struct{}, Config, error) {
+func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *activeCall, <-chan struct{}, callScope, error) {
 	if err := job.Validate(); err != nil {
-		return Invocation{}, nil, nil, Config{}, fmt.Errorf("%w: %v", ErrSendDenied, err)
+		return Invocation{}, nil, nil, callScope{}, fmt.Errorf("%w: %v", ErrSendDenied, err)
+	}
+	if w.tenantGate != nil {
+		return w.resolveTenantInvocation(ctx, job)
 	}
 	cfg, err := w.loadActiveConfig()
 	if err != nil {
-		return Invocation{}, nil, nil, Config{}, err
+		return Invocation{}, nil, nil, callScope{}, err
 	}
 	if !cfg.Allows(job.TenantID, job.WorkspaceID) {
-		return Invocation{}, nil, nil, Config{}, ErrRevoked
+		return Invocation{}, nil, nil, callScope{}, ErrRevoked
 	}
-	if _, err := w.checkSharedState(ctx, cfg, job); err != nil {
-		return Invocation{}, nil, nil, Config{}, err
+	state, err := w.checkSharedState(ctx, cfg, job)
+	if err != nil {
+		return Invocation{}, nil, nil, callScope{}, err
 	}
 	profile, tpl, ok := cfg.Profile(job.ProfileID)
 	if !ok || !ProfileSupportsStep(profile, job.Step) || profile.Model != job.Model ||
 		profile.TemplateDigest != job.TemplateDigest || tpl.ID != profile.TemplateID || tpl.Version != profile.TemplateVersion {
-		return Invocation{}, nil, nil, Config{}, ErrStale
+		return Invocation{}, nil, nil, callScope{}, ErrStale
 	}
 	if profile.MaxCostPerCallMicros > 0 && profile.MaxCostPerCallMicros > cfg.Limits.MaxCostPerCallMicros {
-		return Invocation{}, nil, nil, Config{}, ErrStale
+		return Invocation{}, nil, nil, callScope{}, ErrStale
 	}
 	if !job.Deadline.IsZero() && !w.now().Before(job.Deadline) {
-		return Invocation{}, nil, nil, Config{}, ErrDeadline
+		return Invocation{}, nil, nil, callScope{}, ErrDeadline
 	}
 	if w.guard.AuthorizeSend != nil {
 		if err := w.guard.AuthorizeSend(ctx, job); err != nil {
-			return Invocation{}, nil, nil, Config{}, fmt.Errorf("%w: %v", ErrSendDenied, err)
+			return Invocation{}, nil, nil, callScope{}, fmt.Errorf("%w: %v", ErrSendDenied, err)
 		}
 	}
 	if w.secrets == nil {
-		return Invocation{}, nil, nil, Config{}, ErrSecretUnavailable
+		return Invocation{}, nil, nil, callScope{}, ErrSecretUnavailable
 	}
-	secret, err := w.resolveVerifiedSecret(ctx, cfg)
+	secret, err := w.resolveVerifiedSecret(ctx, "", cfg)
 	if err != nil {
-		return Invocation{}, nil, nil, Config{}, err
+		return Invocation{}, nil, nil, callScope{}, err
 	}
-	// Re-check revocation and state after resolving the credential, before an
-	// in-flight slot is registered.
+	return w.registerInvocation(job, cfg, state, state.Rev, secret, profile, tpl, nil)
+}
+
+// resolveTenantInvocation resolves the immutable tenant scope from the primary
+// database, takes the shared tenant send fence, revalidates under it and
+// registers the in-flight call. The fence is released once the request bytes
+// have been written (via Invocation.OnRequestWritten) or on abort.
+func (w *Worker) resolveTenantInvocation(ctx context.Context, job Job) (Invocation, *activeCall, <-chan struct{}, callScope, error) {
+	pre, err := w.tenantGate.ResolveForJob(ctx, job)
+	if err != nil {
+		return Invocation{}, nil, nil, callScope{}, err
+	}
+	if err := checkTenantScope(pre, job); err != nil {
+		return Invocation{}, nil, nil, callScope{}, err
+	}
+	if w.isScopeRevoked(job) {
+		return Invocation{}, nil, nil, callScope{}, ErrRevoked
+	}
+	lease, err := w.tenantGate.LockSend(ctx, job)
+	if err != nil {
+		return Invocation{}, nil, nil, callScope{}, err
+	}
+	release := onceRelease(lease.Release)
+	scope := lease.Scope
+	if err := checkTenantScope(scope, job); err != nil {
+		release()
+		return Invocation{}, nil, nil, callScope{}, err
+	}
+	cfg := scope.Config.clone()
+	cfg.Normalize()
+	profile, tpl, ok := cfg.Profile(job.ProfileID)
+	if !ok || !ProfileSupportsStep(profile, job.Step) || profile.Model != job.Model ||
+		profile.TemplateDigest != job.TemplateDigest || tpl.ID != profile.TemplateID || tpl.Version != profile.TemplateVersion {
+		release()
+		return Invocation{}, nil, nil, callScope{}, ErrStale
+	}
+	if profile.MaxCostPerCallMicros > 0 && profile.MaxCostPerCallMicros > cfg.Limits.MaxCostPerCallMicros {
+		release()
+		return Invocation{}, nil, nil, callScope{}, ErrStale
+	}
+	if !job.Deadline.IsZero() && !w.now().Before(job.Deadline) {
+		release()
+		return Invocation{}, nil, nil, callScope{}, ErrDeadline
+	}
+	if w.guard.AuthorizeSend != nil {
+		if err := w.guard.AuthorizeSend(ctx, job); err != nil {
+			release()
+			return Invocation{}, nil, nil, callScope{}, fmt.Errorf("%w: %v", ErrSendDenied, err)
+		}
+	}
+	if w.secrets == nil {
+		release()
+		return Invocation{}, nil, nil, callScope{}, ErrSecretUnavailable
+	}
+	secret, err := w.resolveVerifiedSecret(ctx, job.TenantID, cfg)
+	if err != nil {
+		release()
+		return Invocation{}, nil, nil, callScope{}, err
+	}
+	return w.registerInvocation(job, cfg, scope.State, scope.PolicyRev, secret, profile, tpl, release)
+}
+
+func onceRelease(release func()) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if release != nil {
+				release()
+			}
+		})
+	}
+}
+
+// registerInvocation applies the pre-send concurrency, rate, budget, pricing
+// and revocation guards for both legacy and tenant modes, records the
+// in-flight call and returns the resolved invocation. The tenant fence
+// release callback (when non-nil) is invoked on every rejection path.
+func (w *Worker) registerInvocation(job Job, cfg Config, state SharedState, policyRev int64, secret string, profile Profile, tpl Template, release func()) (Invocation, *activeCall, <-chan struct{}, callScope, error) {
+	tenantMode := w.tenantGate != nil
+	reject := func(err error) (Invocation, *activeCall, <-chan struct{}, callScope, error) {
+		if release != nil {
+			release()
+		}
+		return Invocation{}, nil, nil, callScope{}, err
+	}
 	maxCostPerCall := cfg.Limits.MaxCostPerCallMicros
 	if profile.MaxCostPerCallMicros > 0 && profile.MaxCostPerCallMicros < maxCostPerCall {
 		maxCostPerCall = profile.MaxCostPerCallMicros
 	}
 	if profile.InputMicrosPerMillionTokens <= 0 || profile.OutputMicrosPerMillionTokens <= 0 {
-		return Invocation{}, nil, nil, Config{}, ErrPricingUnavailable
+		return reject(ErrPricingUnavailable)
 	}
 	worstCaseCost, costErr := WorstCaseCallCostMicros(
 		worstCaseRequestBytes(tpl.Body, job.Input),
@@ -519,21 +865,33 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 		profile.OutputMicrosPerMillionTokens,
 	)
 	if costErr != nil {
-		return Invocation{}, nil, nil, Config{}, ErrPricingUnavailable
+		return reject(ErrPricingUnavailable)
 	}
 	tenant := tenantKey(job.TenantID)
 	window := time.Duration(cfg.Limits.CostWindowMinutes) * time.Minute
 	w.mu.Lock()
-	if w.revoked {
+	if w.isScopeRevokedLocked(job) {
 		w.mu.Unlock()
-		return Invocation{}, nil, nil, Config{}, ErrRevoked
+		return reject(ErrRevoked)
+	}
+	// Enforce both the deployment-wide ceiling and the per-tenant ceiling in
+	// the same critical section. Tenant mode resolves a per-tenant config, but
+	// MaxConcurrency/MaxRequestsPerMinute remain the deployment-wide ceilings
+	// while the per-tenant fields carry the resolved tenant allowance.
+	if len(w.active) >= cfg.Limits.MaxConcurrency {
+		w.mu.Unlock()
+		return reject(ErrCapacity)
+	}
+	if w.activeByTenant[tenant] >= cfg.Limits.MaxConcurrencyPerTenant {
+		w.mu.Unlock()
+		return reject(ErrCapacity)
 	}
 	now := w.now()
 	if maxCostPerCall > 0 && worstCaseCost > maxCostPerCall {
 		w.metrics.budgetRejections++
 		w.metricTenantLocked(tenant).BudgetDenied++
 		w.mu.Unlock()
-		return Invocation{}, nil, nil, Config{}, ErrBudgetExceeded
+		return reject(ErrBudgetExceeded)
 	}
 	spent := w.tenantSpendWithinWindowLocked(tenant, now, window)
 	reserved := w.tenantReserved[tenant]
@@ -542,15 +900,7 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 		w.metrics.budgetRejections++
 		w.metricTenantLocked(tenant).BudgetDenied++
 		w.mu.Unlock()
-		return Invocation{}, nil, nil, Config{}, ErrBudgetExceeded
-	}
-	if len(w.active) >= cfg.Limits.MaxConcurrency {
-		w.mu.Unlock()
-		return Invocation{}, nil, nil, Config{}, ErrCapacity
-	}
-	if w.activeByTenant[tenant] >= cfg.Limits.MaxConcurrencyPerTenant {
-		w.mu.Unlock()
-		return Invocation{}, nil, nil, Config{}, ErrCapacity
+		return reject(ErrBudgetExceeded)
 	}
 	cutoff := now.Add(-time.Minute)
 	kept := w.sendTimes[:0]
@@ -562,8 +912,9 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 	w.sendTimes = kept
 	if len(w.sendTimes) >= cfg.Limits.MaxRequestsPerMinute {
 		w.mu.Unlock()
-		return Invocation{}, nil, nil, Config{}, ErrRateLimit
+		return reject(ErrRateLimit)
 	}
+	limitPerMinute := cfg.Limits.MaxRequestsPerMinutePerTenant
 	tenantSent := w.sendTimesByTenant[tenant]
 	tenantKept := tenantSent[:0]
 	for _, t := range tenantSent {
@@ -571,29 +922,36 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 			tenantKept = append(tenantKept, t)
 		}
 	}
-	if len(tenantKept) >= cfg.Limits.MaxRequestsPerMinutePerTenant {
+	if len(tenantKept) >= limitPerMinute {
 		w.sendTimesByTenant[tenant] = tenantKept
 		w.metricTenantLocked(tenant).RateLimited++
 		w.mu.Unlock()
-		return Invocation{}, nil, nil, Config{}, ErrRateLimit
+		return reject(ErrRateLimit)
 	}
 	w.sendTimes = append(w.sendTimes, now)
 	w.sendTimesByTenant[tenant] = append(tenantKept, now)
 	w.costWindow = window
-	callCancel := func() {}
-	call := &activeCall{cancel: callCancel, tenant: tenant, reserved: worstCaseCost}
-	revokedCh := w.revokedCh
-	key := job.CallID
-	if key == "" {
-		key = job.AttemptID
+	call := &activeCall{
+		cancel:      func() {},
+		done:        make(chan struct{}),
+		tenantID:    job.TenantID,
+		workspaceID: job.WorkspaceID,
+		generation:  job.Generation,
+		policyRev:   job.PolicyRev,
+		release:     release,
+		tenant:      tenant,
+		reserved:    worstCaseCost,
 	}
-	// Set a cancellable context owned by the worker; the caller context still
-	// cancels it through the derived context created in Process.
-	w.active[key] = call
+	revokedCh := w.revokedCh
+	activeKey := activeCallKey(tenantMode, job)
+	w.active[activeKey] = call
 	w.activeByTenant[tenant]++
 	w.tenantReserved[tenant] = reserved + worstCaseCost
 	w.mu.Unlock()
-	_ = callCancel
+	var onRequestWritten func()
+	if release != nil {
+		onRequestWritten = onceRelease(release)
+	}
 	inv := Invocation{
 		Job:                          job,
 		BaseURL:                      cfg.BaseURL,
@@ -608,8 +966,20 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 		MaxCostPerCallMicros:         maxCostPerCall,
 		InputMicrosPerMillionTokens:  profile.InputMicrosPerMillionTokens,
 		OutputMicrosPerMillionTokens: profile.OutputMicrosPerMillionTokens,
+		OnRequestWritten:             onRequestWritten,
 	}
-	return inv, call, revokedCh, cfg, nil
+	return inv, call, revokedCh, callScope{cfg: cfg, state: state, policyRev: policyRev, tenantMode: tenantMode}, nil
+}
+
+func activeCallKey(tenantMode bool, job Job) string {
+	key := job.CallID
+	if key == "" {
+		key = job.AttemptID
+	}
+	if tenantMode {
+		return tenantScopeKey(job.TenantID, job.WorkspaceID, job.Generation, job.PolicyRev) + "|" + key
+	}
+	return key
 }
 
 // Process executes one claimed job and finalizes its outbox row through the
@@ -646,17 +1016,17 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	// Resolve invocation, then derive the cancellable call context and wire
 	// the cancellation slot. resolveInvocation registers the slot atomically
 	// before returning; attach the real cancel function here.
-	inv, reg, revokedCh, cfg, err := w.resolveInvocation(ctx, job)
+	inv, reg, revokedCh, scope, err := w.resolveInvocation(ctx, job)
 	if err != nil {
 		return err
 	}
+	tenantMode := w.tenantGate != nil
+	key := activeCallKey(tenantMode, job)
+	releaseFence := onceRelease(inv.OnRequestWritten)
+	defer releaseFence()
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	key := job.CallID
-	if key == "" {
-		key = job.AttemptID
-	}
-	window := time.Duration(cfg.Limits.CostWindowMinutes) * time.Minute
+	window := time.Duration(scope.cfg.Limits.CostWindowMinutes) * time.Minute
 	sent := false
 	cleanup := func() {
 		w.mu.Lock()
@@ -695,7 +1065,7 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		// the authoritative attempt identity persisted under the scope lock.
 		inv.Job = job
 	}
-	if w.isRevoked() {
+	if w.isRevoked() || w.isScopeRevoked(job) {
 		return ErrRevoked
 	}
 
@@ -728,6 +1098,10 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		cancel()
 		w.cancelUnderlying(key, reg)
 		return ErrRevoked
+	case <-reg.done:
+		cancel()
+		w.cancelUnderlying(key, reg)
+		return ErrRevoked
 	case <-ctx.Done():
 		cancel()
 		w.cancelUnderlying(key, reg)
@@ -738,11 +1112,11 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		return ErrDeadline
 	case out := <-resultCh:
 		if out.err != nil {
-			return fmt.Errorf("splitllm: external invocation failed: %w", out.err)
+			return safeInvocationError(out.err)
 		}
 		result = out.result
 	}
-	if w.isRevoked() {
+	if w.isRevoked() || w.isScopeRevoked(job) {
 		return ErrRevoked
 	}
 	durationMS := w.now().Sub(callStarted).Milliseconds()
@@ -767,7 +1141,34 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	}
 	// Write-back rechecks the current generation/revocation, binding snapshot
 	// and the pre-write-back guard. A stale in-flight result is dropped.
-	if _, err := w.checkSharedState(ctx, cfg, job); err != nil {
+	if tenantMode {
+		if providerAuthConfigFailure(result) {
+			// A provider authentication or configuration failure marks this
+			// tenant generation unavailable locally and in the shared primary
+			// state before any write-back. Other instances, restarts and late
+			// successful results therefore fail closed until an explicit
+			// configuration change advances the generation.
+			w.revokeTenantScope(job)
+			markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			markErr := w.tenantGate.MarkGenerationUnavailable(markCtx, job)
+			cancel()
+			if markErr != nil {
+				return ErrRevoked
+			}
+			return ErrRevoked
+		}
+		if err := w.writeBackTenant(ctx, job, result); err != nil {
+			return err
+		}
+		settled = true
+		if result.ErrorCode == "" {
+			w.recordSucceeded(tenant)
+		} else {
+			w.recordFailed(tenant)
+		}
+		return nil
+	}
+	if _, err := w.checkSharedState(ctx, scope.cfg, job); err != nil {
 		return err
 	}
 	if !job.Deadline.IsZero() && !w.now().Before(job.Deadline) {
@@ -782,7 +1183,7 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if w.isRevoked() {
 		return ErrRevoked
 	}
-	if _, err := w.checkSharedState(ctx, cfg, job); err != nil {
+	if _, err := w.checkSharedState(ctx, scope.cfg, job); err != nil {
 		return err
 	}
 	if w.writer == nil {
@@ -796,6 +1197,47 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		w.recordSucceeded(tenant)
 	} else {
 		w.recordFailed(tenant)
+	}
+	return nil
+}
+
+// writeBackTenant performs the tenant-mode write-back under the shared tenant
+// fence: it re-resolves the tenant scope from the primary database, rejects
+// any generation, policy revision, disabled state or revoked-scope change,
+// then commits the conditional write-back and only afterwards releases the
+// fence so a concurrent tenant change can never interleave.
+func (w *Worker) writeBackTenant(ctx context.Context, job Job, result Result) error {
+	if w.isScopeRevoked(job) {
+		return ErrRevoked
+	}
+	if !job.Deadline.IsZero() && !w.now().Before(job.Deadline) {
+		return ErrDeadline
+	}
+	lease, err := w.tenantGate.LockWriteBack(ctx, job)
+	if err != nil {
+		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrStale) {
+			return ErrRevoked
+		}
+		return fmt.Errorf("%w: %v", ErrWriteBackDenied, err)
+	}
+	release := onceRelease(lease.Release)
+	defer release()
+	if err := checkTenantScope(lease.Scope, job); err != nil {
+		return ErrRevoked
+	}
+	if !job.Deadline.IsZero() && !w.now().Before(job.Deadline) {
+		return ErrDeadline
+	}
+	if w.guard.AuthorizeWriteBack != nil {
+		if err := w.guard.AuthorizeWriteBack(ctx, job); err != nil {
+			return fmt.Errorf("%w: %v", ErrWriteBackDenied, err)
+		}
+	}
+	if w.writer == nil {
+		return ErrWorkerIncomplete
+	}
+	if err := w.writer.WriteBack(ctx, job, result); err != nil {
+		return fmt.Errorf("splitllm: external write-back failed: %w", err)
 	}
 	return nil
 }
@@ -863,8 +1305,71 @@ func (w *Worker) removeActiveLocked(key string, reg *activeCall) {
 func (w *Worker) cancelUnderlying(key string, reg *activeCall) {
 	w.mu.Lock()
 	if call, ok := w.active[key]; ok && call == reg {
-		call.cancel()
+		call.cancelNow()
 		w.removeActiveLocked(key, reg)
+	}
+	w.mu.Unlock()
+}
+
+func providerAuthConfigFailure(result Result) bool {
+	switch result.ProviderStatus {
+	case 401, 403, 404:
+		return true
+	default:
+		return false
+	}
+}
+
+// safeInvocationError maps an invoker failure to a fixed error classification
+// without forwarding raw provider, transport or template text. Callers, logs,
+// trackers and persisted job errors only observe safe sentinel errors.
+func safeInvocationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, ErrInvocationDeadline):
+		return ErrDeadline
+	case errors.Is(err, ErrInvocationRejected):
+		return ErrInvocationRejected
+	case errors.Is(err, ErrCredentialReflected):
+		return ErrCredentialReflected
+	case errors.Is(err, ErrSecretUnavailable):
+		return ErrSecretUnavailable
+	case errors.Is(err, ErrEgressDenied):
+		return ErrEgressDenied
+	case errors.Is(err, ErrEgressRedirect):
+		return ErrEgressRedirect
+	case errors.Is(err, ErrEgressTLS):
+		return ErrEgressTLS
+	case errors.Is(err, ErrResponseTooLarge):
+		return ErrResponseTooLarge
+	default:
+		return ErrInvocationFailed
+	}
+}
+
+// revokeTenantScope marks one tenant/workspace generation and policy revision
+// unavailable in this worker and cancels the other in-flight calls bound to
+// the same scope. Other tenants, workspaces and newer generations are
+// unaffected.
+func (w *Worker) revokeTenantScope(job Job) {
+	w.mu.Lock()
+	if w.revokedGenerations == nil {
+		w.revokedGenerations = map[string]bool{}
+	}
+	w.revokedGenerations[tenantGenerationKey(job.TenantID, job.Generation)] = true
+	for _, call := range w.active {
+		if call == nil {
+			continue
+		}
+		if call.tenantID == job.TenantID && call.generation == job.Generation {
+			call.cancelNow()
+		}
 	}
 	w.mu.Unlock()
 }

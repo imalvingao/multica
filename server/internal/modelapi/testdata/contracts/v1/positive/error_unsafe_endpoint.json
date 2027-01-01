@@ -1,0 +1,6 @@
+{
+  "code": "UNSAFE_ENDPOINT",
+  "reason": "INVALID",
+  "request_id": "71000000-0000-4000-8000-000000000013",
+  "field": "base_url"
+}

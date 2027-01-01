@@ -203,6 +203,11 @@ func RouteInventory() []Route {
 		{http.MethodGet, "/api/tenants/{tid}/migration/reports", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
 		{http.MethodPost, "/api/tenants/{tid}/migration/conflicts/resolve", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
 		{http.MethodPost, "/api/tenants/{tid}/migration/access-conversion/batch", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
+		{http.MethodGet, "/api/tenants/{tid}/model-api", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
+		{http.MethodPut, "/api/tenants/{tid}/model-api", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
+		{http.MethodPut, "/api/tenants/{tid}/model-api/state", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
+		{http.MethodPut, "/api/tenants/{tid}/model-api/secret", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
+		{http.MethodPost, "/api/tenants/{tid}/model-api/test", CategoryTenantConsole, GuardTenantControlPlane, AuthTenantAdmin},
 
 		// Workspace governance.
 		{http.MethodPost, "/api/workspaces/{id}/join-requests", CategoryWorkspaceGovernance, GuardTenantModeFull, AuthWorkspaceActor},
@@ -210,6 +215,8 @@ func RouteInventory() []Route {
 		{http.MethodPost, "/api/workspaces/{id}/join-requests/{reqId}/approve", CategoryWorkspaceGovernance, GuardTenantModeFull, AuthWorkspaceActor},
 		{http.MethodPost, "/api/workspaces/{id}/join-requests/{reqId}/reject", CategoryWorkspaceGovernance, GuardTenantModeFull, AuthWorkspaceActor},
 		{http.MethodPost, "/api/workspaces/{id}/projects/{pid}/access-conversion", CategoryWorkspaceGovernance, GuardPlatformSaaS, AuthProjectActor},
+		{http.MethodGet, "/api/workspaces/{id}/model-api", CategoryWorkspaceGovernance, GuardTenantControlPlane, AuthWorkspaceActor},
+		{http.MethodPut, "/api/workspaces/{id}/model-api/choices", CategoryWorkspaceGovernance, GuardTenantControlPlane, AuthWorkspaceActor},
 
 		// Agent governance.
 		{http.MethodPost, "/api/agents/{id}/scope-change-requests", CategoryAgentGovernance, GuardTenantModeFull, AuthAgentManager},

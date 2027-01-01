@@ -1,0 +1,15 @@
+DROP TRIGGER IF EXISTS trg_workspace_model_choice_item_guard ON workspace_model_choice_item;
+DROP TRIGGER IF EXISTS trg_workspace_model_choice_guard ON workspace_model_choice;
+DROP TRIGGER IF EXISTS trg_tenant_model_profile_guard ON tenant_model_profile;
+DROP TRIGGER IF EXISTS trg_tenant_model_config_guard ON tenant_model_config;
+DROP FUNCTION IF EXISTS workspace_model_choice_item_guard();
+DROP FUNCTION IF EXISTS workspace_model_choice_guard();
+DROP FUNCTION IF EXISTS tenant_model_profile_guard();
+DROP FUNCTION IF EXISTS tenant_model_config_guard();
+DROP TABLE IF EXISTS model_change_outbox;
+DROP TABLE IF EXISTS model_command;
+DROP TABLE IF EXISTS workspace_model_choice_item;
+DROP TABLE IF EXISTS workspace_model_choice;
+DROP TABLE IF EXISTS tenant_model_profile;
+DROP TABLE IF EXISTS tenant_model_config;
+DROP SEQUENCE IF EXISTS tenant_model_generation_seq;

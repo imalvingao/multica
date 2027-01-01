@@ -14,6 +14,10 @@ type SplitExternalConfig struct {
 	Enabled    bool
 	Generation int64
 	PolicyRev  int64
+	// UnavailableReason is set only by the enterprise workspace model policy
+	// projection when the tenant model configuration cannot serve external
+	// calls. It carries a frozen M1 reason code and never any management field.
+	UnavailableReason string
 }
 
 // SplitExternalConfigReader loads the current external-executor switch and
@@ -75,7 +79,10 @@ func (s *SplitService) splitExternalConfig(ctx context.Context, scope Scope) (Sp
 	if !cfg.Enabled {
 		return cfg, nil
 	}
-	if cfg.Generation < 1 || cfg.PolicyRev < 1 {
+	if cfg.Generation < 0 || cfg.PolicyRev < 1 {
+		return SplitExternalConfig{}, splitErrLLMUnavailable("executor")
+	}
+	if cfg.Generation < 1 && cfg.UnavailableReason == "" {
 		return SplitExternalConfig{}, splitErrLLMUnavailable("executor")
 	}
 	return cfg, nil
