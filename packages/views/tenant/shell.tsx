@@ -270,13 +270,6 @@ export function TenantConsoleShell({
       { key: "audit", href: tenantSectionPath(tenantId, "audit"), label: t(($) => $.tenant.auditTitle) },
     );
   }
-  if (isAdmin && isActive) {
-    navItems.push({
-      key: "init",
-      href: `${tenantSectionPath(tenantId, "init")}?tab=model-api`,
-      label: t(($) => $.nav.init),
-    });
-  }
   navItems.push({ key: "settings", href: tenantSectionPath(tenantId, "settings"), label: t(($) => $.nav.settings) });
 
   return (

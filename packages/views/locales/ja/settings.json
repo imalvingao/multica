@@ -756,6 +756,8 @@
     "groups": {
       "personal": "個人",
       "workspace": "ワークスペース",
+      "enterprise": "エンタープライズ",
+      "integrations": "連携とアクセス",
       "issues": "イシュー設定",
       "connections": "連携",
       "device": "このデバイス"

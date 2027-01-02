@@ -11,7 +11,7 @@ Une fois GitHub connecté, Multica associe automatiquement les pull requests à 
 
 En mode **Identité Git de la machine hôte** (compatibilité), la GitHub App lit uniquement les dépôts autorisés lors de l'installation tandis que les agents utilisent les identifiants Git et `gh` locaux de l'hôte. Lorsque **Identité Bot gérée** est activée, la GitHub App émet à la demande des jetons éphémères limités au dépôt via le proxy `gh` de Multica pour pousser des branches, ouvrir des pull requests, modifier `.github/workflows/` (si **Workflows : Read and write** est accordé) et commenter ou fermer des issues GitHub (si **Issues : Read and write** est accordé). Pour les actions d'administration de compte/dépôt ou les dépôts hors du périmètre de la GitHub App connectée, le mode Bot géré bascule automatiquement vers le `gh` local **uniquement** sur un runtime local personnel confirmé et déclenché directement par son propriétaire ; les exécutions cloud, inter-utilisateurs, sans propriétaire ou autonomes (autopilot) sont bloquées.
 
-Multica auto-hébergé peut aussi connecter en parallèle des instances Forgejo, Gitea ou GitLab auto-hébergées, avec la même association automatique des PR, le même changement de statut à la fusion et le même affichage de la CI. Le point d'entrée est **Configuration → Code** ; voir [Fournisseurs Git auto-hébergés](/vcs-integration). Multica Cloud ne propose pas ce point d'entrée.
+Multica auto-hébergé peut aussi connecter en parallèle des instances Forgejo, Gitea ou GitLab auto-hébergées, avec la même association automatique des PR, le même changement de statut à la fusion et le même affichage de la CI. Le point d'entrée est **Paramètres → Intégrations et accès → Code** ; voir [Fournisseurs Git auto-hébergés](/vcs-integration). Multica Cloud ne propose pas ce point d'entrée.
 
 ## Connecter GitHub
 
@@ -21,7 +21,7 @@ Une nouvelle connexion exige aussi le contrôle de l’installation GitHub : une
 
 <Steps>
 <Step>
-Ouvrez **Configuration → Code**.
+Ouvrez **Paramètres → Intégrations et accès → Code**.
 </Step>
 <Step>
 Sur la ligne **GitHub**, cliquez sur **Connecter GitHub**.
@@ -46,7 +46,7 @@ La **connexion GitHub** détermine de quels dépôts Multica reçoit les événe
 
 ## Interrupteurs de fonctions
 
-La section **Pull requests et tâches** de **Configuration → Code** comporte ces réglages. **Mettre en pause les fonctionnalités GitHub**, dans le menu **⋯** de la ligne GitHub, suspend la synchronisation des PR et les deux formes d’attribution automatique des commits sans déconnecter la GitHub App.
+La section **Pull requests et tâches** de **Paramètres → Intégrations et accès → Code** comporte ces réglages. **Mettre en pause les fonctionnalités GitHub**, dans le menu **⋯** de la ligne GitHub, suspend la synchronisation des PR et les deux formes d’attribution automatique des commits sans déconnecter la GitHub App.
 
 | Réglage | Effet |
 |---|---|
@@ -101,7 +101,7 @@ Une fois associées, les PR apparaissent dans le bloc **Pull requests** du déta
 
 Le statut CI et la possibilité de fusion proviennent d'instantanés que Multica récupère depuis l'API GitHub, et les deux sont indépendants ; les PR fusionnées ou fermées n'affichent plus ni l'un ni l'autre. Lorsque GitHub est momentanément indisponible, la carte conserve le dernier instantané et le signale comme périmé. Multica actualise les instantanés uniquement pour les PR associées à une tâche Multica ou surveillées par un réveil de conversation qui attend la fin de leurs vérifications : les webhooks, les événements CI et l'actualisation périodique ignorent les autres PR, de sorte que le quota de l'API GitHub de l'installation n'est dépensé que pour les PR utilisées par Multica.
 
-Pour les dépôts sans GitHub App connectée (dépôts open source externes ou espaces sans App installée), les membres peuvent tout de même coller l'URL d'une PR GitHub publique depuis **Ajouter → Pull request** dans la barre latérale, et les agents utilisant `gh` sur un runtime local lié à son propriétaire synchronisent automatiquement l'état, la CI et la possibilité de fusion. Le daemon local de chaque membre n'interroge périodiquement **que** les PR locales ouvertes liées ou synchronisées par ce membre (jamais celles d'un autre membre), et les webhooks de la GitHub App restent toujours prioritaires si une App est connectée ensuite. Mettre en pause les fonctionnalités GitHub dans **Configuration → Code → GitHub → ⋯** désactive également cette synchronisation et cette interrogation locales.
+Pour les dépôts sans GitHub App connectée (dépôts open source externes ou espaces sans App installée), les membres peuvent tout de même coller l'URL d'une PR GitHub publique depuis **Ajouter → Pull request** dans la barre latérale, et les agents utilisant `gh` sur un runtime local lié à son propriétaire synchronisent automatiquement l'état, la CI et la possibilité de fusion. Le daemon local de chaque membre n'interroge périodiquement **que** les PR locales ouvertes liées ou synchronisées par ce membre (jamais celles d'un autre membre), et les webhooks de la GitHub App restent toujours prioritaires si une App est connectée ensuite. Mettre en pause les fonctionnalités GitHub dans **Paramètres → Intégrations et accès → Code → GitHub → ⋯** désactive également cette synchronisation et cette interrogation locales.
 
 Sous la liste, une ligne indique ce qui va se passer : par exemple *Passe à Terminé quand #19 est fusionnée*, ou quelle PR a été fermée sans fusion. Quand une seule PR attend sa fusion, sa ligne l'indique directement : *À la fusion → Terminé*. Cette ligne n'apparaît pas lorsque l'espace de travail ne change pas le statut ou que la tâche a déjà le statut cible.
 
@@ -109,7 +109,7 @@ Cliquez sur une entrée pour ouvrir la PR sur GitHub. Désactiver la **Barre lat
 
 ## Quand des PR fusionnées changent le statut d'une tâche [#quand-une-pr-fusionnée-fait-passer-une-tâche-à-terminé]
 
-Une PR fusionnée ne signifie pas forcément que la tâche est terminée : c'est donc l'espace de travail qui décide de l'effet d'une fusion, dans **Configuration → Code → Après la fusion des PR, passer la tâche à**. Choisissez `Done` (la valeur par défaut des nouveaux espaces de travail), un autre statut de type démarré ou terminé (un statut personnalisé comme *En attente de recette* convient aussi), ou **Ne pas changer**. Les espaces de travail qui existaient avant ce réglage conservent leur comportement : si la fusion ne terminait pas toujours leurs tâches, ils démarrent sur **Ne pas changer**.
+Une PR fusionnée ne signifie pas forcément que la tâche est terminée : c'est donc l'espace de travail qui décide de l'effet d'une fusion, dans **Paramètres → Intégrations et accès → Code → Après la fusion des PR, passer la tâche à**. Choisissez `Done` (la valeur par défaut des nouveaux espaces de travail), un autre statut de type démarré ou terminé (un statut personnalisé comme *En attente de recette* convient aussi), ou **Ne pas changer**. Les espaces de travail qui existaient avant ce réglage conservent leur comportement : si la fusion ne terminait pas toujours leurs tâches, ils démarrent sur **Ne pas changer**.
 
 Une tâche passe au statut choisi lorsque toutes les conditions suivantes sont réunies :
 
@@ -134,7 +134,7 @@ Si un même identifiant correspond à une tâche dans plusieurs des espaces de t
 
 ## Déconnecter
 
-Dans **Configuration → Code**, choisissez **Déconnecter** à côté du compte à retirer. Seule la connexion de cette installation à l’espace courant est supprimée ; les autres continuent de recevoir des événements. L’App reste installée sur GitHub et les PR et liens existants sont conservés.
+Dans **Paramètres → Intégrations et accès → Code**, choisissez **Déconnecter** à côté du compte à retirer. Seule la connexion de cette installation à l’espace courant est supprimée ; les autres continuent de recevoir des événements. L’App reste installée sur GitHub et les PR et liens existants sont conservés.
 
 Pour révoquer l'autorisation d'accès aux dépôts côté GitHub, désinstallez l'App ou ajustez son périmètre de dépôts depuis la page des installations de GitHub Apps de votre compte personnel ou de votre organisation. Après la désinstallation, tous les espaces de travail Multica liés à cette installation cessent de recevoir des événements.
 
@@ -220,7 +220,7 @@ Lors de la mise à niveau d'un déploiement existant, exécutez d'abord les migr
 make migrate-up
 ```
 
-Redémarrez le serveur API, puis effectuez la connexion dans **Configuration → Code**.
+Redémarrez le serveur API, puis effectuez la connexion dans **Paramètres → Intégrations et accès → Code**.
 
 </Step>
 </Steps>

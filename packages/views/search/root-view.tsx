@@ -6,7 +6,6 @@ import { Command as CommandPrimitive } from "cmdk";
 import { useQuery } from "@tanstack/react-query";
 import { useChatStore } from "@multica/core/chat";
 import { useCommandFrecencyStore } from "@multica/core/command-bar";
-import { isInitSettingsTab } from "@multica/core/navigation";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { inboxUnreadSummaryOptions, unreadWorkspaceIds } from "@multica/core/inbox/queries";
 import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-store";
@@ -27,7 +26,7 @@ import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { useT } from "../i18n";
 import { HighlightText } from "./highlight-text";
 import { stripMentionMarkdown } from "../issues/utils/strip-mention-markdown";
-import { initHref, settingsHref } from "../settings/components/settings-navigation";
+import { settingsHref } from "../settings/components/settings-navigation";
 import { SETUP_ROOT_SEARCH_TAB } from "../settings/components/use-settings-search-index";
 import { useIssueTargetWriter } from "./issue-target";
 import { usePalette } from "./palette-context";
@@ -439,7 +438,11 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
                 typeLabel={pathLabel}
                 onSelect={() => {
                   if (hit.entry.tab === SETUP_ROOT_SEARCH_TAB) {
-                    palette.navigate(p.init());
+                    palette.navigate(
+                      hit.entry.landingTab
+                        ? settingsHref(p.settings(), new URLSearchParams(), hit.entry.landingTab)
+                        : p.settings(),
+                    );
                     return;
                   }
                   const detail = {
@@ -447,9 +450,7 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
                     integration: hit.entry.integration,
                   };
                   palette.navigate(
-                    isInitSettingsTab(hit.entry.tab)
-                      ? initHref(p.init(), new URLSearchParams(), hit.entry.tab, detail)
-                      : settingsHref(p.settings(), new URLSearchParams(), hit.entry.tab, detail),
+                    settingsHref(p.settings(), new URLSearchParams(), hit.entry.tab, detail),
                   );
                 }}
               />
@@ -491,6 +492,28 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
         </PaletteGroup>
       ),
     });
+  }
+
+  // Setup keyword searches ("Setup" / "Init" / "初始化") carry the migrated
+  // Setup entry in Settings. Lift that Settings group above generic keyword
+  // matches (notably the Pages > Settings row, whose keyword also answers
+  // "setup" and "init") so pressing Enter lands directly on the Setup landing
+  // tab. Never lift it above label-level matches (>= 30: pinyin, word-prefix,
+  // prefix, exact), so short prefixes like "in" or "s"/"se"/"set" still open
+  // Inbox or Settings first.
+  const setupHit = model.settings[0]?.item.entry.tab === SETUP_ROOT_SEARCH_TAB;
+  if (setupHit) {
+    const settingsGroup = groups.find((group) => group.key === "settings");
+    if (settingsGroup) {
+      const topOther = groups.reduce(
+        (max, group) =>
+          group === settingsGroup ? max : Math.max(max, group.score),
+        0,
+      );
+      if (settingsGroup.score <= topOther && topOther < 30) {
+        settingsGroup.score = topOther + 1;
+      }
+    }
   }
 
   groups.sort(

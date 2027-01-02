@@ -756,6 +756,8 @@
     "groups": {
       "personal": "个人",
       "workspace": "工作区",
+      "enterprise": "企业",
+      "integrations": "集成与接入",
       "issues": "任务定制",
       "connections": "集成",
       "device": "本设备"

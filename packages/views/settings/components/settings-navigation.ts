@@ -1,4 +1,3 @@
-import { isInitSettingsTab } from "@multica/core/navigation";
 import type { ListWecomInstallationsResponse, MemberRole } from "@multica/core/types";
 
 /** Messaging integrations that live under the Channels page. */
@@ -158,22 +157,73 @@ export function settingsHref(
 }
 
 /**
- * Resolve a legacy or current Settings URL that now belongs to the Setup page.
- * Returns null when the location stays in daily settings.
+ * Former Setup tabs in the order they appeared on the retired `/init` page:
+ * Integrations & access first, then This device, then Enterprise. The first
+ * visible entry is where the old Setup landing page and keyword searches go.
  */
-export function resolveInitLocation(params: URLSearchParams): SettingsLocation | null {
-  const location = resolveSettingsLocation(params);
-  return isInitSettingsTab(location.tab) ? location : null;
+export const FORMER_SETUP_TAB_ORDER = [
+  "code",
+  "channels",
+  "mcp",
+  "plugins",
+  "access",
+  "model-api",
+  "daemon",
+  "voice-input",
+  "storage",
+  "updates",
+] as const;
+
+/** First visible former Setup tab (integrations first, then device/enterprise). */
+export function firstVisibleSetupTab(
+  visibleTabs: ReadonlySet<string>,
+): string | undefined {
+  return FORMER_SETUP_TAB_ORDER.find((tab) => visibleTabs.has(tab));
 }
 
-/** Same URL contract as `settingsHref`, applied to the Setup page. */
-export function initHref(
-  pathname: string,
+/**
+ * Target of a legacy `/<workspace>/init` URL (with optional `tab`/`section`
+ * and other query parameters) once Setup moved into Settings. Resolves legacy
+ * tab aliases, carries unrelated parameters, and keeps the fragment.
+ *
+ * A missing `tab` keeps the old Setup landing behavior instead of defaulting
+ * to the personal Profile tab. Tabs that are unknown or hidden for the current
+ * user/platform (for example the web-invisible `daemon`) also land on the
+ * first visible former Setup tab.
+ */
+export function legacyInitRedirectHref(
+  settingsPath: string,
   searchParams: URLSearchParams,
-  tab: string,
-  detail: { section?: string; integration?: string; view?: string } = {},
+  hash: string,
+  visibleTabs: ReadonlySet<string>,
 ) {
-  return settingsHref(pathname, searchParams, tab, detail);
+  const requestedTab = searchParams.get("tab");
+  const resolved = resolveSettingsLocation(searchParams);
+  const fallbackTab = firstVisibleSetupTab(visibleTabs) ?? resolved.tab;
+  const keepLocation =
+    requestedTab !== null && visibleTabs.has(resolved.tab);
+  const location: SettingsLocation = keepLocation
+    ? resolved
+    : { tab: fallbackTab, section: null, integration: null };
+  const params = new URLSearchParams(searchParams);
+  const comment = params.get("comment");
+  params.set("tab", location.tab);
+  params.delete("section");
+  params.delete("integration");
+  params.delete("scope");
+  params.delete("view");
+  params.delete("comment");
+  if (location.section) params.set("section", location.section);
+  const integration =
+    location.integration ??
+    (location.tab === "channels"
+      ? (searchParams.get("integration") ?? undefined)
+      : undefined);
+  if (integration) params.set("integration", integration);
+  const view = searchParams.get("view");
+  if (view) params.set("view", view);
+  if (comment !== null) params.set("comment", comment);
+  return `${settingsPath}?${params.toString()}${hash}`;
 }
 
 /** The Apps page for a retired settings link, keeping the connect result. */

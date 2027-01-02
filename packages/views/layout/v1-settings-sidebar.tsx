@@ -29,7 +29,7 @@ import { useViewerAppsOverview } from "../common/use-viewer-apps-overview";
 import { useT } from "../i18n";
 import { AppLink, useNavigation } from "../navigation";
 import { HighlightText } from "../search/highlight-text";
-import { initHref, resolveSettingsLocation, settingsHref } from "../settings/components/settings-navigation";
+import { resolveSettingsLocation, settingsHref } from "../settings/components/settings-navigation";
 import { searchSettings, type SettingsSearchEntry } from "../settings/components/settings-search";
 import {
   SETUP_ROOT_SEARCH_TAB,
@@ -43,7 +43,7 @@ import {
 import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { isPathWithin } from "./panel-nav";
 import { useOwnOfflineRunsAlert } from "./panels/team-status";
-import { isInitSettingsTab, useV1SidebarStore } from "@multica/core/navigation";
+import { useV1SidebarStore } from "@multica/core/navigation";
 
 interface SettingsNavRow {
   id: string;
@@ -106,22 +106,16 @@ export function V1SettingsSidebar({
     groups: visibleGroups,
     tabs: visibleTabs = [],
     tabByValue = new Map(),
-    initTabs = [],
-    initTabByValue = new Map(),
   } = useVisibleSettingsTabs({ isGuest });
-  const searchTabs = useMemo(
-    () => [...visibleTabs, ...initTabs],
-    [visibleTabs, initTabs],
-  );
+  const searchTabs = visibleTabs;
   const searchTabByValue = useMemo(() => {
     const map = new Map<string, SetupSearchTabMeta>(tabByValue);
-    for (const [value, tab] of initTabByValue) map.set(value, tab);
     map.set(
       SETUP_ROOT_SEARCH_TAB,
       setupSearchTabMeta(tSettings(($) => $.page.init.title)),
     );
     return map;
-  }, [tabByValue, initTabByValue, tSettings]);
+  }, [tabByValue, tSettings]);
   const lastWorkspacePath = useV1SidebarStore((s) => (wsId ? s.lastWorkspacePath[wsId] : undefined));
   const backHref = lastWorkspacePath || p.issues();
 
@@ -293,7 +287,7 @@ export function V1SettingsSidebar({
           key: "workspace",
           subgroups,
         });
-      } else if (scopeGroup.key === "device") {
+      } else {
         const items: SettingsNavRow[] = scopeGroup.subgroups.flatMap((sg) =>
           sg.entries.map((entry) => ({
             id: `settings:${entry.value}`,
@@ -301,14 +295,15 @@ export function V1SettingsSidebar({
             href: tabHref(entry.value),
             icon: entry.icon,
             active: onSettingsRoute && activeSettingsTab === entry.value,
+            adminOnly: entry.adminOnly,
           })),
         );
         if (items.length > 0) {
           result.push({
-            key: "device",
+            key: scopeGroup.key,
             subgroups: [
               {
-                key: "device",
+                key: scopeGroup.key,
                 label: scopeGroup.navLabel ?? scopeGroup.label,
                 items,
               },
@@ -405,17 +400,17 @@ export function V1SettingsSidebar({
       return;
     }
     if (result.tab === SETUP_ROOT_SEARCH_TAB) {
-      navigation.push(p.init());
+      navigation.push(
+        result.landingTab
+          ? settingsHref(p.settings(), new URLSearchParams(), result.landingTab)
+          : p.settings(),
+      );
       return;
     }
     const detail = {
       section: result.anchor,
       integration: result.integration,
     };
-    if (isInitSettingsTab(result.tab)) {
-      navigation.push(initHref(p.init(), new URLSearchParams(), result.tab, detail));
-      return;
-    }
     navigation.push(
       settingsHref(
         p.settings(),
@@ -565,6 +560,7 @@ export function V1SettingsSidebar({
           navScopes.map((scope, scopeIndex) => (
             <div
               key={scope.key}
+              data-settings-group={scope.key}
               className={cn(scopeIndex > 0 && "mt-4 border-t border-surface-border pt-4")}
             >
               {scope.subgroups.map((subgroup, subgroupIndex) => {

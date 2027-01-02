@@ -3,14 +3,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Lock, Search, X } from "@multica/ui/icons";
 import { prefersReducedMotion } from "@multica/core/appearance";
-import { isInitSettingsTab, useV1LayoutOverride } from "@multica/core/navigation";
+import { useV1LayoutOverride } from "@multica/core/navigation";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { useCurrentMember } from "@multica/core/permissions";
 import { isImeComposing } from "@multica/core/utils";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { useSidebarSafe } from "@multica/ui/components/ui/sidebar";
 import { cn } from "@multica/ui/lib/utils";
-import { initHref, movedAppsHref, resolveSettingsLocation, settingsHref } from "./settings-navigation";
+import { movedAppsHref, resolveSettingsLocation, settingsHref } from "./settings-navigation";
 import { AppLink, useNavigation } from "../../navigation";
 import { useRestoredScrollRef } from "../../platform/scroll-restoration";
 import { EMPTY_EXTRA_DEVICE_TABS, renderSettingsTabContent, type ExtraSettingsTab } from "./settings-tab-content";
@@ -33,6 +33,7 @@ import {
   type SettingsTabMeta,
   type SetupSearchTabMeta,
 } from "./use-settings-tabs";
+import { ModelApiScopeProvider } from "./model-api-scope";
 import { wakeupsHref } from "../../autopilots/components/wakeups-tab";
 import { CollapsedNavTrigger, PageHeader } from "../../layout/page-header";
 import { PanelHeader } from "../../layout/panel-nav";
@@ -42,27 +43,6 @@ import { WorkspaceAvatar } from "../../workspace/workspace-avatar";
 import { useT } from "../../i18n";
 
 export type { ExtraSettingsTab };
-
-function setupRedirectHref(
-  pathname: string,
-  searchParams: URLSearchParams,
-  location: ReturnType<typeof resolveSettingsLocation>,
-): string {
-  const href = initHref(pathname, searchParams, location.tab, {
-    section: location.section ?? undefined,
-    integration:
-      location.integration ??
-      (location.tab === "channels"
-        ? (searchParams.get("integration") ?? undefined)
-        : undefined),
-    view: searchParams.get("view") ?? undefined,
-  });
-  const comment = searchParams.get("comment");
-  if (comment === null) return href;
-  const params = new URLSearchParams(href.slice(href.indexOf("?") + 1));
-  params.set("comment", comment);
-  return `${pathname}?${params.toString()}`;
-}
 
 interface SettingsPageProps {
   /** Device settings supplied by the desktop platform. */
@@ -102,7 +82,7 @@ export function SettingsPage({
   const sidebar = useSidebarSafe();
   const hideInnerListColumn = v1Enabled && !sidebar?.isCompact;
   const listCollapsed = useListColumnCollapsed();
-  const { groups, tabs, tabByValue, initTabs, initTabByValue } =
+  const { groups, tabs, tabByValue, modelApiTab, modelApiAccess } =
     useVisibleSettingsTabs({
       isGuest,
       extraDeviceTabs,
@@ -112,21 +92,24 @@ export function SettingsPage({
   const wakeupsTarget = wakeupsHref(paths.autopilots());
   const appsMoved = location.tab === "apps";
   const appsTarget = movedAppsHref(paths.apps(), navigation.searchParams, location.section);
-  const initMoved = isInitSettingsTab(location.tab);
-  const initTarget = initMoved
-    ? setupRedirectHref(paths.init(), navigation.searchParams, location)
-    : null;
   const { replace } = navigation;
   useEffect(() => {
     if (wakeupsMoved) replace(wakeupsTarget);
     else if (appsMoved) replace(appsTarget);
-    else if (initTarget) replace(initTarget);
-  }, [wakeupsMoved, wakeupsTarget, appsMoved, appsTarget, initTarget, replace]);
+  }, [wakeupsMoved, wakeupsTarget, appsMoved, appsTarget, replace]);
   const candidate =
     location.tab === "billing" && !tabByValue.has("billing")
       ? "workspace"
       : location.tab;
-  const active = tabByValue.get(candidate) ?? tabs[0]!;
+  // While capabilities are undecided the model API entry stays hidden from the
+  // navigation, but a direct deep link keeps its pending shell mounted (the
+  // tab renders a skeleton and sends no request). Resolved-but-denied deep
+  // links fall back to the first visible tab.
+  const pendingModelApi =
+    location.tab === "model-api" && modelApiAccess.status === "loading";
+  const active = pendingModelApi
+    ? modelApiTab
+    : (tabByValue.get(candidate) ?? tabs[0]!);
   const href = (value: string) =>
     settingsHref(navigation.pathname, navigation.searchParams, value);
 
@@ -150,13 +133,12 @@ export function SettingsPage({
   // --- search ---------------------------------------------------------------
   const [query, setQuery] = useState("");
   const [activeResult, setActiveResult] = useState(0);
-  const searchTabs = useMemo(() => [...tabs, ...initTabs], [tabs, initTabs]);
+  const searchTabs = tabs;
   const searchTabByValue = useMemo(() => {
     const map = new Map<string, SetupSearchTabMeta>(tabByValue);
-    for (const [value, tab] of initTabByValue) map.set(value, tab);
     map.set(SETUP_ROOT_SEARCH_TAB, setupSearchTabMeta(t(($) => $.page.init.title)));
     return map;
-  }, [tabByValue, initTabByValue, t]);
+  }, [tabByValue, t]);
   const index = useSettingsSearchIndex(searchTabs, { role });
   const results = useMemo(() => searchSettings(index, query), [index, query]);
   const openResult = (position: number) => {
@@ -164,14 +146,15 @@ export function SettingsPage({
     if (!result) return;
     setActiveResult(position);
     if (result.tab === SETUP_ROOT_SEARCH_TAB) {
-      navigation.push(paths.init());
+      navigation.push(
+        result.landingTab
+          ? settingsHref(paths.settings(), new URLSearchParams(), result.landingTab)
+          : paths.settings(),
+      );
       return;
     }
-    const basePath = isInitSettingsTab(result.tab)
-      ? paths.init()
-      : navigation.pathname;
     navigation.push(
-      settingsHref(basePath, navigation.searchParams, result.tab, {
+      settingsHref(navigation.pathname, navigation.searchParams, result.tab, {
         section: result.anchor,
         integration: result.integration,
       }),
@@ -306,6 +289,11 @@ export function SettingsPage({
   const showTopChromeTitle = detailOpen || scrolled;
 
   return (
+    <ModelApiScopeProvider
+      surface="workspace"
+      tenantId={null}
+      access={modelApiAccess}
+    >
     <div data-mc="settings-page" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background md:flex-row">
       {!hideInnerListColumn && (
         <ListColumn
@@ -395,6 +383,7 @@ export function SettingsPage({
         </div>
         <nav
           aria-label={t(($) => $.page.title)}
+          data-slot="settings-nav"
           className="hidden min-h-0 overflow-x-hidden overflow-y-auto px-2 scrollbar-gutter-panel pb-6 md:block"
         >
           {query ? (
@@ -403,6 +392,7 @@ export function SettingsPage({
             groups.map((group, groupIndex) => (
               <div
                 key={group.key}
+                data-settings-group={group.key}
                 className={cn(
                   groupIndex > 0 && "mt-4 border-t border-surface-border pt-4",
                 )}
@@ -526,9 +516,7 @@ export function SettingsPage({
             className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]"
           >
             <div className="mx-auto w-full max-w-(--settings-column) px-4 pb-12 pt-3 sm:px-6 md:px-10 md:pb-14 md:pt-4">
-              {active.scopeKey === "workspace" &&
-              active.value !== "taxonomy" &&
-              (roleLoadError || roleRetrying) ? (
+              {active.roleGated && (roleLoadError || roleRetrying) ? (
                 <SettingsTab title={active.label} scope="workspace">
                   <SettingsLoadError
                     message={t(($) => $.members.members_load_failed)}
@@ -541,7 +529,7 @@ export function SettingsPage({
                     }}
                   />
                 </SettingsTab>
-              ) : roleLoading && active.scopeKey === "workspace" ? null : (
+              ) : roleLoading && active.roleGated ? null : (
                 renderSettingsTabContent(active.value, extraDeviceTabs)
               )}
             </div>
@@ -549,5 +537,6 @@ export function SettingsPage({
         </SettingsHeaderContext.Provider>
       </div>
     </div>
+    </ModelApiScopeProvider>
   );
 }

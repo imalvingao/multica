@@ -110,7 +110,7 @@ Access decides which members can run this agent (assign, @-mention, or chat):
 
 Only the agent owner can change Access; workspace admins cannot. Workspace `owner`s and `admin`s can manage the rest of the configuration, but cannot use their admin role to run agents they aren't granted.
 
-After creation, **Setup → Developer access → Run logs** also includes **Restrict tool details**, which the agent owner or a workspace `owner` or `admin` can turn on so only they see tool inputs and outputs in run logs while everyone else still sees tool names, durations, thinking, and replies. See [Permissions and Access](/agents#permissions-and-access).
+After creation, **Settings → Integrations & access → Developer access → Run logs** also includes **Restrict tool details**, which the agent owner or a workspace `owner` or `admin` can turn on so only they see tool inputs and outputs in run logs while everyone else still sees tool names, durations, thinking, and replies. See [Permissions and Access](/agents#permissions-and-access).
 
 ## Configuration after creation
 
@@ -166,12 +166,12 @@ When names collide, the agent's own entry wins over an assigned workspace server
 
 ### Shared workspace MCP servers
 
-When several agents need the same MCP server, you don't have to enter its URL and token on each of them. A workspace `owner` or `admin` adds it once under **Setup → Shared MCP tools**, then assigns it to the agents that need it.
+When several agents need the same MCP server, you don't have to enter its URL and token on each of them. A workspace `owner` or `admin` adds it once under **Settings → Integrations & access → Shared MCP tools**, then assigns it to the agents that need it.
 
 <Steps>
 <Step>
 
-An admin opens **Setup → Shared MCP tools**, clicks **Add server**, and enters a name and configuration.
+An admin opens **Settings → Integrations & access → Shared MCP tools**, clicks **Add server**, and enters a name and configuration.
 
 </Step>
 <Step>
@@ -186,7 +186,7 @@ Each assignment has its own switch, so you can turn a server off for one agent w
 </Step>
 </Steps>
 
-In the **Setup → Shared MCP tools** list, each server shows "Used by N agents" or "Not assigned to any agent". Keep in mind:
+In the **Settings → Integrations & access → Shared MCP tools** list, each server shows "Used by N agents" or "Not assigned to any agent". Keep in mind:
 
 - **Configuration is write-only.** Once saved, URLs, commands, headers, and environment values are never shown again, to anyone, owners included. To change them, click **Replace configuration** and enter a complete new configuration. Renaming keeps the configuration and every assignment.
 - **Deleting affects every agent.** Removing a server in Settings also removes it from every agent it was assigned to, starting with each agent's next run. To stop just one agent from using it, switch it off or remove it on that agent's **MCP** tab.

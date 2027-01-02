@@ -2,23 +2,12 @@ import React from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DragEndEvent } from "@dnd-kit/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Download, HardDrive, Terminal } from "@multica/ui/icons";
 import { ApiClient } from "@multica/core/api/client";
 import { setApiInstance } from "@multica/core/api";
-import { configStore } from "@multica/core/config";
-import { PLUGINS_V1_FLAG } from "@multica/core/feature-flags";
-import { useInitMenuOrderStore } from "@multica/core/navigation";
 import { renderWithI18n } from "../../test/i18n";
 import { AppShellProvider } from "../../layout/app-shell-context";
-import { SpacePanel } from "../../layout/space-panel";
 import { SidebarProvider } from "@multica/ui/components/ui/sidebar";
-
-vi.mock("../../layout/panels/work-panel", () => ({
-  WorkPanel: () => null,
-  KeptRowsRelease: () => null,
-}));
 
 const stub = vi.hoisted(() => (name: string) => () => ({
   [name]: () => <div>{name}</div>,
@@ -55,20 +44,6 @@ vi.mock("./plugins-tab", stub("PluginsTab"));
 vi.mock("./mcp-tab", stub("McpTab"));
 vi.mock("./billing-tab", stub("BillingTab"));
 
-const dnd = vi.hoisted(() => ({
-  onDragEnd: undefined as ((event: DragEndEvent) => void) | undefined,
-}));
-vi.mock("@dnd-kit/core", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dnd-kit/core")>();
-  return {
-    ...actual,
-    DndContext: (props: React.ComponentProps<typeof actual.DndContext>) => {
-      dnd.onDragEnd = props.onDragEnd;
-      return <actual.DndContext {...props} />;
-    },
-  };
-});
-
 const refetchRole = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const shell = vi.hoisted(() => ({
   role: "owner" as "owner" | "admin" | "member" | "guest" | null,
@@ -80,20 +55,20 @@ const shell = vi.hoisted(() => ({
 }));
 
 vi.mock("@multica/core/paths", () => ({
-  spaceForPath: () => "init",
+  spaceForPath: () => "settings",
   useCurrentWorkspace: () => ({
     id: "ws-1",
     name: "Acme",
     feature_flags: {},
   }),
   useWorkspacePaths: () => ({
-    init: () => "/acme/init",
     settings: () => "/acme/settings",
-    workspace: () => ({ settings: () => "/acme/settings" }),
+    autopilots: () => "/acme/autopilots",
+    apps: () => "/acme/apps",
   }),
 }));
 vi.mock("@multica/core/permissions", () => ({
-  useIsGuest: () => false,
+  useIsGuest: () => shell.role === "guest",
   useCurrentMember: () => ({
     role: shell.role,
     isLoading: shell.roleLoading,
@@ -101,6 +76,9 @@ vi.mock("@multica/core/permissions", () => ({
     isFetching: shell.roleFetching,
     refetch: refetchRole,
   }),
+}));
+vi.mock("@multica/core/workspace/avatar-url", () => ({
+  resolvePublicFileUrl: (url: string | null | undefined) => url ?? null,
 }));
 vi.mock("../../platform/local-directory", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../platform/local-directory")>()),
@@ -111,71 +89,29 @@ vi.mock("../../platform/local-voice", async (importOriginal) => ({
   localVoiceAPI: () => (shell.voice ? ({} as never) : undefined),
 }));
 
-const navigationState = { search: "" };
+const navigationState = { search: "", hash: "", pathname: "/acme/settings" };
 const replace = vi.fn();
 const push = vi.fn();
 vi.mock("../../navigation/context", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../navigation/context")>()),
   useNavigation: () => ({
     searchParams: new URLSearchParams(navigationState.search),
-    hash: "",
-    pathname: "/acme/init",
+    hash: navigationState.hash,
+    pathname: navigationState.pathname,
     replace,
     push,
   }),
 }));
 
-import { InitPage, type InitPageProps } from "./init-page";
-
-const STORAGE_KEY = "multica_init_menu_order";
-
-function deviceTabs(): NonNullable<InitPageProps["extraDeviceTabs"]> {
-  return [
-    {
-      value: "daemon",
-      label: "Daemon",
-      icon: Terminal,
-      content: <div>DaemonPanel</div>,
-    },
-    {
-      value: "storage",
-      label: "Storage",
-      icon: HardDrive,
-      content: <div>StoragePanel</div>,
-    },
-    {
-      value: "updates",
-      label: "Updates",
-      icon: Download,
-      content: <div>UpdatesPanel</div>,
-    },
-  ];
-}
-
-function tabOrder(group: "integrations" | "device" | "enterprise"): string[] {
-  return Array.from(
-    document.querySelectorAll<HTMLElement>(
-      `[data-init-group="${group}"] [data-init-tab]`,
-    ),
-  ).map((el) => el.getAttribute("data-init-tab") ?? "");
-}
-
-function drag(from: string, to: string) {
-  act(() => {
-    dnd.onDragEnd?.({
-      active: { id: from },
-      over: { id: to },
-    } as DragEndEvent);
-  });
-}
+import { InitPage } from "./init-page";
+import { SettingsPage } from "./settings-page";
+import { legacyInitRedirectHref } from "./settings-navigation";
 
 beforeEach(() => {
   localStorage.clear();
-  useInitMenuOrderStore.setState({
-    order: { integrations: null, device: null },
-  });
-  localStorage.clear();
   navigationState.search = "";
+  navigationState.hash = "";
+  navigationState.pathname = "/acme/settings";
   shell.role = "owner";
   shell.roleLoading = false;
   shell.roleError = false;
@@ -185,7 +121,6 @@ beforeEach(() => {
   replace.mockClear();
   push.mockClear();
   refetchRole.mockClear();
-  configStore.getState().setFeatureFlags({});
   modelApiAccess.current = {
     status: "resolved",
     userId: "user-1",
@@ -198,389 +133,264 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  configStore.getState().setFeatureFlags({});
   vi.unstubAllGlobals();
 });
 
-describe("InitPage layout", () => {
-  it("renders all Setup entries grouped under Integrations and This device", () => {
+const MEMBER_VISIBLE_TABS = new Set([
+  "profile",
+  "preferences",
+  "appearance",
+  "notifications",
+  "shortcuts",
+  "workspace",
+  "members",
+  "workflows",
+  "taxonomy",
+  "quick-actions",
+  "code",
+  "channels",
+  "mcp",
+  "access",
+]);
+
+const GUEST_VISIBLE_TABS = new Set([
+  "profile",
+  "preferences",
+  "appearance",
+  "notifications",
+  "shortcuts",
+  "access",
+]);
+
+describe("legacy /init redirect", () => {
+  it.each([
+    // Missing or unsupported tabs land on the former Setup landing tab (Code
+    // for members/admins), never the personal Profile tab.
+    ["", "/acme/settings?tab=code"],
+    ["tab=not-a-real-tab", "/acme/settings?tab=code"],
+    ["tab=not-a-real-tab&keep=1", "/acme/settings?tab=code&keep=1"],
+    // The web build has no device tabs, so its daemon link falls back too.
+    ["tab=daemon", "/acme/settings?tab=code"],
+    ["tab=voice-input&section=voice-model", "/acme/settings?tab=code"],
+    ["tab=code", "/acme/settings?tab=code"],
+    ["tab=code&section=github&keep=1", "/acme/settings?tab=code&keep=1&section=github"],
+    ["tab=access", "/acme/settings?tab=access"],
+    ["tab=tokens", "/acme/settings?tab=access&section=tokens"],
+    ["tab=multica-mcp", "/acme/settings?tab=access&section=mcp"],
+    ["tab=multica-mcp&view=logs&comment=c-1", "/acme/settings?tab=access&section=mcp&view=logs&comment=c-1"],
+    ["tab=repositories&github_connected=1", "/acme/settings?tab=code&github_connected=1&section=repositories"],
+    ["tab=github&github_grant=g1", "/acme/settings?tab=code&github_grant=g1"],
+    ["tab=channels&integration=slack&keep=1", "/acme/settings?tab=channels&keep=1&integration=slack"],
+    ["tab=lark", "/acme/settings?tab=channels"],
+    ["tab=labels&scope=skill", "/acme/settings?tab=taxonomy&section=skill"],
+    ["tab=profile", "/acme/settings?tab=profile"],
+  ])("redirects /init?%s into Settings with query intact", (search, expected) => {
+    navigationState.pathname = "/acme/init";
+    navigationState.search = search;
+    renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith(expected);
+  });
+
+  it("lands a bare /init for a guest on Developer access", () => {
+    shell.role = "guest";
+    navigationState.pathname = "/acme/init";
+    renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith("/acme/settings?tab=access");
+  });
+
+  it.each([
+    ["", "/acme/settings?tab=access"],
+    ["tab=not-a-real-tab", "/acme/settings?tab=access"],
+    ["tab=code", "/acme/settings?tab=access"],
+    ["tab=daemon", "/acme/settings?tab=access"],
+    ["tab=tokens", "/acme/settings?tab=access&section=tokens"],
+    ["tab=tokens&keep=1#tokens", "/acme/settings?tab=access&keep=1&section=tokens#tokens"],
+  ])("falls back to Developer access for guests on /init?%s", (search, expected) => {
+    shell.role = "guest";
+    const [query, fragment] = search.split("#");
+    navigationState.pathname = "/acme/init";
+    navigationState.search = query ?? "";
+    navigationState.hash = fragment ? `#${fragment}` : "";
+    renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith(expected);
+  });
+
+  it("keeps desktop device tabs and voice input deep links on the desktop shell", () => {
     shell.desktop = true;
     shell.voice = true;
-    configStore.getState().setFeatureFlags({ [PLUGINS_V1_FLAG]: true });
-
-    renderWithI18n(<InitPage extraDeviceTabs={deviceTabs()} />);
-
-    expect(
-      screen.getByRole("heading", { level: 1, name: "Setup" }),
-    ).toBeInTheDocument();
-    const nav = screen.getByRole("navigation", { name: "Setup" });
-    expect(
-      within(nav).getByRole("heading", { level: 2, name: "Integrations & access" }),
-    ).toBeInTheDocument();
-    expect(
-      within(nav).getByRole("heading", { level: 2, name: "This device" }),
-    ).toBeInTheDocument();
-
-    expect(tabOrder("integrations")).toEqual([
-      "code",
-      "channels",
-      "mcp",
-      "plugins",
-      "access",
-    ]);
-    expect(tabOrder("device")).toEqual([
-      "daemon",
-      "voice-input",
-      "storage",
-      "updates",
-    ]);
-    const links = within(nav).getAllByRole("link");
-    expect(links).toHaveLength(9);
-    expect(links.map((link) => link.getAttribute("href"))).toEqual([
-      "/acme/init?tab=code",
-      "/acme/init?tab=channels",
-      "/acme/init?tab=mcp",
-      "/acme/init?tab=plugins",
-      "/acme/init?tab=access",
-      "/acme/init?tab=daemon",
-      "/acme/init?tab=voice-input",
-      "/acme/init?tab=storage",
-      "/acme/init?tab=updates",
-    ]);
-  });
-
-  it("omits device tabs on web and when voice input is unavailable", () => {
-    renderWithI18n(<InitPage />);
-
-    expect(tabOrder("integrations")).toEqual([
-      "code",
-      "channels",
-      "mcp",
-      "access",
-    ]);
-    expect(document.querySelector('[data-init-group="device"]')).toBeNull();
-    expect(screen.queryByRole("link", { name: "Voice input" })).toBeNull();
-  });
-
-  it("shows desktop device tabs inside the desktop shell", () => {
-    shell.desktop = true;
-    shell.voice = true;
-
-    renderWithI18n(<InitPage />);
-
-    expect(tabOrder("device")).toEqual([
-      "daemon",
-      "voice-input",
-      "storage",
-      "updates",
-    ]);
-  });
-
-  it("keeps Developer access for guests while hiding workspace integrations", () => {
-    shell.desktop = true;
-    shell.voice = true;
-    shell.role = "guest";
-    configStore.getState().setFeatureFlags({ [PLUGINS_V1_FLAG]: true });
-
-    renderWithI18n(<InitPage extraDeviceTabs={deviceTabs()} />);
-
-    expect(tabOrder("integrations")).toEqual(["access"]);
-    expect(tabOrder("device")).toEqual([
-      "daemon",
-      "voice-input",
-      "storage",
-      "updates",
-    ]);
-    expect(screen.queryByRole("link", { name: "Code" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Messaging" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Shared MCP tools" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Plugins" })).toBeNull();
-    expect(
-      screen.getByRole("link", { name: "Developer access" }),
-    ).toHaveAttribute("href", "/acme/init?tab=access");
-  });
-
-  it("keeps only Developer access mounted for guest tokens and MCP deep links", () => {
-    shell.role = "guest";
-    const { rerender } = renderWithI18n(<InitPage />);
-
-    for (const section of ["tokens", "mcp"]) {
-      navigationState.search = `tab=access&section=${section}`;
-      rerender(<InitPage />);
-      expect(tabOrder("integrations")).toEqual(["access"]);
-      expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
-      expect(
-        screen.getByRole("link", { name: "Developer access" }),
-      ).toHaveAttribute("aria-current", "page");
-      expect(screen.queryByRole("link", { name: "Code" })).toBeNull();
-    }
-  });
-
-  it("gates Plugins on its feature flag and marks admin-only tabs for members", () => {
-    shell.role = "member";
-    const { rerender } = renderWithI18n(<InitPage />);
-
-    expect(tabOrder("integrations")).toEqual(["code", "channels", "mcp", "access"]);
-    expect(
-      screen.getAllByLabelText("Only owners and admins can change this"),
-    ).toHaveLength(2);
-
-    configStore.getState().setFeatureFlags({ [PLUGINS_V1_FLAG]: true });
-    rerender(<InitPage />);
-
-    expect(tabOrder("integrations")).toEqual([
-      "code",
-      "channels",
-      "mcp",
-      "plugins",
-      "access",
-    ]);
-    expect(
-      screen.getAllByLabelText("Only owners and admins can change this"),
-    ).toHaveLength(3);
-  });
-
-  it("does not show admin locks to owners", () => {
-    renderWithI18n(<InitPage />);
-
-    expect(
-      screen.queryByLabelText("Only owners and admins can change this"),
-    ).toBeNull();
-  });
-
-  it("renders Setup entries in one vertical column with wrapping labels", () => {
-    renderWithI18n(<InitPage extraDeviceTabs={deviceTabs()} />);
-
-    const nav = screen.getByRole("navigation", { name: "Setup" });
-    expect(nav).toHaveAttribute("data-slot", "init-nav");
-    expect(nav.closest('[data-slot="list-column"]')).not.toBeNull();
-    expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
-    expect(nav.querySelectorAll("[data-init-tab]")).toHaveLength(7);
-    for (const link of within(nav).getAllByRole("link")) {
-      expect(link.querySelector("span")?.className).toContain("break-words");
-      expect(link.className).not.toContain("truncate");
-    }
-    expect(document.querySelector('[data-slot="collab-nav"]')).toBeNull();
-  });
-
-  it("owns the vertical Setup column in the V1 layout without adding a duplicate in classic", () => {
-    const { rerender } = renderWithI18n(
-      <AppShellProvider v1Enabled>
-        <InitPage />
-      </AppShellProvider>,
+    navigationState.pathname = "/acme/init";
+    navigationState.search = "tab=daemon&section=status";
+    const { unmount } = renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/settings?tab=daemon&section=status",
     );
-    expect(screen.getByRole("navigation", { name: "Setup" })).toHaveAttribute(
-      "data-slot",
-      "init-nav",
-    );
-
-    rerender(
-      <AppShellProvider v1Enabled={false}>
-        <InitPage />
-      </AppShellProvider>,
-    );
-    expect(screen.queryByRole("navigation", { name: "Setup" })).toBeNull();
-    expect(screen.getByRole("heading", { level: 1, name: "Setup" })).toBeInTheDocument();
-  });
-});
-
-describe("InitPage active tab and deep links", () => {
-  it("selects the tab from the URL and mounts its panel", () => {
-    navigationState.search = "tab=access&section=tokens&view=logs";
-
+    unmount();
+    replace.mockClear();
+    navigationState.search = "tab=voice-input&section=voice-model";
     renderWithI18n(<InitPage />);
-
-    expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Developer access" }),
-    ).toHaveAttribute("aria-current", "page");
-  });
-
-  it("preserves unrelated query parameters when switching tabs", () => {
-    navigationState.search = "tab=channels&integration=slack&keep=1";
-
-    renderWithI18n(<InitPage />);
-
-    expect(screen.getByText("ChannelsTab")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Developer access" }),
-    ).toHaveAttribute(
-      "href",
-      "/acme/init?tab=access&keep=1",
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/settings?tab=voice-input&section=voice-model",
     );
   });
 
-  it("falls back to the first tab for unknown or out-of-scope URLs", () => {
-    shell.role = "guest";
-    navigationState.search = "tab=code";
+  it("keeps model API deep links when the enterprise tab is visible", () => {
+    grantModelApiAccess();
+    navigationState.pathname = "/acme/init";
+    navigationState.search = "tab=model-api&keep=1";
     renderWithI18n(<InitPage />);
-    expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Developer access" }),
-    ).toHaveAttribute("aria-current", "page");
-  });
-
-  it("handles the desktop tabs and their panels", () => {
-    navigationState.search = "tab=storage";
-    renderWithI18n(<InitPage extraDeviceTabs={deviceTabs()} />);
-
-    expect(screen.getByText("StoragePanel")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Storage" })).toHaveAttribute(
-      "aria-current",
-      "page",
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/settings?tab=model-api&keep=1",
     );
   });
 
-  it("gives every draggable tab an accessible reorder handle", () => {
-    renderWithI18n(<InitPage />);
-
-    const code = screen.getByRole("link", { name: "Code" }).closest("li")!;
-    expect(
-      within(code).getByRole("button", { name: "Reorder Code" }),
-    ).toBeInTheDocument();
-  });
-});
-
-describe("InitPage role loading", () => {
-  it("shows a retryable error instead of mounting workspace tabs when the role read fails", async () => {
-    shell.role = null;
-    shell.roleError = true;
-
-    renderWithI18n(<InitPage />);
-
-    expect(screen.queryByText("CodeTab")).toBeNull();
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Couldn't load members.");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    expect(refetchRole).toHaveBeenCalledTimes(1);
-    await screen.findByRole("button", { name: "Retry" });
-  });
-
-  it("still mounts personal tabs when the role read fails", () => {
-    shell.role = null;
-    shell.roleError = true;
-    navigationState.search = "tab=access";
-
-    renderWithI18n(<InitPage />);
-
-    expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
-  });
-
-  it("hides workspace tab content while the role is loading", () => {
+  it("waits for the member role before choosing a landing tab", () => {
     shell.role = null;
     shell.roleLoading = true;
+    navigationState.pathname = "/acme/init";
+    const { rerender } = renderWithI18n(<InitPage />);
+    expect(replace).not.toHaveBeenCalled();
 
+    shell.role = "guest";
+    shell.roleLoading = false;
+    rerender(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith("/acme/settings?tab=access");
+  });
+
+  it("keeps the fragment and never redirects back to /init", () => {
+    grantModelApiAccess();
+    navigationState.pathname = "/acme/init";
+    navigationState.search = "tab=model-api&section=profiles";
+    navigationState.hash = "#settings-heading";
     renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/settings?tab=model-api&section=profiles#settings-heading",
+    );
+    const target = legacyInitRedirectHref(
+      "/acme/settings",
+      new URLSearchParams(navigationState.search),
+      navigationState.hash,
+      new Set([...MEMBER_VISIBLE_TABS, "model-api"]),
+    );
+    expect(target.startsWith("/acme/settings?")).toBe(true);
+    expect(target).not.toContain("/init");
 
-    expect(screen.queryByText("CodeTab")).toBeNull();
+    expect(
+      legacyInitRedirectHref(
+        "/acme/settings",
+        new URLSearchParams(""),
+        "",
+        MEMBER_VISIBLE_TABS,
+      ),
+    ).toBe("/acme/settings?tab=code");
+    expect(
+      legacyInitRedirectHref(
+        "/acme/settings",
+        new URLSearchParams(""),
+        "",
+        GUEST_VISIBLE_TABS,
+      ),
+    ).toBe("/acme/settings?tab=access");
   });
 });
 
-describe("InitPage custom order", () => {
-  it("reorders a category by drag, persists it across reloads, and resets to default", async () => {
-    const { unmount } = renderWithI18n(<InitPage />);
-    const reset = screen.getByRole("button", { name: "Reset to default order" });
-    expect(reset).toBeDisabled();
+function grantModelApiAccess(
+  overrides: Partial<typeof modelApiAccess.current> = {},
+) {
+  modelApiAccess.current = {
+    status: "resolved",
+    userId: "user-1",
+    tenantId: "t1",
+    workspaceId: "ws-1",
+    canViewTenant: true,
+    canViewWorkspace: true,
+    canViewAny: true,
+    ...overrides,
+  };
+}
 
-    drag("access", "code");
+function renderWithQuery(ui: React.ReactElement, qc: QueryClient) {
+  return renderWithI18n(
+    <QueryClientProvider client={qc}>
+      <SidebarProvider>{ui}</SidebarProvider>
+    </QueryClientProvider>,
+  );
+}
 
-    expect(tabOrder("integrations")).toEqual([
-      "access",
-      "code",
-      "channels",
-      "mcp",
-    ]);
-    expect(reset).not.toBeDisabled();
-    expect(
-      screen.getByRole("link", { name: "Developer access" }),
-    ).toHaveAttribute("aria-current", "page");
+function renderClassicInit(qc: QueryClient) {
+  return renderWithQuery(
+    <AppShellProvider v1Enabled={false}>
+      <SettingsPage />
+    </AppShellProvider>,
+    qc,
+  );
+}
 
-    const persisted = localStorage.getItem(STORAGE_KEY);
-    expect(JSON.parse(persisted!).state.order.integrations).toEqual([
-      "access",
-      "code",
-      "channels",
-      "plugins",
-      "mcp",
-    ]);
+function renderV1Init(qc: QueryClient) {
+  return renderWithQuery(
+    <AppShellProvider v1Enabled>
+      <SettingsPage />
+    </AppShellProvider>,
+    qc,
+  );
+}
 
-    // Simulate a reload: forget in-memory state, restore the stored snapshot.
-    unmount();
-    localStorage.clear();
-    useInitMenuOrderStore.setState({
-      order: { integrations: null, device: null },
-    });
-    localStorage.setItem(STORAGE_KEY, persisted!);
-    await useInitMenuOrderStore.persist.rehydrate();
+function settingsNav() {
+  return screen.getByRole("navigation", { name: "Settings" });
+}
 
-    renderWithI18n(<InitPage />);
-    expect(tabOrder("integrations")).toEqual([
-      "access",
-      "code",
-      "channels",
-      "mcp",
-    ]);
-    expect(
-      screen.getByRole("link", { name: "Developer access" }),
-    ).toHaveAttribute("aria-current", "page");
-    expect(
-      screen.getByRole("button", { name: "Reset to default order" }),
-    ).not.toBeDisabled();
+function installModelApiFetch(handler: (pathname: string) => Response) {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const pathname = new URL(String(input)).pathname;
+      requests.push(pathname);
+      return handler(pathname);
+    }),
+  );
+  const client = new ApiClient("https://api.example.test");
+  client.setToken("token-1");
+  setApiInstance(client);
+  return requests;
+}
 
-    fireEvent.click(screen.getByRole("button", { name: "Reset to default order" }));
-    expect(tabOrder("integrations")).toEqual([
-      "code",
-      "channels",
-      "mcp",
-      "access",
-    ]);
-    expect(
-      screen.getByRole("button", { name: "Reset to default order" }),
-    ).toBeDisabled();
-    expect(
-      JSON.parse(localStorage.getItem(STORAGE_KEY)!).state.order.integrations,
-    ).toBeNull();
-  });
+function installModelApiWriteFetch(
+  handler: (
+    pathname: string,
+    init: RequestInit,
+  ) => Response | Promise<Response>,
+) {
+  const requests: { pathname: string; init: RequestInit }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input)).pathname;
+      const requestInit = init ?? {};
+      requests.push({ pathname, init: requestInit });
+      return handler(pathname, requestInit);
+    }),
+  );
+  const client = new ApiClient("https://api.example.test");
+  client.setToken("token-1");
+  setApiInstance(client);
+  return requests;
+}
 
-  it("keeps hidden tabs in their saved slots while reordering visible tabs", () => {
-    renderWithI18n(<InitPage />);
+function renderInitLayout(layout: "classic" | "multica_v1", qc: QueryClient) {
+  return layout === "classic" ? renderClassicInit(qc) : renderV1Init(qc);
+}
 
-    drag("access", "code");
+function writeHeaders(init: RequestInit): Record<string, string> {
+  return (init.headers ?? {}) as Record<string, string>;
+}
 
-    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).state.order.integrations).toEqual([
-      "access",
-      "code",
-      "channels",
-      "plugins",
-      "mcp",
-    ]);
-  });
-
-  it("reorders device tabs independently of integration tabs", () => {
-    shell.desktop = true;
-    renderWithI18n(<InitPage extraDeviceTabs={deviceTabs()} />);
-
-    drag("updates", "daemon");
-
-    expect(tabOrder("device")).toEqual([
-      "updates",
-      "daemon",
-      "storage",
-    ]);
-    expect(tabOrder("integrations")).toEqual([
-      "code",
-      "channels",
-      "mcp",
-      "access",
-    ]);
-    expect(
-      JSON.parse(localStorage.getItem(STORAGE_KEY)!).state.order,
-    ).toEqual({
-      integrations: null,
-      device: ["updates", "voice-input", "daemon", "storage"],
-    });
-  });
-});
+const INIT_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const MODEL_API_TENANT_VIEW = {
   configured: true,
@@ -652,148 +462,49 @@ const BF_TENANT_VIEW = {
   ],
 };
 
-const INIT_UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function installModelApiWriteFetch(
-  handler: (
-    pathname: string,
-    init: RequestInit,
-  ) => Response | Promise<Response>,
-) {
-  const requests: { pathname: string; init: RequestInit }[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const pathname = new URL(String(input)).pathname;
-      const requestInit = init ?? {};
-      requests.push({ pathname, init: requestInit });
-      return handler(pathname, requestInit);
-    }),
-  );
-  const client = new ApiClient("https://api.example.test");
-  client.setToken("token-1");
-  setApiInstance(client);
-  return requests;
-}
-
-function renderInitLayout(layout: "classic" | "multica_v1", qc: QueryClient) {
-  return layout === "classic" ? renderClassicInit(qc) : renderV1Init(qc);
-}
-
-function writeHeaders(init: RequestInit): Record<string, string> {
-  return (init.headers ?? {}) as Record<string, string>;
-}
-
-function installModelApiFetch(handler: (pathname: string) => Response) {
-  const requests: string[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const pathname = new URL(String(input)).pathname;
-      requests.push(pathname);
-      return handler(pathname);
-    }),
-  );
-  const client = new ApiClient("https://api.example.test");
-  client.setToken("token-1");
-  setApiInstance(client);
-  return requests;
-}
-
-function grantModelApiAccess(
-  overrides: Partial<typeof modelApiAccess.current> = {},
-) {
-  modelApiAccess.current = {
-    status: "resolved",
-    userId: "user-1",
-    tenantId: "t1",
-    workspaceId: "ws-1",
-    canViewTenant: true,
-    canViewWorkspace: true,
-    canViewAny: true,
-    ...overrides,
-  };
-}
-
-function renderWithQuery(ui: React.ReactElement, qc: QueryClient) {
-  return renderWithI18n(
-    <QueryClientProvider client={qc}>
-      <SidebarProvider>{ui}</SidebarProvider>
-    </QueryClientProvider>,
-  );
-}
-
-function renderClassicInit(qc: QueryClient) {
-  return renderWithQuery(
-    <AppShellProvider v1Enabled={false}>
-      <SpacePanel />
-      <InitPage />
-    </AppShellProvider>,
-    qc,
-  );
-}
-
-function renderV1Init(qc: QueryClient) {
-  return renderWithQuery(
-    <AppShellProvider v1Enabled>
-      <InitPage />
-    </AppShellProvider>,
-    qc,
-  );
-}
-
-function groupOrder(): string[] {
-  return Array.from(
-    document.querySelectorAll<HTMLElement>("[data-init-group]"),
-  ).map((el) => el.getAttribute("data-init-group") ?? "");
-}
-
-describe("InitPage enterprise model API entry", () => {
-  it("appends the enterprise group after existing Setup entries in the classic layout", () => {
+describe("SettingsPage enterprise model API entry", () => {
+  it("places the enterprise group between Workspace and Integrations in the classic layout", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     grantModelApiAccess();
     renderClassicInit(qc);
 
-    const nav = screen.getByRole("navigation", { name: "Setup" });
-    expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
-    expect(nav).toHaveAttribute("data-slot", "init-nav");
-    expect(screen.queryByRole("navigation", { name: "Setup" })).not.toBeNull();
-    expect(groupOrder()).toEqual(["integrations", "enterprise"]);
-    expect(tabOrder("integrations")).toEqual([
-      "code",
-      "channels",
-      "mcp",
-      "access",
-    ]);
-    expect(tabOrder("enterprise")).toEqual(["model-api"]);
+    const nav = settingsNav();
+    expect(screen.getAllByRole("navigation", { name: "Settings" })).toHaveLength(1);
     expect(
-      within(nav).getByRole("heading", { level: 2, name: "Enterprise configuration" }),
-    ).toBeInTheDocument();
-    expect(within(nav).getByRole("link", { name: "Model API" })).toHaveAttribute(
+      within(nav)
+        .getAllByRole("region")
+        .map((section) => within(section).getByRole("heading").textContent),
+    ).toEqual([
+      "Personal",
+      "Acme",
+      "Issues",
+      "Enterprise",
+      "Integrations & access",
+    ]);
+    const enterprise = within(nav).getByRole("region", { name: "Enterprise" });
+    expect(within(enterprise).getByRole("link", { name: "Model API" })).toHaveAttribute(
       "href",
-      "/acme/init?tab=model-api",
+      "/acme/settings?tab=model-api",
     );
+    const integrations = within(nav).getByRole("region", {
+      name: "Integrations & access",
+    });
+    expect(
+      within(integrations)
+        .getAllByRole("link")
+        .map((link) => link.textContent?.trim()),
+    ).toEqual(["Code", "Messaging", "Shared MCP tools", "Developer access"]);
   });
 
-  it("appends the enterprise group at the end in the multica_v1 layout without duplicating Setup navigation", () => {
+  it("keeps the multica_v1 layout to one outer settings sidebar (no inner duplicate column)", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     grantModelApiAccess();
     renderV1Init(qc);
 
-    expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
-    expect(groupOrder()).toEqual(["integrations", "enterprise"]);
-    expect(tabOrder("integrations")).toEqual([
-      "code",
-      "channels",
-      "mcp",
-      "access",
-    ]);
-    expect(tabOrder("enterprise")).toEqual(["model-api"]);
-    expect(screen.getByRole("link", { name: "Model API" })).toHaveAttribute(
-      "href",
-      "/acme/init?tab=model-api",
-    );
+    // Under multica_v1 the single outer sidebar renders the settings nav;
+    // the page itself must not add a second copy.
+    expect(document.querySelector('[data-slot="list-column"]')).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
     expect(document.querySelector('[data-slot="collab-nav"]')).toBeNull();
   });
 
@@ -821,10 +532,9 @@ describe("InitPage enterprise model API entry", () => {
     expect(
       await screen.findByRole("heading", { level: 3, name: "Workspace projection" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Model API" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(
+      within(settingsNav()).getByRole("link", { name: "Model API" }),
+    ).toHaveAttribute("aria-current", "page");
     expect(requests.map((path) => new URL(path, "https://x").pathname).sort()).toEqual([
       "/api/tenants/t1/model-api",
       "/api/workspaces/ws-1/model-api",
@@ -842,10 +552,7 @@ describe("InitPage enterprise model API entry", () => {
     expect(
       await screen.findByRole("heading", { level: 3, name: "Workspace projection" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Model API" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
     expect(requests.map((path) => new URL(path, "https://x").pathname).sort()).toEqual([
       "/api/tenants/t1/model-api",
       "/api/workspaces/ws-1/model-api",
@@ -859,7 +566,7 @@ describe("InitPage enterprise model API entry", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderV1Init(qc);
 
-    expect(screen.getByText("CodeTab")).toBeInTheDocument();
+    expect(screen.getByText("AccountTab")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Enterprise configuration" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Model API" })).toBeNull();
@@ -893,10 +600,10 @@ describe("InitPage enterprise model API entry", () => {
         renderV1Init(qc);
       }
 
-      expect(screen.getAllByText("CodeTab").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("AccountTab").length).toBeGreaterThan(0);
       expect(
-        screen.getByRole("navigation", { name: "Setup" }),
-      ).toBeInTheDocument();
+        screen.queryAllByRole("navigation", { name: "Settings" }).length,
+      ).toBe(layout === "classic" ? 1 : 0);
       expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
       expect(screen.queryByRole("heading", { name: "Model API" })).toBeNull();
       expect(
@@ -1653,7 +1360,7 @@ function installDfFetch(
   return requests;
 }
 
-describe("InitPage workspace model API choices in both layouts (DF)", () => {
+describe("SettingsPage workspace model API choices in both layouts (DF)", () => {
   it.each(["classic", "multica_v1"] as const)(
     "re-selects from an invalid step with keyboard, Tabs to Save and presses Enter in the %s layout",
     async (layout) => {
@@ -1702,11 +1409,10 @@ describe("InitPage workspace model API choices in both layouts (DF)", () => {
       expect(save).toBeDisabled();
       // Layout-specific shell still hosts the same shared choice controls.
       if (layout === "classic") {
-        expect(document.querySelector('[data-slot="space-panel"]')).not.toBeNull();
-      } else {
         expect(document.querySelector('[data-slot="list-column"]')).not.toBeNull();
+      } else {
+        expect(document.querySelector('[data-slot="list-column"]')).toBeNull();
         expect(document.querySelector('[data-slot="collab-nav"]')).toBeNull();
-        expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
       }
       // No workspace override inputs are rendered in either layout.
       expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
@@ -1798,7 +1504,7 @@ function initStorageContains(value: string): boolean {
   return false;
 }
 
-describe("InitPage model API credential version and probe in both layouts (CF)", () => {
+describe("SettingsPage model API credential version and probe in both layouts (CF)", () => {
   it.each(["classic", "multica_v1"] as const)(
     "C04F binds a credential version without retaining or persisting the input in the %s layout",
     async (layout) => {

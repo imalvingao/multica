@@ -23,6 +23,8 @@ const workspaceRoutes = new Set([
   "members",
   "compose",
   "attachments",
+  // Legacy Setup route; it redirects into Settings.
+  "init",
 ]);
 
 function splitWorkspacePath(path: string): { slug: string; route?: string } | null {

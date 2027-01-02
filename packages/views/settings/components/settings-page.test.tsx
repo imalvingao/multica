@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider, useSidebar } from "@multica/ui/components/ui/sidebar";
 import { configStore } from "@multica/core/config";
 import { useV1LayoutOverrideStore } from "@multica/core/navigation";
-import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "@multica/core/feature-flags";
+import {
+  BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
+  PLUGINS_V1_FLAG,
+} from "@multica/core/feature-flags";
 import { renderWithI18n } from "../../test/i18n";
 import { ScrollRestorationProvider } from "../../platform";
 
@@ -73,6 +76,7 @@ vi.mock("./voice-input-tab", stub("VoiceInputTab"));
 vi.mock("./plugins-tab", stub("PluginsTab"));
 vi.mock("./mcp-tab", stub("McpTab"));
 vi.mock("./billing-tab", stub("BillingTab"));
+vi.mock("./model-api-tab", stub("ModelApiTab"));
 // The search index reads cached notification preferences; the shell has none.
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
@@ -101,7 +105,7 @@ vi.mock("@multica/core/paths", () => ({
   useWorkspacePaths: () => ({
     autopilots: () => "/acme/autopilots",
     apps: () => "/acme/apps",
-    init: () => "/acme/init",
+    settings: () => "/acme/settings",
   }),
 }));
 vi.mock("@multica/core/workspace/avatar-url", () => ({
@@ -187,6 +191,15 @@ beforeEach(() => {
   replace.mockClear();
   push.mockClear();
 });
+
+const deviceTabs = [
+  {
+    value: "daemon",
+    label: "Daemon",
+    icon: () => null,
+    content: <div>DaemonTab</div>,
+  },
+];
 
 describe("SettingsPage nav trigger", () => {
   it("opens the nav from settings at compact widths", () => {
@@ -312,38 +325,77 @@ describe("SettingsPage scroll restoration", () => {
 
 describe("SettingsPage legacy setup links", () => {
   it.each([
-    ["tab=access", "/acme/init?tab=access"],
-    ["tab=tokens", "/acme/init?tab=access&section=tokens"],
-    ["tab=multica-mcp", "/acme/init?tab=access&section=mcp"],
-    ["tab=channels&integration=slack&keep=1", "/acme/init?tab=channels&keep=1&integration=slack"],
-    ["tab=mcp", "/acme/init?tab=mcp"],
-    ["tab=plugins", "/acme/init?tab=plugins"],
-    ["tab=repositories&github_connected=1", "/acme/init?tab=code&github_connected=1&section=repositories"],
-    ["tab=daemon", "/acme/init?tab=daemon"],
-    ["tab=voice-input&section=voice-model", "/acme/init?tab=voice-input&section=voice-model"],
-  ])("redirects ?%s to the Setup page", (search, expected) => {
+    ["tab=access", "DeveloperAccessTab", "Developer access"],
+    ["tab=tokens", "DeveloperAccessTab", "Developer access"],
+    ["tab=multica-mcp", "DeveloperAccessTab", "Developer access"],
+    ["tab=channels&integration=slack&keep=1", "ChannelsTab", "Messaging"],
+    ["tab=mcp", "McpTab", "Shared MCP tools"],
+    ["tab=repositories&github_connected=1", "CodeTab", "Code"],
+  ])("opens ?%s directly inside Settings without a route redirect", (search, tabText, linkName) => {
     navigationState.search = search;
     renderWithI18n(<SettingsPage />);
-    expect(replace).toHaveBeenCalledWith(expected);
+    expect(screen.getByText(tabText)).toBeInTheDocument();
+    if (linkName) {
+      expect(within(nav()).getByRole("link", { name: linkName })).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+    }
+    expect(replace).not.toHaveBeenCalled();
   });
 
-  it("preserves the MCP log comment deep link when redirecting", () => {
-    navigationState.search = "tab=multica-mcp&view=logs&comment=c-1";
+  it("opens the Plugins tab from its legacy link when the plugin feature is enabled", () => {
+    configStore.getState().setFeatureFlags({ [PLUGINS_V1_FLAG]: true });
+    navigationState.search = "tab=plugins";
     renderWithI18n(<SettingsPage />);
-    expect(replace).toHaveBeenCalledWith(
-      "/acme/init?tab=access&section=mcp&view=logs&comment=c-1",
+    expect(screen.getByText("PluginsTab")).toBeInTheDocument();
+    expect(within(nav()).getByRole("link", { name: "Plugins" })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
+    expect(replace).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["tab=access", "/acme/init?tab=access"],
-    ["tab=tokens", "/acme/init?tab=access&section=tokens"],
-    ["tab=multica-mcp", "/acme/init?tab=access&section=mcp"],
-  ])("redirects guest legacy setup link ?%s to Developer access", (search, expected) => {
+  it("opens the voice-input tab from its legacy deep link", () => {
+    navigationState.search = "tab=voice-input&section=voice-model";
+    renderWithI18n(
+      <SettingsPage
+        extraDeviceTabs={[
+          ...deviceTabs,
+          {
+            value: "voice-input",
+            label: "Voice input",
+            icon: () => null,
+            content: <div>VoiceInputTab</div>,
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("VoiceInputTab")).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("opens a migrated desktop device tab from its legacy deep link", () => {
+    navigationState.search = "tab=daemon&section=storage";
+    renderWithI18n(<SettingsPage extraDeviceTabs={deviceTabs} />);
+    expect(screen.getByText("DaemonTab")).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("keeps guest legacy setup links on the visible Developer access tab", () => {
     shell.role = "guest";
-    navigationState.search = search;
+    navigationState.search = "tab=tokens&section=tokens";
     renderWithI18n(<SettingsPage />);
-    expect(replace).toHaveBeenCalledWith(expected);
+    expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the first visible tab for setup tabs hidden from guests", () => {
+    shell.role = "guest";
+    navigationState.search = "tab=code";
+    renderWithI18n(<SettingsPage />);
+    expect(screen.getByText("AccountTab")).toBeInTheDocument();
+    expect(screen.queryByText("CodeTab")).not.toBeInTheDocument();
   });
 });
 
@@ -454,13 +506,15 @@ describe("SettingsPage workspace subscription feature flag", () => {
 });
 
 describe("SettingsPage information architecture", () => {
-  it("lists daily pages under Personal and the active workspace without setup entries", () => {
-    renderWithI18n(<SettingsPage />);
+  it("lists Personal, Workspace, Integrations and This device in the fixed order with migrated setup entries", () => {
+    renderWithI18n(<SettingsPage extraDeviceTabs={deviceTabs} />);
     const sections = within(nav()).getAllByRole("region");
     expect(sections.map((section) => within(section).getByRole("heading").textContent)).toEqual([
       "Personal",
       "Acme",
       "Issues",
+      "Integrations & access",
+      "This device",
     ]);
     const personal = within(nav()).getByRole("region", { name: "Personal" });
     expect(within(personal).getByRole("link", { name: "Preferences" })).toBeInTheDocument();
@@ -474,9 +528,91 @@ describe("SettingsPage information architecture", () => {
     expect(within(issues).getByRole("link", { name: "Workflows & statuses" })).toBeInTheDocument();
     expect(within(issues).getByRole("link", { name: "Labels & properties" })).toBeInTheDocument();
 
-    for (const name of ["Code", "Messaging", "Shared MCP tools", "Developer access"]) {
-      expect(within(nav()).queryByRole("link", { name })).toBeNull();
+    const integrations = within(nav()).getByRole("region", {
+      name: "Integrations & access",
+    });
+    expect(
+      within(integrations)
+        .getAllByRole("link")
+        .map((link) => link.textContent?.trim()),
+    ).toEqual(["Code", "Messaging", "Shared MCP tools", "Developer access"]);
+    for (const link of within(integrations).getAllByRole("link")) {
+      expect(link.getAttribute("href")).toMatch(/^\/acme\/settings\?tab=/);
     }
+
+    const device = within(nav()).getByRole("region", { name: "This device" });
+    expect(within(device).getByRole("link", { name: "Daemon" })).toHaveAttribute(
+      "href",
+      "/acme/settings?tab=daemon",
+    );
+  });
+
+  it("orders Personal, Workspace, Enterprise, Integrations and This device with the enterprise model API entry", () => {
+    modelApiAccess.current = {
+      status: "resolved",
+      userId: "user-1",
+      tenantId: "t1",
+      workspaceId: "ws-1",
+      canViewTenant: true,
+      canViewWorkspace: true,
+      canViewAny: true,
+    };
+    renderWithI18n(<SettingsPage extraDeviceTabs={deviceTabs} />);
+    expect(
+      within(nav())
+        .getAllByRole("region")
+        .map((section) => within(section).getByRole("heading").textContent),
+    ).toEqual([
+      "Personal",
+      "Acme",
+      "Issues",
+      "Enterprise",
+      "Integrations & access",
+      "This device",
+    ]);
+    const enterprise = within(nav()).getByRole("region", { name: "Enterprise" });
+    expect(within(enterprise).getByRole("link", { name: "Model API" })).toHaveAttribute(
+      "href",
+      "/acme/settings?tab=model-api",
+    );
+  });
+
+  it("hides the enterprise group and falls back to the first tab for a denied model-api deep link", () => {
+    navigationState.search = "tab=model-api";
+    renderWithI18n(<SettingsPage />);
+    expect(within(nav()).queryByRole("region", { name: "Enterprise" })).toBeNull();
+    expect(within(nav()).queryByRole("link", { name: "Model API" })).toBeNull();
+    expect(screen.getByText("AccountTab")).toBeInTheDocument();
+    expect(screen.queryByText("ModelApiTab")).not.toBeInTheDocument();
+  });
+
+  it("mounts the pending model API shell for a deep link while access is loading", () => {
+    navigationState.search = "tab=model-api";
+    modelApiAccess.current = {
+      status: "loading",
+      userId: "user-1",
+      tenantId: "t1",
+      workspaceId: "ws-1",
+      canViewTenant: false,
+      canViewWorkspace: false,
+      canViewAny: false,
+    };
+    renderWithI18n(<SettingsPage />);
+    expect(screen.getByText("ModelApiTab")).toBeInTheDocument();
+  });
+
+  it("keeps guests out of workspace integration entries", () => {
+    shell.role = "guest";
+    renderWithI18n(<SettingsPage />);
+    expect(within(nav()).queryByRole("region", { name: "Acme" })).toBeNull();
+    const integrations = within(nav()).getByRole("region", {
+      name: "Integrations & access",
+    });
+    expect(
+      within(integrations)
+        .getAllByRole("link")
+        .map((link) => link.textContent?.trim()),
+    ).toEqual(["Developer access"]);
   });
 
   it("keeps legacy labels and properties links landing in taxonomy", () => {
@@ -508,12 +644,15 @@ describe("SettingsPage information architecture", () => {
     );
   });
 
-  it("sends the GitHub App return URL to the Setup Code page", () => {
+  it("keeps the GitHub App return URL on the Settings Code page", () => {
     navigationState.search = "tab=repositories&github_connected=1";
     renderWithI18n(<SettingsPage />);
-    expect(replace).toHaveBeenCalledWith(
-      "/acme/init?tab=code&github_connected=1&section=repositories",
+    expect(screen.getByText("CodeTab")).toBeInTheDocument();
+    expect(within(nav()).getByRole("link", { name: "Code" })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it("keeps accounts out of settings, sending old links to the Apps page's Accounts", () => {
@@ -597,7 +736,7 @@ describe("SettingsPage search", () => {
     fireEvent.change(input, { target: { value: "slack" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(push).toHaveBeenCalledWith(
-      "/acme/init?tab=channels&section=slack",
+      "/acme/settings?tab=channels&section=slack",
     );
 
     fireEvent.keyDown(input, { key: "Escape" });
@@ -628,7 +767,7 @@ describe("SettingsPage search", () => {
     expect(screen.getByText("No matching settings")).toBeInTheDocument();
   });
 
-  it.each(["Init", "Setup"])("finds the Setup entry for %s and opens /init", (query) => {
+  it.each(["Init", "Setup"])("finds the Setup keywords for %s and opens Settings", (query) => {
     renderWithI18n(<SettingsPage />);
     fireEvent.change(screen.getByRole("searchbox", { name: "Search settings" }), {
       target: { value: query },
@@ -637,11 +776,11 @@ describe("SettingsPage search", () => {
     const option = within(results).getAllByRole("option")[0]!;
     expect(option).toHaveTextContent("Setup");
     fireEvent.click(option);
-    expect(push).toHaveBeenCalledWith("/acme/init");
+    expect(push).toHaveBeenCalledWith("/acme/settings?tab=code");
   });
 
   it.each(["初始化", "初始化设置", "Init", "Setup"])(
-    "finds the Setup entry in zh-Hans for %s and opens /init",
+    "finds the Setup keywords in zh-Hans for %s and opens Settings",
     (query) => {
       renderWithI18n(<SettingsPage />, { locale: "zh-Hans" });
       const input = screen.getByRole("searchbox", { name: "搜索设置" });
@@ -650,7 +789,7 @@ describe("SettingsPage search", () => {
       const option = within(results).getAllByRole("option")[0]!;
       expect(option).toHaveTextContent("初始化");
       fireEvent.click(option);
-      expect(push).toHaveBeenCalledWith("/acme/init");
+      expect(push).toHaveBeenCalledWith("/acme/settings?tab=code");
     },
   );
 
@@ -680,7 +819,7 @@ describe("SettingsPage search", () => {
     const results = screen.getByRole("listbox", { name: "Search settings" });
     const option = within(results).getByRole("option", { name: /Model API/ });
     fireEvent.click(option);
-    expect(push).toHaveBeenCalledWith("/acme/init?tab=model-api");
+    expect(push).toHaveBeenCalledWith("/acme/settings?tab=model-api");
   });
 
   it("keeps opening migrated Setup tabs from Chinese search", () => {
@@ -690,7 +829,7 @@ describe("SettingsPage search", () => {
     });
     const results = screen.getByRole("listbox", { name: "搜索设置" });
     fireEvent.click(within(results).getAllByRole("option")[0]!);
-    expect(push).toHaveBeenCalledWith("/acme/init?tab=code");
+    expect(push).toHaveBeenCalledWith("/acme/settings?tab=code");
   });
 
   it("hides owner-only and manager-only anchors from plain members", () => {

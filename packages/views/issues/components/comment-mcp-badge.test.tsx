@@ -69,7 +69,7 @@ describe("CommentMcpBadge", () => {
     const link = screen.getByRole("link", { name: "via MCP · Claude Code" });
     expect(link).toHaveAttribute(
       "href",
-      "/acme/init?tab=multica-mcp&view=logs&comment=c-mcp-1",
+      "/acme/settings?tab=access&section=mcp&view=logs&comment=c-mcp-1",
     );
   });
 

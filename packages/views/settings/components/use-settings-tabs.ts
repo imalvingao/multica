@@ -30,7 +30,6 @@ import {
   BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   PLUGINS_V1_FLAG,
 } from "@multica/core/feature-flags";
-import type { InitMenuGroupKey } from "@multica/core/navigation";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import {
   getSecretScanningExtension,
@@ -41,7 +40,12 @@ import { isDesktopShell } from "../../platform/local-directory";
 import { localVoiceAPI } from "../../platform/local-voice";
 import { useModelApiAccess, type ModelApiAccess } from "./model-api-access";
 
-export type SettingsScopeKey = "personal" | "workspace" | "device" | "enterprise";
+export type SettingsScopeKey =
+  | "personal"
+  | "workspace"
+  | "enterprise"
+  | "integrations"
+  | "device";
 
 export type DesktopSettingsTabValue = "daemon" | "storage" | "updates";
 
@@ -78,6 +82,11 @@ export interface VisibleSettingsTab extends SettingsTabMeta {
   scopeLabel: string;
   /** Short scope heading ("Personal" / "Workspace" / "This device"). */
   scopeNavLabel: string;
+  /**
+   * Content depends on the workspace role/member read: hidden while loading
+   * and replaced by a retryable error when the read fails.
+   */
+  roleGated?: boolean;
 }
 
 export type SetupSearchTabMeta = Pick<
@@ -86,8 +95,8 @@ export type SetupSearchTabMeta = Pick<
 >;
 
 /**
- * Search-only metadata for the Setup ("初始化") landing entry. Reuses the
- * Setup page icon and labels so result rows match the Setup navigation item.
+ * Search-only metadata for the Setup ("初始化") keyword. Setup is no longer a
+ * separate destination; results carrying these keywords open Settings.
  */
 export function setupSearchTabMeta(label: string): SetupSearchTabMeta {
   return {
@@ -96,12 +105,6 @@ export function setupSearchTabMeta(label: string): SetupSearchTabMeta {
     scopeLabel: label,
     scopeNavLabel: label,
   };
-}
-
-export interface InitSettingsGroupMeta {
-  key: InitMenuGroupKey;
-  label: string;
-  entries: VisibleSettingsTab[];
 }
 
 export interface UseVisibleSettingsTabsOptions {
@@ -147,6 +150,9 @@ export function useDesktopDeviceSettingsTabs(): DesktopDeviceSettingsTabMeta[] {
  * Single source of truth for the settings tabs visible to the current user
  * under active feature flags, extensions, role, and platform. Consumed by both
  * `SettingsPage` and `⌘K` so their visibility rules can never diverge.
+ *
+ * Groups are always ordered: Personal -> Workspace -> Enterprise ->
+ * Integrations & access -> This device.
  */
 export function useVisibleSettingsTabs({
   isGuest,
@@ -155,9 +161,6 @@ export function useVisibleSettingsTabs({
   groups: SettingsScopeGroupMeta[];
   tabs: VisibleSettingsTab[];
   tabByValue: ReadonlyMap<string, VisibleSettingsTab>;
-  initGroups: InitSettingsGroupMeta[];
-  initTabs: VisibleSettingsTab[];
-  initTabByValue: ReadonlyMap<string, VisibleSettingsTab>;
   /** Metadata for the enterprise model API entry, even while hidden. */
   modelApiTab: VisibleSettingsTab;
   modelApiAccess: ModelApiAccess;
@@ -209,155 +212,84 @@ export function useVisibleSettingsTabs({
       deviceEntries.unshift(voiceEntry);
     }
 
-    const scopeGroups: SettingsScopeGroupMeta[] = [
-      {
-        key: "personal",
-        label: t(($) => $.page.groups.personal),
-        subgroups: [
-          {
-            key: "personal",
-            entries: [
-              entry("profile", t(($) => $.page.tabs.profile), User),
-              entry(
-                "preferences",
-                t(($) => $.page.tabs.preferences),
-                SlidersHorizontal,
-              ),
-              entry("appearance", t(($) => $.page.tabs.appearance), Palette),
-              entry("notifications", t(($) => $.page.tabs.notifications), Bell),
-              entry("shortcuts", t(($) => $.page.tabs.shortcuts), Keyboard),
-            ],
-          },
-        ],
-      },
-      {
-        key: "workspace",
-        label: workspaceName,
-        navLabel: t(($) => $.page.groups.workspace),
-        subgroups: [
-          {
-            key: "workspace",
-            entries: [
-              entry("workspace", t(($) => $.page.tabs.general), Settings, {
-                adminOnly: true,
-              }),
-              entry("members", t(($) => $.page.tabs.members), Users, {
-                adminOnly: true,
-                wide: true,
-              }),
-              ...(secretScanning
-                ? [
-                    entry(
-                      secretScanning.value,
-                      secretScanningLabel,
-                      secretScanning.icon,
-                      { adminOnly: true },
-                    ),
-                  ]
-                : []),
-              ...(billingEnabled
-                ? [
-                    entry("billing", t(($) => $.page.tabs.billing), CreditCard, {
-                      wide: true,
-                    }),
-                  ]
-                : []),
-            ],
-          },
-          {
-            key: "issues",
-            label: t(($) => $.page.groups.issues),
-            entries: [
-              entry("workflows", t(($) => $.page.tabs.workflows), Workflow, {
-                wide: true,
-              }),
-              entry("taxonomy", t(($) => $.page.tabs.taxonomy), Tags, {
-                wide: true,
-              }),
-              entry("quick-actions", t(($) => $.page.tabs.quick_actions), Zap, {
-                wide: true,
-              }),
-            ],
-          },
-        ],
-      },
-    ];
+    const workspaceLabel = t(($) => $.page.groups.workspace);
+    const enterpriseLabel = t(($) => $.page.groups.enterprise);
+    const integrationsLabel = t(($) => $.page.groups.integrations);
+    const deviceLabel = t(($) => $.page.groups.device);
 
-    const groups = isGuest
-      ? scopeGroups.filter((group) => group.key !== "workspace")
-      : scopeGroups;
-    const tabs: VisibleSettingsTab[] = [];
-    const tabByValue = new Map<string, VisibleSettingsTab>();
-    for (const group of groups) {
-      const scopeNavLabel = group.navLabel ?? group.label;
-      for (const subgroup of group.subgroups) {
-        for (const item of subgroup.entries) {
-          const tab: VisibleSettingsTab = {
-            ...item,
-            scopeKey: group.key,
-            scopeLabel: group.label,
-            scopeNavLabel,
-          };
-          tabs.push(tab);
-          tabByValue.set(tab.value, tab);
-        }
-      }
-    }
+    const personalGroup: SettingsScopeGroupMeta = {
+      key: "personal",
+      label: t(($) => $.page.groups.personal),
+      subgroups: [
+        {
+          key: "personal",
+          entries: [
+            entry("profile", t(($) => $.page.tabs.profile), User),
+            entry(
+              "preferences",
+              t(($) => $.page.tabs.preferences),
+              SlidersHorizontal,
+            ),
+            entry("appearance", t(($) => $.page.tabs.appearance), Palette),
+            entry("notifications", t(($) => $.page.tabs.notifications), Bell),
+            entry("shortcuts", t(($) => $.page.tabs.shortcuts), Keyboard),
+          ],
+        },
+      ],
+    };
 
-    // The Setup page aggregates system integration and device settings.
-    // Workspace-scoped entries stay hidden from guests; Developer access is
-    // personal and remains available to them.
-    const integrationsLabel = t(($) => $.page.init.groups.integrations);
-    const deviceLabel = t(($) => $.page.init.groups.device);
-    const enterpriseLabel = t(($) => $.page.init.groups.enterprise);
-    const personalLabel = t(($) => $.page.groups.personal);
-    const integrationEntries: VisibleSettingsTab[] = [];
-    if (!isGuest) {
-      integrationEntries.push(
+    const workspaceGroup: SettingsScopeGroupMeta = {
+      key: "workspace",
+      label: workspaceName,
+      navLabel: workspaceLabel,
+      subgroups: [
         {
-          ...entry("code", t(($) => $.page.tabs.code), FolderGit2, {
-            adminOnly: true,
-          }),
-          scopeKey: "workspace",
-          scopeLabel: workspaceName,
-          scopeNavLabel: integrationsLabel,
+          key: "workspace",
+          entries: [
+            entry("workspace", t(($) => $.page.tabs.general), Settings, {
+              adminOnly: true,
+            }),
+            entry("members", t(($) => $.page.tabs.members), Users, {
+              adminOnly: true,
+              wide: true,
+            }),
+            ...(secretScanning
+              ? [
+                  entry(
+                    secretScanning.value,
+                    secretScanningLabel,
+                    secretScanning.icon,
+                    { adminOnly: true },
+                  ),
+                ]
+              : []),
+            ...(billingEnabled
+              ? [
+                  entry("billing", t(($) => $.page.tabs.billing), CreditCard, {
+                    wide: true,
+                  }),
+                ]
+              : []),
+          ],
         },
         {
-          ...entry(
-            "channels",
-            t(($) => $.page.tabs.channels),
-            MessagesSquare,
-          ),
-          scopeKey: "workspace",
-          scopeLabel: workspaceName,
-          scopeNavLabel: integrationsLabel,
+          key: "issues",
+          label: t(($) => $.page.groups.issues),
+          entries: [
+            entry("workflows", t(($) => $.page.tabs.workflows), Workflow, {
+              wide: true,
+            }),
+            entry("taxonomy", t(($) => $.page.tabs.taxonomy), Tags, {
+              wide: true,
+            }),
+            entry("quick-actions", t(($) => $.page.tabs.quick_actions), Zap, {
+              wide: true,
+            }),
+          ],
         },
-        {
-          ...entry("mcp", t(($) => $.page.tabs.mcp), Server, {
-            adminOnly: true,
-          }),
-          scopeKey: "workspace",
-          scopeLabel: workspaceName,
-          scopeNavLabel: integrationsLabel,
-        },
-      );
-      if (pluginsEnabled) {
-        integrationEntries.push({
-          ...entry("plugins", t(($) => $.page.tabs.plugins), Blocks, {
-            adminOnly: true,
-          }),
-          scopeKey: "workspace",
-          scopeLabel: workspaceName,
-          scopeNavLabel: integrationsLabel,
-        });
-      }
-    }
-    integrationEntries.push({
-      ...entry("access", t(($) => $.page.tabs.access), Plug),
-      scopeKey: "personal",
-      scopeLabel: personalLabel,
-      scopeNavLabel: integrationsLabel,
-    });
+      ],
+    };
+
     const modelApiTab: VisibleSettingsTab = {
       ...entry("model-api", t(($) => $.page.tabs.model_api), Building2, {
         wide: true,
@@ -366,54 +298,87 @@ export function useVisibleSettingsTabs({
       scopeLabel: enterpriseLabel,
       scopeNavLabel: enterpriseLabel,
     };
-    const enterpriseEntries = modelApiAccess.canViewAny ? [modelApiTab] : [];
-    const initGroups: InitSettingsGroupMeta[] = [
-      {
-        key: "integrations",
-        label: integrationsLabel,
-        entries: integrationEntries,
-      },
-      ...(deviceEntries.length > 0
-        ? [
-            {
-              key: "device" as const,
-              label: deviceLabel,
-              entries: deviceEntries.map(
-                (item): VisibleSettingsTab => ({
-                  ...item,
-                  scopeKey: "device",
-                  scopeLabel: deviceLabel,
-                  scopeNavLabel: deviceLabel,
-                }),
-              ),
-            },
-          ]
-        : []),
-      ...(enterpriseEntries.length > 0
-        ? [
-            {
-              key: "enterprise" as const,
-              label: enterpriseLabel,
-              entries: enterpriseEntries,
-            },
-          ]
-        : []),
-    ];
-    const initTabs: VisibleSettingsTab[] = [];
-    const initTabByValue = new Map<string, VisibleSettingsTab>();
-    for (const group of initGroups) {
-      for (const item of group.entries) {
-        initTabs.push(item);
-        initTabByValue.set(item.value, item);
+    const enterpriseGroup: SettingsScopeGroupMeta | null = modelApiAccess.canViewAny
+      ? {
+          key: "enterprise",
+          label: enterpriseLabel,
+          subgroups: [{ key: "enterprise", entries: [modelApiTab] }],
+        }
+      : null;
+
+    // Workspace-scoped entries stay hidden from guests; Developer access is
+    // personal and remains available to them.
+    const integrationEntries: SettingsTabMeta[] = [];
+    if (!isGuest) {
+      integrationEntries.push(
+        entry("code", t(($) => $.page.tabs.code), FolderGit2, {
+          adminOnly: true,
+        }),
+        entry("channels", t(($) => $.page.tabs.channels), MessagesSquare),
+        entry("mcp", t(($) => $.page.tabs.mcp), Server, {
+          adminOnly: true,
+        }),
+      );
+      if (pluginsEnabled) {
+        integrationEntries.push(
+          entry("plugins", t(($) => $.page.tabs.plugins), Blocks, {
+            adminOnly: true,
+          }),
+        );
       }
     }
+    integrationEntries.push(entry("access", t(($) => $.page.tabs.access), Plug));
+    const integrationsGroup: SettingsScopeGroupMeta = {
+      key: "integrations",
+      label: integrationsLabel,
+      subgroups: [{ key: "integrations", entries: integrationEntries }],
+    };
+
+    const deviceGroup: SettingsScopeGroupMeta | null =
+      deviceEntries.length > 0
+        ? {
+            key: "device",
+            label: deviceLabel,
+            subgroups: [{ key: "device", entries: deviceEntries }],
+          }
+        : null;
+
+    const scopeGroups: SettingsScopeGroupMeta[] = [
+      personalGroup,
+      ...(isGuest ? [] : [workspaceGroup]),
+      ...(enterpriseGroup ? [enterpriseGroup] : []),
+      integrationsGroup,
+      ...(deviceGroup ? [deviceGroup] : []),
+    ];
+
+    const tabs: VisibleSettingsTab[] = [];
+    const tabByValue = new Map<string, VisibleSettingsTab>();
+    const WORKSPACE_INTEGRATION_TABS = new Set(["code", "channels", "mcp", "plugins"]);
+    for (const group of scopeGroups) {
+      const scopeLabel = group.label;
+      const scopeNavLabel = group.navLabel ?? group.label;
+      for (const subgroup of group.subgroups) {
+        for (const item of subgroup.entries) {
+          const roleGated =
+            (group.key === "workspace" && item.value !== "taxonomy") ||
+            WORKSPACE_INTEGRATION_TABS.has(item.value);
+          const tab: VisibleSettingsTab = {
+            ...item,
+            scopeKey: group.key,
+            scopeLabel,
+            scopeNavLabel,
+            ...(roleGated ? { roleGated: true } : {}),
+          };
+          tabs.push(tab);
+          tabByValue.set(tab.value, tab);
+        }
+      }
+    }
+
     return {
-      groups,
+      groups: scopeGroups,
       tabs,
       tabByValue,
-      initGroups,
-      initTabs,
-      initTabByValue,
       modelApiTab,
       modelApiAccess,
     };

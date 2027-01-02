@@ -762,6 +762,8 @@
     "groups": {
       "personal": "Personnel",
       "workspace": "Espace de travail",
+      "enterprise": "Entreprise",
+      "integrations": "Intégrations et accès",
       "issues": "Tickets",
       "connections": "Intégrations",
       "device": "Cet appareil"

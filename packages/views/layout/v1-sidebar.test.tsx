@@ -204,7 +204,6 @@ vi.mock("@multica/core/paths", () => ({
     collabTemplates: () => "/acme/collab/templates",
     collabChecks: () => "/acme/collab/checks",
     collabAcceptances: () => "/acme/collab/acceptances",
-    init: () => "/acme/init",
     handovers: () => "/acme/handovers",
     settings: () => "/acme/settings",
     runtimes: () => "/acme/runtimes",
@@ -515,10 +514,6 @@ vi.mock("../collab/collab-nav", () => ({
   CollabNavPanel: () => <div data-testid="compact-collab-panel">CollabNavPanel</div>,
 }));
 
-vi.mock("../settings/components/init-nav-panel", () => ({
-  InitNavPanel: () => <div data-testid="compact-init-panel">InitNavPanel</div>,
-}));
-
 vi.mock("../issues/actions", () => ({
   IssueContextMenuProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -639,58 +634,74 @@ vi.mock("../settings/components/use-settings-tabs", () => ({
     const issueEntries = [
       { value: "workflows", label: "Workflows & statuses", icon: () => null },
     ];
-    const tabs = [
-      ...personalEntries.map((e) => ({
-        ...e,
-        scopeKey: "personal" as const,
-        scopeLabel: "Personal",
-        scopeNavLabel: "Personal",
-      })),
+    const integrationEntries = [
+      { value: "code", label: "Code", icon: () => null },
+      { value: "access", label: "Developer access", icon: () => null },
+    ];
+    const enterpriseEntries = [{ value: "model-api", label: "Model API", icon: () => null }];
+    const deviceEntries = [{ value: "daemon", label: "Daemon", icon: () => null }];
+    const groups = [
+      {
+        key: "personal",
+        label: "Personal",
+        subgroups: [{ key: "personal", entries: personalEntries }],
+      },
       ...(!isGuest
-        ? [...workspaceEntries, ...issueEntries].map((e) => ({
-            ...e,
-            scopeKey: "workspace" as const,
-            scopeLabel: "Acme",
-            scopeNavLabel: "Workspace",
-          }))
+        ? [
+            {
+              key: "workspace",
+              label: "Acme",
+              navLabel: "Workspace",
+              subgroups: [
+                { key: "workspace", entries: workspaceEntries },
+                { key: "issues", label: "Issue customization", entries: issueEntries },
+              ],
+            },
+            {
+              key: "enterprise",
+              label: "Enterprise",
+              subgroups: [{ key: "enterprise", entries: enterpriseEntries }],
+            },
+          ]
+        : []),
+      {
+        key: "integrations",
+        label: "Integrations & access",
+        subgroups: [
+          {
+            key: "integrations",
+            entries: isGuest
+              ? integrationEntries.filter((entry) => entry.value === "access")
+              : integrationEntries,
+          },
+        ],
+      },
+      ...(!isGuest
+        ? [
+            {
+              key: "device",
+              label: "This device",
+              subgroups: [{ key: "device", entries: deviceEntries }],
+            },
+          ]
         : []),
     ];
-    const initTabs = [
-      {
-        value: "access",
-        label: "Developer access",
-        icon: () => null,
-        scopeKey: "personal" as const,
-        scopeLabel: "Developer access",
-        scopeNavLabel: "Developer access",
-      },
-    ];
+    const tabs = groups.flatMap((group) => {
+      const scopeLabel = group.label;
+      const scopeNavLabel = "navLabel" in group ? (group.navLabel ?? group.label) : group.label;
+      return group.subgroups.flatMap((subgroup) =>
+        subgroup.entries.map((entry) => ({
+          ...entry,
+          scopeKey: group.key,
+          scopeLabel,
+          scopeNavLabel,
+        })),
+      );
+    });
     return {
-      groups: [
-        {
-          key: "personal",
-          label: "Personal",
-          subgroups: [{ key: "personal", entries: personalEntries }],
-        },
-        ...(!isGuest
-          ? [
-              {
-                key: "workspace",
-                label: "Acme",
-                navLabel: "Workspace",
-                subgroups: [
-                  { key: "workspace", entries: workspaceEntries },
-                  { key: "issues", label: "Issue customization", entries: issueEntries },
-                ],
-              },
-            ]
-          : []),
-      ],
+      groups,
       tabs,
       tabByValue: new Map(tabs.map((tab) => [tab.value, tab])),
-      initGroups: [],
-      initTabs,
-      initTabByValue: new Map(initTabs.map((tab) => [tab.value, tab])),
     };
   },
 }));
@@ -844,7 +855,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]);
+    expect(topNavLinks).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation"]);
     // Collab destinations live in the vertical collab menu, never repeated here.
     expect(container.querySelectorAll("[data-collab-destination]")).toHaveLength(0);
 
@@ -997,7 +1008,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Setup"]),
+      ).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers"]),
     );
 
     // Hide Issues section via switch
@@ -1042,7 +1053,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]),
+      ).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -1110,7 +1121,6 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
       ["Handovers", "/acme/handovers"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
-      ["Setup", "/acme/init"],
     ]);
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) => el.getAttribute("aria-label")),
@@ -1484,7 +1494,37 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     expect(screen.getByText("Runtimes").closest("a")).toHaveAttribute("aria-current", "page");
   });
 
-  it("searches to the Setup landing page from the V1 settings sidebar", () => {
+  it("renders Settings groups in the fixed order inside the V1 settings sidebar", () => {
+    navState.pathname = "/acme/settings";
+    const { container } = renderV1Sidebar();
+    const sidebar = container.querySelector('[data-slot="v1-settings-sidebar"]')!;
+    expect(sidebar).not.toBeNull();
+    expect(
+      Array.from(sidebar.querySelectorAll("h2"), (heading) => heading.textContent),
+    ).toEqual([
+      "Personal",
+      "Acme",
+      "Issue customization",
+      "Capabilities & infra",
+      "Enterprise",
+      "Integrations & access",
+      "This device",
+    ]);
+    expect(
+      Array.from(sidebar.querySelectorAll('a[data-mc="nav-item"]'), (link) =>
+        link.getAttribute("href"),
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        "/acme/settings?tab=model-api",
+        "/acme/settings?tab=code",
+        "/acme/settings?tab=access",
+        "/acme/settings?tab=daemon",
+      ]),
+    );
+  });
+
+  it("searches to settings for the retired Setup keywords from the V1 settings sidebar", () => {
     navState.pathname = "/acme/settings";
     renderV1Sidebar();
 
@@ -1493,7 +1533,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const results = screen.getByRole("listbox", { name: "Search settings" });
     const option = within(results).getByRole("option", { name: /Setup/ });
     fireEvent.click(option);
-    expect(navState.push).toHaveBeenCalledWith("/acme/init");
+    expect(navState.push).toHaveBeenCalledWith("/acme/settings?tab=code");
   });
 
   it("closes V1CompactNavSheet when searchParams change on the same pathname", async () => {
@@ -1598,7 +1638,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     navState.role = "admin";
   });
 
-  it("renders collab and Setup vertical panels in V1CompactNavSheet with workspace toggle", async () => {
+  it("renders the collab vertical panel in V1CompactNavSheet with workspace toggle", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 860 });
     navState.searchParams = new URLSearchParams();
     const drawer = { open: () => {} };
@@ -1628,15 +1668,6 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     fireEvent.click(screen.getByRole("tab", { name: "Back to workspace" }));
     expect(screen.queryByTestId("compact-collab-panel")).toBeNull();
     expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument();
-
-    navState.pathname = "/acme/init";
-    rerender(tree());
-    // Navigating closes the compact sheet; reopen it on the Setup route.
-    act(() => drawer.open());
-    const initPanel = await screen.findByTestId("compact-init-panel");
-    expect(initPanel.closest('[data-space="init"]')).not.toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Back to workspace" }));
-    expect(screen.queryByTestId("compact-init-panel")).toBeNull();
 
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   });

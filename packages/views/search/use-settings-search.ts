@@ -172,17 +172,15 @@ export function useSettingsSearch(
   const { role } = useCurrentMember(wsId);
   const { t } = useT("settings");
   const setupLabel = t(($) => $.page.init.title);
-  const { tabs, tabByValue, initTabs, initTabByValue } = useVisibleSettingsTabs({
+  const { tabs, tabByValue } = useVisibleSettingsTabs({
     isGuest: role === "guest",
   });
-  const allTabs = useMemo(() => [...tabs, ...initTabs], [tabs, initTabs]);
   const allTabByValue = useMemo(() => {
     const map = new Map<string, PaletteSettingTab>(tabByValue);
-    for (const [value, tab] of initTabByValue) map.set(value, tab);
     map.set(SETUP_ROOT_SEARCH_TAB, setupSearchTabMeta(setupLabel));
     return map;
-  }, [tabByValue, initTabByValue, setupLabel]);
-  const index = useSettingsSearchIndex(allTabs, { role });
+  }, [tabByValue, setupLabel]);
+  const index = useSettingsSearchIndex(tabs, { role });
 
   return useMemo(() => {
     if (!active || !query) return EMPTY_SETTINGS_HITS;

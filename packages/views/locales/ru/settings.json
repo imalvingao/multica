@@ -774,6 +774,8 @@
     "groups": {
       "personal": "Личное",
       "workspace": "Рабочее пространство",
+      "enterprise": "Предприятие",
+      "integrations": "Интеграции и доступ",
       "issues": "Задачи",
       "connections": "Интеграции",
       "device": "Это устройство"

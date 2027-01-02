@@ -22,7 +22,7 @@ import { useNavigation } from "../navigation";
 /**
  * Spaces whose navigation lives in the shell panel. Chat, Settings and
  * Notices render their own page/list column and keep no extra space panel;
- * Collab and Setup use the same vertical first-level panel as Work/Team/Docs.
+ * Collab uses the same vertical first-level panel as Work/Team/Docs.
  */
 export const PANEL_SPACES: ReadonlySet<AppSpaceId> = new Set([
   "work",
@@ -30,7 +30,6 @@ export const PANEL_SPACES: ReadonlySet<AppSpaceId> = new Set([
   "docs",
   "team",
   "autopilots",
-  "init",
 ]);
 
 // Opening waits for the pointer to settle so sweeping across the rail does
