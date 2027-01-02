@@ -8,7 +8,7 @@ import { Step, Steps } from "fumadocs-ui/components/steps";
 import { Tab, Tabs } from "fumadocs-ui/components/tabs";
 
 <Callout type="warn">
-**Apenas no Multica auto-hospedado.** Se Git auto-hospedado não aparecer em **Configuração inicial → Código**, verifique `MULTICA_VCS_INTEGRATION_ENABLED`. Se **Conectar** estiver desativado para o proprietário ou administrador do espaço de trabalho, verifique `MULTICA_VCS_SECRET_KEY`.
+**Apenas no Multica auto-hospedado.** Se Git auto-hospedado não aparecer em **Configurações → Integrações e acesso → Código**, verifique `MULTICA_VCS_INTEGRATION_ENABLED`. Se **Conectar** estiver desativado para o proprietário ou administrador do espaço de trabalho, verifique `MULTICA_VCS_SECRET_KEY`.
 </Callout>
 
 O Multica conecta-se a um provedor Git auto-hospedado por espaço de trabalho: Forgejo, Gitea ou GitLab. Depois de conectado, qualquer pull request (no GitLab: merge request) cujo nome de branch ou título contenha um identificador de tarefa (por exemplo, `MUL-123`), ou cujo corpo cite um após uma palavra-chave de fechamento (`Closes MUL-123`), é vinculado automaticamente àquela [tarefa](/issues) e aparece em **Pull requests** na barra lateral da tarefa. Quando todos os PRs vinculados à tarefa são mesclados, a tarefa muda para o status escolhido pelo espaço de trabalho (**Concluído** por padrão). O CI do commit mais recente aparece como uma barra de verificações no cartão.
@@ -53,7 +53,7 @@ Crie um token de acesso no seu provedor com permissão de leitura nos repositór
 - **GitLab**: um token de acesso pessoal (ou de grupo/projeto) com o escopo `read_api`.
 </Step>
 <Step>
-Como proprietário ou administrador do espaço de trabalho, abra **Configuração inicial → Código**. Em **Git auto-hospedado**, clique em **Conectar** ou **Conectar outro**.
+Como proprietário ou administrador do espaço de trabalho, abra **Configurações → Integrações e acesso → Código**. Em **Git auto-hospedado**, clique em **Conectar** ou **Conectar outro**.
 </Step>
 <Step>
 Selecione o **Provedor** e informe uma **URL da instância** HTTP ou HTTPS acessível pelo servidor do Multica, como `https://forgejo.example.com`. Endereços de rede privada são aceitos. O Multica rejeita `localhost`, endereços de loopback, de link local e de metadados da nuvem, além de URLs com credenciais. Insira o **Token de acesso** separadamente e clique em **Conectar**. O Multica valida o token antes de salvar.
@@ -75,7 +75,7 @@ O Multica não oferece opção para ignorar a verificação de certificado, porq
 
 ## Adicionar repositórios do Gitea ou Forgejo
 
-Proprietários e administradores do espaço de trabalho podem abrir **Configuração inicial → Código → Repositórios → Adicionar repositório** e escolher uma instância conectada do Gitea ou Forgejo. A lista mostra os repositórios que o token da conexão permite ler. A busca filtra apenas as páginas já carregadas. Clique em **Carregar mais** para ver outros repositórios sem perder a seleção.
+Proprietários e administradores do espaço de trabalho podem abrir **Configurações → Integrações e acesso → Código → Repositórios → Adicionar repositório** e escolher uma instância conectada do Gitea ou Forgejo. A lista mostra os repositórios que o token da conexão permite ler. A busca filtra apenas as páginas já carregadas. Clique em **Carregar mais** para ver outros repositórios sem perder a seleção.
 
 Se o protocolo, o host ou a porta da URL de clonagem for diferente do da instância, o Multica ignora o repositório e mostra quantos foram ignorados. As portas padrão podem ser omitidas. Verifique a URL da instância ou selecione **Adicionar repositório → Inserir uma URL** para adicionar o repositório manualmente.
 
@@ -107,7 +107,7 @@ Settings → Webhooks:
 </Tab>
 </Tabs>
 
-O GitLab também oferece suporte a um **System Hook** em toda a instância na área de administração. Use a mesma URL e o mesmo token secreto e ative **Merge request events**. O Multica aceita seus eventos de MR apenas para repositórios listados em **Configuração inicial → Código → Repositórios** deste espaço de trabalho, na instância GitLab conectada e legíveis pelo token de acesso conectado; eventos de sistema não relacionados ou não autorizados são ignorados. As entradas de repositório podem usar URLs de clone HTTPS ou SSH. Isso evita criar um hook em cada projeto, mas o administrador do GitLab precisa configurar o system hook. System Hooks entregam apenas eventos de MR, não eventos de Pipeline; mantenha webhooks de Pipeline em nível de repositório ou grupo se precisar do status de CI. Hooks de projeto/grupo e um System Hook podem coexistir. Uma entrega de webhook que retorna `202` significa que foi recebida, não que uma tarefa foi vinculada ou movida. MRs mesclados existentes não são reproduzidos retroativamente quando você conecta o hook.
+O GitLab também oferece suporte a um **System Hook** em toda a instância na área de administração. Use a mesma URL e o mesmo token secreto e ative **Merge request events**. O Multica aceita seus eventos de MR apenas para repositórios listados em **Configurações → Integrações e acesso → Código → Repositórios** deste espaço de trabalho, na instância GitLab conectada e legíveis pelo token de acesso conectado; eventos de sistema não relacionados ou não autorizados são ignorados. As entradas de repositório podem usar URLs de clone HTTPS ou SSH. Isso evita criar um hook em cada projeto, mas o administrador do GitLab precisa configurar o system hook. System Hooks entregam apenas eventos de MR, não eventos de Pipeline; mantenha webhooks de Pipeline em nível de repositório ou grupo se precisar do status de CI. Hooks de projeto/grupo e um System Hook podem coexistir. Uma entrega de webhook que retorna `202` significa que foi recebida, não que uma tarefa foi vinculada ou movida. MRs mesclados existentes não são reproduzidos retroativamente quando você conecta o hook.
 
 O Multica autentica cada entrega usando o segredo armazenado, portanto um webhook sem o segredo correspondente é rejeitado.
 

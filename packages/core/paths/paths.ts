@@ -178,8 +178,6 @@ function workspaceScoped(slug: string) {
     apps: () => `${ws}/apps`,
     appDetail: (toolkitSlug: string) => `${ws}/apps/${encode(toolkitSlug)}`,
     settings: () => `${ws}/settings`,
-    // Environment setup area: integrations and this-device configuration.
-    init: () => `${ws}/init`,
     attachmentPreview: (id: string) => `${ws}/attachments/${encode(id)}/preview`,
   };
 }
@@ -234,7 +232,6 @@ export const paths = {
   tenantAudit: (tenantId: string) => `/tenants/${encode(tenantId)}/audit`,
   tenantMigration: (tenantId: string) => `/tenants/${encode(tenantId)}/migration`,
   tenantSettings: (tenantId: string) => `/tenants/${encode(tenantId)}/settings`,
-  tenantInit: (tenantId: string) => `/tenants/${encode(tenantId)}/init`,
 };
 
 export type WorkspacePaths = ReturnType<typeof workspaceScoped>;

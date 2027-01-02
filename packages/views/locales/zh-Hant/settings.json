@@ -756,6 +756,8 @@
     "groups": {
       "personal": "個人",
       "workspace": "工作區",
+      "enterprise": "企業",
+      "integrations": "整合與接入",
       "issues": "任務自訂",
       "connections": "整合",
       "device": "本裝置"

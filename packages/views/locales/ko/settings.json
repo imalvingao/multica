@@ -756,6 +756,8 @@
     "groups": {
       "personal": "개인",
       "workspace": "워크스페이스",
+      "enterprise": "엔터프라이즈",
+      "integrations": "연동 및 액세스",
       "issues": "이슈 설정",
       "connections": "연동",
       "device": "이 기기"

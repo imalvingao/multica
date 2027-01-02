@@ -6,7 +6,6 @@ import { Command as CommandPrimitive } from "cmdk";
 import { useQuery } from "@tanstack/react-query";
 import { useChatStore } from "@multica/core/chat";
 import { useCommandFrecencyStore } from "@multica/core/command-bar";
-import { isInitSettingsTab } from "@multica/core/navigation";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { inboxUnreadSummaryOptions, unreadWorkspaceIds } from "@multica/core/inbox/queries";
 import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-store";
@@ -27,7 +26,7 @@ import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { useT } from "../i18n";
 import { HighlightText } from "./highlight-text";
 import { stripMentionMarkdown } from "../issues/utils/strip-mention-markdown";
-import { initHref, settingsHref } from "../settings/components/settings-navigation";
+import { settingsHref } from "../settings/components/settings-navigation";
 import { SETUP_ROOT_SEARCH_TAB } from "../settings/components/use-settings-search-index";
 import { useIssueTargetWriter } from "./issue-target";
 import { usePalette } from "./palette-context";
@@ -439,7 +438,11 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
                 typeLabel={pathLabel}
                 onSelect={() => {
                   if (hit.entry.tab === SETUP_ROOT_SEARCH_TAB) {
-                    palette.navigate(p.init());
+                    palette.navigate(
+                      hit.entry.landingTab
+                        ? settingsHref(p.settings(), new URLSearchParams(), hit.entry.landingTab)
+                        : p.settings(),
+                    );
                     return;
                   }
                   const detail = {
@@ -447,9 +450,7 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
                     integration: hit.entry.integration,
                   };
                   palette.navigate(
-                    isInitSettingsTab(hit.entry.tab)
-                      ? initHref(p.init(), new URLSearchParams(), hit.entry.tab, detail)
-                      : settingsHref(p.settings(), new URLSearchParams(), hit.entry.tab, detail),
+                    settingsHref(p.settings(), new URLSearchParams(), hit.entry.tab, detail),
                   );
                 }}
               />

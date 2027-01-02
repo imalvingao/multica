@@ -69,7 +69,6 @@ export type NavLabelKey =
   | "apps"
   | "handovers"
   | "settings"
-  | "init"
   | "notices";
 
 /** Stable identifier for each workspace navigation page. */
@@ -92,7 +91,6 @@ export type WorkspacePageKey =
   | "apps"
   | "handovers"
   | "settings"
-  | "init"
   | "notices";
 
 export interface WorkspacePage {
@@ -127,7 +125,6 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   apps: { segment: "apps", icon: "Plug", navKey: "apps" },
   handovers: { segment: "handovers", icon: "ArrowLeftRight", navKey: "handovers" },
   settings: { segment: "settings", icon: "Settings", navKey: "settings" },
-  init: { segment: "init", icon: "SlidersHorizontal", navKey: "init" },
   notices: { segment: "notices", icon: "Bell", navKey: "notices" },
 };
 

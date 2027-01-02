@@ -70,11 +70,11 @@ describe("AppShellProvider", () => {
     expect(shell).toBeNull();
   });
 
-  it("gives panels to work, collab, docs, team, autopilots and init only", () => {
+  it("gives panels to work, collab, docs, team and autopilots only", () => {
     const cases: [string, string | null, boolean][] = [
       ["/acme/my-issues", "work", true],
       ["/acme/collab/sync", "collab", true],
-      ["/acme/init", "init", true],
+      ["/acme/init", null, false],
       ["/acme/squads/s-1", "team", true],
       ["/acme/autopilots", "autopilots", true],
       ["/acme/inbox", "work", true],

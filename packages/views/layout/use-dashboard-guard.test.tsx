@@ -77,7 +77,7 @@ beforeEach(() => {
 });
 
 describe("useDashboardGuard guest sections", () => {
-  it("lets a guest open the Setup page in the classic and v1 layouts", () => {
+  it("lets a guest open the legacy init link so it can redirect into settings", () => {
     const { result } = renderHook(() => useDashboardGuard());
 
     expect(result.current.guestBlocked).toBe(false);

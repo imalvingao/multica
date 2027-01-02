@@ -147,8 +147,9 @@ export function parseTabSubject(url: string): TabSubject {
       return id ? { kind: "app", slug: id } : { kind: "page", page: "apps" };
     case "settings":
       return { kind: "page", page: "settings" };
+    // Legacy Setup URL; the page redirects to Settings.
     case "init":
-      return { kind: "page", page: "init" };
+      return { kind: "page", page: "settings" };
     case "notices":
       return { kind: "page", page: "notices" };
     case "attachments":

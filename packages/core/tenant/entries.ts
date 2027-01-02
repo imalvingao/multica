@@ -19,7 +19,6 @@ export const TENANT_CONSOLE_SECTIONS = [
   "audit",
   "migration",
   "settings",
-  "init",
 ] as const;
 
 export type TenantConsoleSection = (typeof TENANT_CONSOLE_SECTIONS)[number];
@@ -37,7 +36,6 @@ const SECTION_PATHS: Record<TenantConsoleSection, (tenantId: string) => string> 
   audit: (tenantId) => paths.tenantAudit(tenantId),
   migration: (tenantId) => paths.tenantMigration(tenantId),
   settings: (tenantId) => paths.tenantSettings(tenantId),
-  init: (tenantId) => paths.tenantInit(tenantId),
 };
 
 export function isTenantConsoleSection(value: string): value is TenantConsoleSection {

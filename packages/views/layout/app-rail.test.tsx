@@ -198,12 +198,11 @@ describe("AppRail order", () => {
       "team",
       "chat",
       "autopilots",
-      "init",
     ]);
   });
 
   it("follows the saved order", () => {
-    const order = ["chat", "work", "notices", "collab", "docs", "team", "autopilots", "init"] as const;
+    const order = ["chat", "work", "notices", "collab", "docs", "team", "autopilots"] as const;
     useRailOrderStore.getState().setOrder(order);
     renderRail();
     expect(railOrder()).toEqual(order);

@@ -125,7 +125,6 @@ import { ActionShortcutKeycaps } from "../common/shortcut-keycaps";
 import { DocTree } from "../docs/components/doc-tree";
 import { NoticeUnreadBadge, useWorkspaceNoticeUnreadTotal } from "../collab/notices-badge";
 import { CollabNavPanel } from "../collab/collab-nav";
-import { InitNavPanel } from "../settings/components/init-nav-panel";
 import {
   buildV1WaitingEntries,
   countV1InboxUnread,
@@ -1219,7 +1218,6 @@ function V1WorkspaceSidebarContent({
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onCollab = isCollabPath(pathname);
-  const onInit = isPathWithin(pathname, p.init());
   const onHandovers = isPathWithin(pathname, p.handovers());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
@@ -1946,14 +1944,6 @@ function V1WorkspaceSidebarContent({
               onContextMenu={(event) => openSidebarMenu(event, { kind: "top", item: "automation" })}
             />
           ) : null}
-          {wsId && !roleLoading ? (
-            <TopNavRow
-              href={p.init()}
-              icon={SlidersHorizontal}
-              label={t(($) => $.nav.init)}
-              active={onInit}
-            />
-          ) : null}
         </ul>
 
         {!layoutLoading && readySections(orderedSections, hiddenSectionSet, {
@@ -2290,7 +2280,6 @@ function V1CollapsedRailContent({
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onCollab = isCollabPath(pathname);
-  const onInit = isPathWithin(pathname, p.init());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -2691,18 +2680,6 @@ function V1CollapsedRailContent({
             </AppLink>
           </TooltipHint>
         ) : null}
-        {wsId && !roleLoading ? (
-          <TooltipHint label={t(($) => $.nav.init)} side="right">
-            <AppLink
-              href={p.init()}
-              aria-label={t(($) => $.nav.init)}
-              aria-current={onInit ? "page" : undefined}
-              className={railItemClass(onInit)}
-            >
-              <SlidersHorizontal aria-hidden="true" className="size-[16px]" />
-            </AppLink>
-          </TooltipHint>
-        ) : null}
 
         {!layoutLoading && readySections(orderedRailSections, hiddenSectionSet, {
           pinned: pins.isLoading,
@@ -2951,12 +2928,7 @@ export function V1CompactNavSheet({
   const searchKey = searchParams?.toString() ?? "";
   const onDocs = !guest && isPathWithin(pathname, p.docs());
   const onCollab = !guest && isCollabPath(pathname);
-  const onInit = isPathWithin(pathname, p.init());
-  const compactPanelSpace: "collab" | "init" | null = onCollab
-    ? "collab"
-    : onInit
-      ? "init"
-      : null;
+  const compactPanelSpace: "collab" | null = onCollab ? "collab" : null;
   const [compactDocsMode, setCompactDocsMode] = useState<"docs" | "workspace">("docs");
   const [compactPanelMode, setCompactPanelMode] = useState<"panel" | "workspace">("panel");
 
@@ -3054,9 +3026,7 @@ export function V1CompactNavSheet({
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {compactPanelSpace === "collab"
-                    ? t(($) => $.nav.collab)
-                    : t(($) => $.nav.init)}
+                  {t(($) => $.nav.collab)}
                 </button>
                 <button
                   type="button"
@@ -3080,7 +3050,7 @@ export function V1CompactNavSheet({
                 data-space={compactPanelSpace}
                 className="flex min-h-0 flex-1 flex-col bg-sidebar"
               >
-                {compactPanelSpace === "collab" ? <CollabNavPanel /> : <InitNavPanel />}
+                <CollabNavPanel />
               </div>
             ) : (
               <V1SidebarBody showCollapseButton footerSlot={footerSlot} />

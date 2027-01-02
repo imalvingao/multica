@@ -3,7 +3,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useConfigStore } from "@multica/core/config";
-import { isInitSettingsTab } from "@multica/core/navigation";
 import { dingtalkInstallationsOptions } from "@multica/core/dingtalk";
 import { larkInstallationsOptions } from "@multica/core/lark";
 import { useCurrentWorkspace } from "@multica/core/paths";
@@ -113,11 +112,51 @@ export interface SettingsSearchPage {
 }
 
 /**
- * Synthetic search destination for the Setup ("初始化") landing page. Setup is
- * a top-level space rather than a settings/init tab, so consumers route this
- * entry to the Setup path directly instead of building `?tab=` URLs.
+ * Synthetic search destination matching the retired Setup ("初始化") keywords.
+ * Setup no longer has its own page or menu entry; consumers route this entry
+ * to Settings, where all former Setup tabs now live.
  */
 export const SETUP_ROOT_SEARCH_TAB = "setup-root";
+
+/** Tabs that used to live on the Setup page and are indexed in Settings now. */
+const FORMER_SETUP_TABS = new Set([
+  "code",
+  "channels",
+  "mcp",
+  "plugins",
+  "access",
+  "model-api",
+  "voice-input",
+  "daemon",
+  "storage",
+  "updates",
+]);
+
+/**
+ * Landing tab for the retired Setup keywords: the first visible former Setup
+ * tab in its old navigation order (integrations first), so "Setup"/"初始化"
+ * lands on the migrated Integrations & access group instead of Settings home.
+ */
+export function setupLandingTab(
+  pages: readonly SettingsSearchPage[],
+): string | undefined {
+  const visible = new Set(pages.map((page) => page.value));
+  for (const tab of [
+    "code",
+    "channels",
+    "mcp",
+    "plugins",
+    "access",
+    "model-api",
+    "daemon",
+    "voice-input",
+    "storage",
+    "updates",
+  ]) {
+    if (visible.has(tab)) return tab;
+  }
+  return undefined;
+}
 
 export type SettingsSearchIndexEntry = SettingsSearchEntry;
 
@@ -679,9 +718,9 @@ export function useSettingsSearchIndex(
     });
     const entries = [...pageEntries, ...rows.filter((row) => row.anchor || row.integration)]
       .filter((entry) => visible.has(entry.tab));
-    // Setup is reachable whenever the caller exposes any Setup tab; its
-    // landing page needs its own entry because it is not a `?tab=` target.
-    if (pages.some((page) => isInitSettingsTab(page.value))) {
+    // Keeping the former Setup keywords searchable lands people in Settings
+    // even though Setup is no longer a page or a primary menu entry.
+    if (pages.some((page) => FORMER_SETUP_TABS.has(page.value))) {
       const setupTitle = t(($) => $.page.init.title);
       const keywords = mergeKeywords(setupTitle, [
         enSettings.page.init.title,
@@ -691,10 +730,12 @@ export function useSettingsSearchIndex(
         "初始化设置",
         "初始化配置",
       ]);
+      const landingTab = setupLandingTab(pages);
       entries.unshift({
         tab: SETUP_ROOT_SEARCH_TAB,
         title: setupTitle,
         ...(keywords ? { keywords } : {}),
+        ...(landingTab ? { landingTab } : {}),
       });
     }
     return entries;

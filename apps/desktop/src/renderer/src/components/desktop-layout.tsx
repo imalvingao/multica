@@ -504,13 +504,13 @@ function DesktopAppMenuBridge({
           if (!isGuest) nav.push(p.runtimes());
           return;
         case "open-daemon-panel":
-          nav.push(`${p.init()}?tab=daemon`);
+          nav.push(`${p.settings()}?tab=daemon`);
           return;
         case "open-daemon-logs":
           openLogs();
           return;
         case "open-updates-settings":
-          nav.push(`${p.init()}?tab=updates`);
+          nav.push(`${p.settings()}?tab=updates`);
           return;
       }
     });

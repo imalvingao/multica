@@ -22,7 +22,7 @@ const COLLAB_ORDER = [
   "releases",
 ];
 
-test("collab and setup first-level menus stay vertical, default to overview, and notices stays a top-level entry", async ({
+test("collab and setup menus stay vertical, setup lives in settings, and notices stays top-level", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -53,15 +53,48 @@ test("collab and setup first-level menus stay vertical, default to overview, and
     await expect(panel.locator('[data-collab-destination="releases"]')).toHaveAttribute("data-active", "false");
     await expect(panel.locator('[data-collab-destination="releases"]')).not.toHaveAttribute("aria-current", "page");
 
-    // Setup: one vertical Setup column; web has the integrations group only.
+    // Setup is no longer a first-level entry on the classic rail.
+    await page.goto(`/${slug}/issues`, { waitUntil: "domcontentloaded" });
+    const rail = page.locator('[data-slot="app-rail"]');
+    await expect(rail).toBeVisible({ timeout: 30000 });
+    await expect(rail.locator('[data-rail-item="init"]')).toHaveCount(0);
+    await expect(rail.locator('a[data-space="init"]')).toHaveCount(0);
+
+    // Legacy /init links redirect into Settings with tab, anchor and extra
+    // query parameters preserved; Settings hosts the migrated groups.
+    await page.goto(`/${slug}/init?tab=code&section=github&keep=1`, {
+      waitUntil: "domcontentloaded",
+    });
+    await expect(page).toHaveURL(
+      new RegExp(`/${slug}/settings\\?(?=.*tab=code)(?=.*section=github)(?=.*keep=1)`),
+    );
+    const settingsNav = page
+      .locator('[data-slot="settings-nav"], [data-slot="v1-settings-sidebar"]')
+      .first();
+    await expect(settingsNav).toBeVisible({ timeout: 30000 });
+    await expect(
+      settingsNav.locator('[data-mc="nav-item"][aria-current="page"]'),
+    ).toContainText("Code");
+    const groups = await settingsNav
+      .locator("[data-settings-group]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => (node as HTMLElement).dataset.settingsGroup ?? ""),
+      );
+    expect(groups.indexOf("personal")).toBeLessThan(groups.indexOf("workspace"));
+    expect(groups.indexOf("workspace")).toBeLessThan(groups.indexOf("integrations"));
+    if (groups.includes("enterprise")) {
+      expect(groups.indexOf("workspace")).toBeLessThan(groups.indexOf("enterprise"));
+      expect(groups.indexOf("enterprise")).toBeLessThan(groups.indexOf("integrations"));
+    }
+    if (groups.includes("device")) {
+      expect(groups.indexOf("integrations")).toBeLessThan(groups.indexOf("device"));
+    }
+    await expect(settingsNav.locator('[data-settings-group="integrations"]')).toContainText(
+      "Developer access",
+    );
+
     await page.goto(`/${slug}/init`, { waitUntil: "domcontentloaded" });
-    const initNav = page.locator('[data-slot="init-nav"]');
-    await expect(initNav).toBeVisible({ timeout: 30000 });
-    await expect(page.locator('[data-slot="init-nav"]')).toHaveCount(1);
-    await expect(page.locator('[data-slot="collab-nav"]')).toHaveCount(0);
-    await expect(initNav.locator("[data-init-group]")).toHaveCount(1);
-    await expect(initNav.locator('[data-init-group="integrations"] [data-init-tab]')).toHaveCount(4);
-    await expect(page.locator('[data-slot="init-reset-order"]')).toBeDisabled();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings\\?tab=profile$`));
 
     // Notices: top-level rail entry, legacy path redirect keeps its query.
     const noticesLink = page.locator('[data-slot="app-rail"] a[data-space="notices"]');

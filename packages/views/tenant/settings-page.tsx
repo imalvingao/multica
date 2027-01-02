@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { LogOut } from "@multica/ui/icons";
 import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
@@ -22,10 +23,15 @@ import {
 } from "@multica/ui/components/ui/dialog";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
+import { useAuthStore } from "@multica/core/auth";
+import { clearModelApiQuery, modelApiKeys } from "@multica/core/model-api";
 import { paths } from "@multica/core/paths";
 import { useLeaveTenant, useUpdateTenant } from "@multica/core/tenant/mutations";
-import { useNavigation } from "../navigation";
+import { useNavigation, AppLink } from "../navigation";
 import { useT } from "../i18n";
+import { ModelApiScopeProvider } from "../settings/components/model-api-scope";
+import { ModelApiTab } from "../settings/components/model-api-tab";
+import type { ModelApiAccess } from "../settings/components/model-api-access";
 import { TenantConsoleShell } from "./shell";
 import {
   ErrorNotice,
@@ -35,19 +41,122 @@ import {
   useTenantErrorText,
 } from "./shared";
 
+type TenantSettingsTab = "general" | "model-api";
+
+function TenantModelApiBody({
+  tenantId,
+  isAdmin,
+  isActive,
+}: {
+  tenantId: string;
+  isAdmin: boolean;
+  isActive: boolean;
+}) {
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+  const queryClient = useQueryClient();
+  const canViewTenant = isAdmin && isActive;
+  const access = React.useMemo<ModelApiAccess>(
+    () => ({
+      status: "resolved",
+      userId,
+      tenantId,
+      workspaceId: null,
+      canViewTenant,
+      canViewWorkspace: false,
+      canViewAny: false,
+    }),
+    [canViewTenant, tenantId, userId],
+  );
+  React.useEffect(() => {
+    if (canViewTenant || !userId) return;
+    clearModelApiQuery(queryClient, modelApiKeys.tenant(userId, tenantId));
+  }, [canViewTenant, queryClient, tenantId, userId]);
+  React.useEffect(
+    () => () => {
+      if (!userId) return;
+      clearModelApiQuery(queryClient, modelApiKeys.tenant(userId, tenantId));
+    },
+    [queryClient, tenantId, userId],
+  );
+  return (
+    <ModelApiScopeProvider surface="tenant" tenantId={tenantId} access={access}>
+      <div className="mx-auto w-full max-w-[47.5rem]" data-testid="tenant-init-page">
+        <ModelApiTab />
+      </div>
+    </ModelApiScopeProvider>
+  );
+}
+
+function TenantSettingsTabs({
+  tenantId,
+  active,
+}: {
+  tenantId: string;
+  active: TenantSettingsTab;
+}) {
+  const { t } = useT("settings");
+  const tabs: { key: TenantSettingsTab; label: string }[] = [
+    { key: "general", label: t(($) => $.page.tabs.general) },
+    { key: "model-api", label: t(($) => $.page.tabs.model_api) },
+  ];
+  return (
+    <nav
+      aria-label={t(($) => $.page.title)}
+      className="flex flex-wrap items-center gap-1"
+      data-slot="tenant-settings-tabs"
+    >
+      {tabs.map((tab) => (
+        <AppLink
+          key={tab.key}
+          href={
+            tab.key === "general"
+              ? paths.tenantSettings(tenantId)
+              : `${paths.tenantSettings(tenantId)}?tab=${tab.key}`
+          }
+          data-tab={tab.key}
+          aria-current={active === tab.key ? "page" : undefined}
+          className={
+            active === tab.key
+              ? "rounded-button bg-accent px-2.5 py-1.5 text-body whitespace-nowrap text-accent-foreground"
+              : "rounded-button px-2.5 py-1.5 text-body whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          }
+        >
+          {tab.label}
+        </AppLink>
+      ))}
+    </nav>
+  );
+}
+
 export function TenantSettingsPage({ tenantId }: { tenantId: string }) {
   const { t } = useT("tenant");
+  const { searchParams } = useNavigation();
+  const tab: TenantSettingsTab =
+    searchParams.get("tab") === "model-api" ? "model-api" : "general";
   return (
     <TenantConsoleShell tenantId={tenantId} section="settings">
       {({ tenant, isAdmin, isActive }) => (
-        <SettingsBody
-          tenantId={tenantId}
-          tenantName={tenant.name}
-          status={tenant.status}
-          isAdmin={isAdmin}
-          isActive={isActive}
-          t={t}
-        />
+        <>
+          {isAdmin && isActive ? (
+            <TenantSettingsTabs tenantId={tenantId} active={tab} />
+          ) : null}
+          {tab === "model-api" ? (
+            <TenantModelApiBody
+              tenantId={tenantId}
+              isAdmin={isAdmin}
+              isActive={isActive}
+            />
+          ) : (
+            <SettingsBody
+              tenantId={tenantId}
+              tenantName={tenant.name}
+              status={tenant.status}
+              isAdmin={isAdmin}
+              isActive={isActive}
+              t={t}
+            />
+          )}
+        </>
       )}
     </TenantConsoleShell>
   );

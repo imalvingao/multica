@@ -22,8 +22,21 @@ const api = vi.hoisted(() => ({
 
 const auth = vi.hoisted(() => ({ user: { id: "u1" } as { id: string } | null }));
 
+const nav = vi.hoisted(() => ({
+  search: "tab=model-api",
+  hash: "",
+  replace: vi.fn(),
+  push: vi.fn(),
+}));
+
 vi.mock("../navigation/context", () => ({
-  useNavigation: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useNavigation: () => ({
+    searchParams: new URLSearchParams(nav.search),
+    hash: nav.hash,
+    pathname: "/tenants/t1/settings",
+    replace: nav.replace,
+    push: nav.push,
+  }),
 }));
 
 vi.mock("@multica/core/auth", () => ({
@@ -40,7 +53,8 @@ vi.mock("@multica/core/tenant/api", async (importOriginal) => ({
   tenantAgentApi: api,
 }));
 
-import { TenantInitPage } from "./init-page";
+import { TenantInitPage, tenantInitRedirectHref } from "./init-page";
+import { TenantSettingsPage } from "./settings-page";
 
 const DETAIL = {
   id: "t1",
@@ -118,12 +132,16 @@ function renderInitPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderWithI18n(
     <QueryClientProvider client={qc}>
-      <TenantInitPage tenantId="t1" />
+      <TenantSettingsPage tenantId="t1" />
     </QueryClientProvider>,
   );
 }
 
 beforeEach(() => {
+  nav.search = "tab=model-api";
+  nav.hash = "";
+  nav.replace.mockReset();
+  nav.push.mockReset();
   resetTenantContextForTests();
   setCurrentTenantId("t1");
   auth.user = { id: "u1" };
@@ -153,14 +171,55 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("TenantInitPage legacy redirect", () => {
+  it.each([
+    ["", "/tenants/t1/settings?tab=model-api"],
+    ["tab=model-api", "/tenants/t1/settings?tab=model-api"],
+    ["tab=model-api&keep=1", "/tenants/t1/settings?tab=model-api&keep=1"],
+  ])("redirects /tenants/t1/init?%s into tenant Settings", (search, expected) => {
+    nav.search = search;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithI18n(
+      <QueryClientProvider client={qc}>
+        <TenantInitPage tenantId="t1" />
+      </QueryClientProvider>,
+    );
+    expect(nav.replace).toHaveBeenCalledWith(expected);
+  });
+
+  it("keeps the fragment and helper never targets the retired init path", () => {
+    nav.search = "tab=model-api";
+    nav.hash = "#model-api";
+    expect(
+      tenantInitRedirectHref("t1", new URLSearchParams(nav.search), nav.hash),
+    ).toBe("/tenants/t1/settings?tab=model-api#model-api");
+  });
+});
+
+describe("TenantSettingsPage model API tabs", () => {
+  it("shows general enterprise settings by default with a Model API tab link", async () => {
+    nav.search = "";
+    installFetch();
+    renderInitPage();
+    expect(
+      await screen.findByRole("link", { name: "Model API" }),
+    ).toHaveAttribute("href", "/tenants/t1/settings?tab=model-api");
+    expect(screen.getByRole("heading", { name: "Enterprise settings" })).toBeInTheDocument();
+  });
+});
+
 describe("TenantInitPage", () => {
   it("lets a tenant administrator without workspaces edit the enterprise card from the governance shell using GET T only", async () => {
     const { requests } = installFetch();
     renderInitPage();
 
-    expect(
-      await screen.findByRole("link", { name: "Setup" }),
-    ).toHaveAttribute("href", "/tenants/t1/init?tab=model-api");
+    const modelApiTab = await screen.findByRole("link", { name: "Model API" });
+    expect(modelApiTab).toHaveAttribute("href", "/tenants/t1/settings?tab=model-api");
+    expect(modelApiTab).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/tenants/t1/settings",
+    );
     expect(
       await screen.findByRole("heading", { level: 3, name: "Enterprise configuration" }),
     ).toBeInTheDocument();
@@ -267,7 +326,7 @@ describe("TenantInitPage", () => {
     expect(
       await screen.findByText("You do not have access to model API settings"),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Enterprise configuration" })).toBeNull();
     await waitFor(() => expect(requests).toEqual([]));
   });
@@ -280,7 +339,7 @@ describe("TenantInitPage", () => {
     expect(
       await screen.findByText("You do not have access to model API settings"),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Model API" })).toBeNull();
     expect(screen.getByText(/This enterprise is suspended/i)).toBeInTheDocument();
     await waitFor(() => expect(requests).toEqual([]));
   });

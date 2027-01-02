@@ -1,4 +1,3 @@
-import { isInitSettingsTab } from "@multica/core/navigation";
 import type { ListWecomInstallationsResponse, MemberRole } from "@multica/core/types";
 
 /** Messaging integrations that live under the Channels page. */
@@ -158,22 +157,35 @@ export function settingsHref(
 }
 
 /**
- * Resolve a legacy or current Settings URL that now belongs to the Setup page.
- * Returns null when the location stays in daily settings.
+ * Target of a legacy `/<workspace>/init` URL (with optional `tab`/`section`
+ * and other query parameters) once Setup moved into Settings. Resolves legacy
+ * tab aliases, carries unrelated parameters, and keeps the fragment.
  */
-export function resolveInitLocation(params: URLSearchParams): SettingsLocation | null {
-  const location = resolveSettingsLocation(params);
-  return isInitSettingsTab(location.tab) ? location : null;
-}
-
-/** Same URL contract as `settingsHref`, applied to the Setup page. */
-export function initHref(
-  pathname: string,
+export function legacyInitRedirectHref(
+  settingsPath: string,
   searchParams: URLSearchParams,
-  tab: string,
-  detail: { section?: string; integration?: string; view?: string } = {},
+  hash = "",
 ) {
-  return settingsHref(pathname, searchParams, tab, detail);
+  const location = resolveSettingsLocation(searchParams);
+  const params = new URLSearchParams(searchParams);
+  const comment = params.get("comment");
+  params.set("tab", location.tab);
+  params.delete("section");
+  params.delete("integration");
+  params.delete("scope");
+  params.delete("view");
+  params.delete("comment");
+  if (location.section) params.set("section", location.section);
+  const integration =
+    location.integration ??
+    (location.tab === "channels"
+      ? (searchParams.get("integration") ?? undefined)
+      : undefined);
+  if (integration) params.set("integration", integration);
+  const view = searchParams.get("view");
+  if (view) params.set("view", view);
+  if (comment !== null) params.set("comment", comment);
+  return `${settingsPath}?${params.toString()}${hash}`;
 }
 
 /** The Apps page for a retired settings link, keeping the connect result. */

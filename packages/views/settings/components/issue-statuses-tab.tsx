@@ -115,7 +115,7 @@ import {
   SettingsReadOnlyNotice,
   SettingsTab,
 } from "./settings-layout";
-import { initHref } from "./settings-navigation";
+import { settingsHref } from "./settings-navigation";
 
 /**
  * Workspace issue status catalog management (MUL-6243).
@@ -189,7 +189,7 @@ export function IssueStatusesTab({
   // its row carries a badge linking there.
   const mergeTarget = derivePRMergeStatus(useCurrentWorkspace());
   const p = useWorkspacePaths();
-  const mergeSettingsHref = initHref(p.init(), navigation.searchParams, "code", {
+  const mergeSettingsHref = settingsHref(p.settings(), navigation.searchParams, "code", {
     section: "pr-merge-status",
   });
 

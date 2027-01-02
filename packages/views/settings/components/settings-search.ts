@@ -18,6 +18,8 @@ export interface SettingsSearchEntry {
    * can still find settings by English keywords while seeing localized results.
    */
   keywords?: readonly string[];
+  /** For keyword-only landing entries: the Settings tab they open. */
+  landingTab?: string;
 }
 
 export interface SettingsSearchResult extends SettingsSearchEntry {
