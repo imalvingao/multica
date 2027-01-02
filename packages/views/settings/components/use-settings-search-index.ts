@@ -22,7 +22,9 @@ import { localVoiceAPI } from "../../platform/local-voice";
 import type { SettingsSearchEntry } from "./settings-search";
 import {
   CHANNEL_INTEGRATIONS,
+  FORMER_SETUP_TAB_ORDER,
   canAccessWorkspaceMcp,
+  firstVisibleSetupTab,
   showWecomInSettings,
   type ChannelIntegration,
 } from "./settings-navigation";
@@ -119,18 +121,7 @@ export interface SettingsSearchPage {
 export const SETUP_ROOT_SEARCH_TAB = "setup-root";
 
 /** Tabs that used to live on the Setup page and are indexed in Settings now. */
-const FORMER_SETUP_TABS = new Set([
-  "code",
-  "channels",
-  "mcp",
-  "plugins",
-  "access",
-  "model-api",
-  "voice-input",
-  "daemon",
-  "storage",
-  "updates",
-]);
+const FORMER_SETUP_TABS = new Set<string>(FORMER_SETUP_TAB_ORDER);
 
 /**
  * Landing tab for the retired Setup keywords: the first visible former Setup
@@ -140,22 +131,7 @@ const FORMER_SETUP_TABS = new Set([
 export function setupLandingTab(
   pages: readonly SettingsSearchPage[],
 ): string | undefined {
-  const visible = new Set(pages.map((page) => page.value));
-  for (const tab of [
-    "code",
-    "channels",
-    "mcp",
-    "plugins",
-    "access",
-    "model-api",
-    "daemon",
-    "voice-input",
-    "storage",
-    "updates",
-  ]) {
-    if (visible.has(tab)) return tab;
-  }
-  return undefined;
+  return firstVisibleSetupTab(new Set(pages.map((page) => page.value)));
 }
 
 export type SettingsSearchIndexEntry = SettingsSearchEntry;

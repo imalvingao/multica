@@ -68,7 +68,7 @@ vi.mock("@multica/core/paths", () => ({
   }),
 }));
 vi.mock("@multica/core/permissions", () => ({
-  useIsGuest: () => false,
+  useIsGuest: () => shell.role === "guest",
   useCurrentMember: () => ({
     role: shell.role,
     isLoading: shell.roleLoading,
@@ -136,11 +136,44 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const MEMBER_VISIBLE_TABS = new Set([
+  "profile",
+  "preferences",
+  "appearance",
+  "notifications",
+  "shortcuts",
+  "workspace",
+  "members",
+  "workflows",
+  "taxonomy",
+  "quick-actions",
+  "code",
+  "channels",
+  "mcp",
+  "access",
+]);
+
+const GUEST_VISIBLE_TABS = new Set([
+  "profile",
+  "preferences",
+  "appearance",
+  "notifications",
+  "shortcuts",
+  "access",
+]);
+
 describe("legacy /init redirect", () => {
   it.each([
-    ["", "/acme/settings?tab=profile"],
+    // Missing or unsupported tabs land on the former Setup landing tab (Code
+    // for members/admins), never the personal Profile tab.
+    ["", "/acme/settings?tab=code"],
+    ["tab=not-a-real-tab", "/acme/settings?tab=code"],
+    ["tab=not-a-real-tab&keep=1", "/acme/settings?tab=code&keep=1"],
+    // The web build has no device tabs, so its daemon link falls back too.
+    ["tab=daemon", "/acme/settings?tab=code"],
+    ["tab=voice-input&section=voice-model", "/acme/settings?tab=code"],
     ["tab=code", "/acme/settings?tab=code"],
-    ["tab=model-api", "/acme/settings?tab=model-api"],
+    ["tab=code&section=github&keep=1", "/acme/settings?tab=code&keep=1&section=github"],
     ["tab=access", "/acme/settings?tab=access"],
     ["tab=tokens", "/acme/settings?tab=access&section=tokens"],
     ["tab=multica-mcp", "/acme/settings?tab=access&section=mcp"],
@@ -150,8 +183,7 @@ describe("legacy /init redirect", () => {
     ["tab=channels&integration=slack&keep=1", "/acme/settings?tab=channels&keep=1&integration=slack"],
     ["tab=lark", "/acme/settings?tab=channels"],
     ["tab=labels&scope=skill", "/acme/settings?tab=taxonomy&section=skill"],
-    ["tab=daemon", "/acme/settings?tab=daemon"],
-    ["tab=voice-input&section=voice-model", "/acme/settings?tab=voice-input&section=voice-model"],
+    ["tab=profile", "/acme/settings?tab=profile"],
   ])("redirects /init?%s into Settings with query intact", (search, expected) => {
     navigationState.pathname = "/acme/init";
     navigationState.search = search;
@@ -160,11 +192,81 @@ describe("legacy /init redirect", () => {
     expect(replace).toHaveBeenCalledWith(expected);
   });
 
+  it("lands a bare /init for a guest on Developer access", () => {
+    shell.role = "guest";
+    navigationState.pathname = "/acme/init";
+    renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith("/acme/settings?tab=access");
+  });
+
+  it.each([
+    ["", "/acme/settings?tab=access"],
+    ["tab=not-a-real-tab", "/acme/settings?tab=access"],
+    ["tab=code", "/acme/settings?tab=access"],
+    ["tab=daemon", "/acme/settings?tab=access"],
+    ["tab=tokens", "/acme/settings?tab=access&section=tokens"],
+    ["tab=tokens&keep=1#tokens", "/acme/settings?tab=access&keep=1&section=tokens#tokens"],
+  ])("falls back to Developer access for guests on /init?%s", (search, expected) => {
+    shell.role = "guest";
+    const [query, fragment] = search.split("#");
+    navigationState.pathname = "/acme/init";
+    navigationState.search = query ?? "";
+    navigationState.hash = fragment ? `#${fragment}` : "";
+    renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith(expected);
+  });
+
+  it("keeps desktop device tabs and voice input deep links on the desktop shell", () => {
+    shell.desktop = true;
+    shell.voice = true;
+    navigationState.pathname = "/acme/init";
+    navigationState.search = "tab=daemon&section=status";
+    const { unmount } = renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/settings?tab=daemon&section=status",
+    );
+    unmount();
+    replace.mockClear();
+    navigationState.search = "tab=voice-input&section=voice-model";
+    renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/settings?tab=voice-input&section=voice-model",
+    );
+  });
+
+  it("keeps model API deep links when the enterprise tab is visible", () => {
+    grantModelApiAccess();
+    navigationState.pathname = "/acme/init";
+    navigationState.search = "tab=model-api&keep=1";
+    renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/settings?tab=model-api&keep=1",
+    );
+  });
+
+  it("waits for the member role before choosing a landing tab", () => {
+    shell.role = null;
+    shell.roleLoading = true;
+    navigationState.pathname = "/acme/init";
+    const { rerender } = renderWithI18n(<InitPage />);
+    expect(replace).not.toHaveBeenCalled();
+
+    shell.role = "guest";
+    shell.roleLoading = false;
+    rerender(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith("/acme/settings?tab=access");
+  });
+
   it("keeps the fragment and never redirects back to /init", () => {
+    grantModelApiAccess();
     navigationState.pathname = "/acme/init";
     navigationState.search = "tab=model-api&section=profiles";
     navigationState.hash = "#settings-heading";
     renderWithI18n(<InitPage />);
+    expect(replace).toHaveBeenCalledTimes(1);
     expect(replace).toHaveBeenCalledWith(
       "/acme/settings?tab=model-api&section=profiles#settings-heading",
     );
@@ -172,9 +274,27 @@ describe("legacy /init redirect", () => {
       "/acme/settings",
       new URLSearchParams(navigationState.search),
       navigationState.hash,
+      new Set([...MEMBER_VISIBLE_TABS, "model-api"]),
     );
     expect(target.startsWith("/acme/settings?")).toBe(true);
     expect(target).not.toContain("/init");
+
+    expect(
+      legacyInitRedirectHref(
+        "/acme/settings",
+        new URLSearchParams(""),
+        "",
+        MEMBER_VISIBLE_TABS,
+      ),
+    ).toBe("/acme/settings?tab=code");
+    expect(
+      legacyInitRedirectHref(
+        "/acme/settings",
+        new URLSearchParams(""),
+        "",
+        GUEST_VISIBLE_TABS,
+      ),
+    ).toBe("/acme/settings?tab=access");
   });
 });
 

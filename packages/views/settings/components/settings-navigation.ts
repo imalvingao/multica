@@ -157,16 +157,54 @@ export function settingsHref(
 }
 
 /**
+ * Former Setup tabs in the order they appeared on the retired `/init` page:
+ * Integrations & access first, then This device, then Enterprise. The first
+ * visible entry is where the old Setup landing page and keyword searches go.
+ */
+export const FORMER_SETUP_TAB_ORDER = [
+  "code",
+  "channels",
+  "mcp",
+  "plugins",
+  "access",
+  "model-api",
+  "daemon",
+  "voice-input",
+  "storage",
+  "updates",
+] as const;
+
+/** First visible former Setup tab (integrations first, then device/enterprise). */
+export function firstVisibleSetupTab(
+  visibleTabs: ReadonlySet<string>,
+): string | undefined {
+  return FORMER_SETUP_TAB_ORDER.find((tab) => visibleTabs.has(tab));
+}
+
+/**
  * Target of a legacy `/<workspace>/init` URL (with optional `tab`/`section`
  * and other query parameters) once Setup moved into Settings. Resolves legacy
  * tab aliases, carries unrelated parameters, and keeps the fragment.
+ *
+ * A missing `tab` keeps the old Setup landing behavior instead of defaulting
+ * to the personal Profile tab. Tabs that are unknown or hidden for the current
+ * user/platform (for example the web-invisible `daemon`) also land on the
+ * first visible former Setup tab.
  */
 export function legacyInitRedirectHref(
   settingsPath: string,
   searchParams: URLSearchParams,
-  hash = "",
+  hash: string,
+  visibleTabs: ReadonlySet<string>,
 ) {
-  const location = resolveSettingsLocation(searchParams);
+  const requestedTab = searchParams.get("tab");
+  const resolved = resolveSettingsLocation(searchParams);
+  const fallbackTab = firstVisibleSetupTab(visibleTabs) ?? resolved.tab;
+  const keepLocation =
+    requestedTab !== null && visibleTabs.has(resolved.tab);
+  const location: SettingsLocation = keepLocation
+    ? resolved
+    : { tab: fallbackTab, section: null, integration: null };
   const params = new URLSearchParams(searchParams);
   const comment = params.get("comment");
   params.set("tab", location.tab);

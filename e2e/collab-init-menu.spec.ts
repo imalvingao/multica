@@ -24,6 +24,7 @@ const COLLAB_ORDER = [
 
 test("collab and setup menus stay vertical, setup lives in settings, and notices stays top-level", async ({
   page,
+  browser,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const api = new TestApiClient();
@@ -94,7 +95,61 @@ test("collab and setup menus stay vertical, setup lives in settings, and notices
     );
 
     await page.goto(`/${slug}/init`, { waitUntil: "domcontentloaded" });
-    await expect(page).toHaveURL(new RegExp(`/${slug}/settings\\?tab=profile$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings\\?tab=code$`));
+    await expect(
+      settingsNav.locator('[data-mc="nav-item"][aria-current="page"]'),
+    ).toContainText("Code");
+
+    // Invalid or web-invisible legacy tabs fall back to the first migrated
+    // Setup tab instead of the personal Profile tab.
+    await page.goto(`/${slug}/init?tab=not-a-real-tab`, {
+      waitUntil: "domcontentloaded",
+    });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings\\?tab=code$`));
+    await expect(
+      settingsNav.locator('[data-mc="nav-item"][aria-current="page"]'),
+    ).toContainText("Code");
+    await page.goto(`/${slug}/init?tab=daemon&keep=1`, {
+      waitUntil: "domcontentloaded",
+    });
+    await expect(page).toHaveURL(
+      new RegExp(`/${slug}/settings\\?tab=code&keep=1$`),
+    );
+    await expect(
+      settingsNav.locator('[data-mc="nav-item"][aria-current="page"]'),
+    ).toContainText("Code");
+
+    // Guests have no Code tab; bare /init lands on Developer access.
+    const guestEmail = `menu-guest-${run}@localhost`;
+    const guest = new TestApiClient();
+    await guest.login(guestEmail, "Menu guest");
+    await guest.markUserOnboarded();
+    await api.addMemberByEmail(guestEmail, "guest");
+    const guestContext = await browser.newContext({
+      baseURL: new URL(page.url()).origin,
+      viewport: { width: 1280, height: 900 },
+    });
+    try {
+      await guestContext.addInitScript((token) => {
+        localStorage.setItem("multica_token", token);
+        localStorage.setItem("multica:chat:isOpen", "false");
+      }, guest.getToken()!);
+      const guestPage = await guestContext.newPage();
+      await guestPage.goto(`/${slug}/init`, { waitUntil: "domcontentloaded" });
+      await expect(guestPage).toHaveURL(
+        new RegExp(`/${slug}/settings\\?tab=access$`),
+      );
+      const guestNav = guestPage
+        .locator('[data-slot="settings-nav"], [data-slot="v1-settings-sidebar"]')
+        .first();
+      await expect(guestNav).toBeVisible({ timeout: 30000 });
+      await expect(
+        guestNav.locator('[data-mc="nav-item"][aria-current="page"]'),
+      ).toContainText("Developer access");
+    } finally {
+      await guestContext.close();
+      await guest.cleanup();
+    }
 
     // Notices: top-level rail entry, legacy path redirect keeps its query.
     const noticesLink = page.locator('[data-slot="app-rail"] a[data-space="notices"]');

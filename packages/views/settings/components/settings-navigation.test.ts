@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { movedAppsHref, resolveSettingsLocation, settingsHref } from "./settings-navigation";
+import {
+  firstVisibleSetupTab,
+  legacyInitRedirectHref,
+  movedAppsHref,
+  resolveSettingsLocation,
+  settingsHref,
+} from "./settings-navigation";
 
 const resolve = (search: string) =>
   resolveSettingsLocation(new URLSearchParams(search));
@@ -134,5 +140,118 @@ describe("settings location", () => {
         { integration: "slack" },
       ),
     ).toBe("/acme/settings?tab=channels&keep=1&integration=slack");
+  });
+});
+
+const memberTabs = new Set([
+  "profile",
+  "preferences",
+  "appearance",
+  "notifications",
+  "shortcuts",
+  "workspace",
+  "members",
+  "workflows",
+  "taxonomy",
+  "quick-actions",
+  "code",
+  "channels",
+  "mcp",
+  "access",
+]);
+const guestTabs = new Set([
+  "profile",
+  "preferences",
+  "appearance",
+  "notifications",
+  "shortcuts",
+  "access",
+]);
+const desktopMemberTabs = new Set([
+  ...memberTabs,
+  "daemon",
+  "voice-input",
+  "storage",
+  "updates",
+]);
+const modelApiMemberTabs = new Set([...memberTabs, "model-api"]);
+
+const legacyHref = (
+  search: string,
+  visibleTabs: ReadonlySet<string>,
+  hash = "",
+) =>
+  legacyInitRedirectHref(
+    "/acme/settings",
+    new URLSearchParams(search),
+    hash,
+    visibleTabs,
+  );
+
+describe("legacy /init redirect target", () => {
+  it("lands a bare /init on the first former Setup tab per role", () => {
+    expect(firstVisibleSetupTab(memberTabs)).toBe("code");
+    expect(firstVisibleSetupTab(guestTabs)).toBe("access");
+    expect(firstVisibleSetupTab(new Set(["profile", "access", "daemon"]))).toBe(
+      "access",
+    );
+    expect(firstVisibleSetupTab(new Set(["profile"]))).toBeUndefined();
+
+    expect(legacyHref("", memberTabs)).toBe("/acme/settings?tab=code");
+    expect(legacyHref("", guestTabs)).toBe("/acme/settings?tab=access");
+  });
+
+  it.each([
+    ["tab=not-a-real-tab", memberTabs, "/acme/settings?tab=code"],
+    ["tab=not-a-real-tab&keep=1", memberTabs, "/acme/settings?tab=code&keep=1"],
+    ["tab=daemon", memberTabs, "/acme/settings?tab=code"],
+    ["tab=daemon&section=status", memberTabs, "/acme/settings?tab=code"],
+    ["tab=code", guestTabs, "/acme/settings?tab=access"],
+    ["tab=daemon", guestTabs, "/acme/settings?tab=access"],
+    ["tab=labels&scope=skill", guestTabs, "/acme/settings?tab=access"],
+    ["tab=code&section=github", guestTabs, "/acme/settings?tab=access"],
+  ])(
+    "falls back from an invalid or invisible /init?%s tab",
+    (search, visibleTabs, expected) => {
+      expect(legacyHref(search, visibleTabs)).toBe(expected);
+    },
+  );
+
+  it("keeps visible tabs, aliases, unrelated query parameters and hash", () => {
+    expect(
+      legacyHref("tab=code&section=github&keep=1", memberTabs, "#repo"),
+    ).toBe("/acme/settings?tab=code&keep=1&section=github#repo");
+    expect(legacyHref("tab=tokens", guestTabs)).toBe(
+      "/acme/settings?tab=access&section=tokens",
+    );
+    expect(
+      legacyHref("tab=multica-mcp&view=logs&comment=c-1", memberTabs),
+    ).toBe("/acme/settings?tab=access&section=mcp&view=logs&comment=c-1");
+    expect(legacyHref("tab=model-api", modelApiMemberTabs)).toBe(
+      "/acme/settings?tab=model-api",
+    );
+    expect(legacyHref("tab=model-api", memberTabs)).toBe(
+      "/acme/settings?tab=code",
+    );
+    expect(legacyHref("tab=daemon&section=status", desktopMemberTabs)).toBe(
+      "/acme/settings?tab=daemon&section=status",
+    );
+    expect(legacyHref("tab=lark", memberTabs)).toBe(
+      "/acme/settings?tab=channels",
+    );
+    expect(legacyHref("tab=labels&scope=skill", memberTabs)).toBe(
+      "/acme/settings?tab=taxonomy&section=skill",
+    );
+    expect(legacyHref("tab=profile", memberTabs)).toBe(
+      "/acme/settings?tab=profile",
+    );
+  });
+
+  it("never redirects back to /init", () => {
+    for (const visibleTabs of [memberTabs, guestTabs, desktopMemberTabs]) {
+      for (const search of ["", "tab=code", "tab=not-a-real-tab", "tab=tokens"]) {
+        expect(legacyHref(search, visibleTabs)).not.toContain("/init");
+      }
+    }
   });
 });

@@ -494,6 +494,23 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
     });
   }
 
+  // Setup keyword searches ("Setup" / "Init" / "初始化") carry the migrated
+  // Setup entry in Settings. Lift that Settings group above generic matches
+  // (notably the Pages > Settings row, whose keyword also answers "setup" and
+  // "init") so pressing Enter lands directly on the Setup landing tab.
+  const setupHit = model.settings[0]?.item.entry.tab === SETUP_ROOT_SEARCH_TAB;
+  if (setupHit) {
+    const settingsGroup = groups.find((group) => group.key === "settings");
+    if (settingsGroup) {
+      const topOther = groups.reduce(
+        (max, group) =>
+          group === settingsGroup ? max : Math.max(max, group.score),
+        0,
+      );
+      if (settingsGroup.score <= topOther) settingsGroup.score = topOther + 1;
+    }
+  }
+
   groups.sort(
     (a, b) => b.score - a.score || TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type),
   );

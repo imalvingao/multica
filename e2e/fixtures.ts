@@ -475,7 +475,10 @@ export class TestApiClient {
   }
 
   /** Adds an existing user to this client's workspace and returns the member id. */
-  async addMemberByEmail(email: string, role: "admin" | "member" = "member"): Promise<string> {
+  async addMemberByEmail(
+    email: string,
+    role: "admin" | "member" | "guest" = "member",
+  ): Promise<string> {
     if (!this.workspaceId) throw new Error("Cannot add a member before a workspace is selected");
     const client = new pg.Client(DATABASE_URL);
     await client.connect();

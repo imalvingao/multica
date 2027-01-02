@@ -2738,18 +2738,44 @@ describe("SearchCommand", () => {
       expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=preferences&section=issue-opening");
     });
 
-    it.each(["Init", "Setup"])("finds the retired Setup keywords for %s and opens Settings", async (query) => {
+    it.each(["Init", "Setup", "初始化"])(
+      "prefers the migrated Setup entry over Pages > Settings for %s and opens the Setup landing tab",
+      async (query) => {
+        const user = userEvent.setup();
+        renderSearch();
+        await user.type(input(), query);
+
+        const group = await screen.findByRole("group", { name: "Settings" });
+        expect(within(group).getByText("Settings › Setup")).toBeInTheDocument();
+        expect(renderedValues()).toContain("setting:setup-root");
+        // The generic Pages > Settings row still matches, but Enter must land
+        // on the migrated Setup entry (default first selection).
+        expect(renderedValues()).toContain("page:settings");
+        expect(selectedValue()).toBe("setting:setup-root");
+
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=code");
+        expect(mockOpenModal).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps ordinary Settings keyword searches and keyboard selection unchanged", async () => {
       const user = userEvent.setup();
       renderSearch();
-      await user.type(input(), query);
+      await user.type(input(), "MCP");
 
-      const group = await screen.findByRole("group", { name: "Settings" });
-      expect(within(group).getByText("Settings › Setup")).toBeInTheDocument();
-      expect(renderedValues()).toContain("setting:setup-root");
+      // Non-Setup settings keywords still select their own row first.
+      expect(renderedValues()).toContain("setting:mcp");
+      expect(renderedValues()).not.toContain("setting:setup-root");
+      expect(selectedValue()).toBe("setting:mcp");
 
-      fireEvent.keyDown(input(), { key: "Enter" });
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/settings");
-      expect(mockOpenModal).not.toHaveBeenCalled();
+      await user.clear(input());
+      await user.type(input(), "Setup");
+      expect(selectedValue()).toBe("setting:setup-root");
+      fireEvent.keyDown(input(), { key: "ArrowDown" });
+      expect(selectedValue()).not.toBe("setting:setup-root");
+      fireEvent.keyDown(input(), { key: "ArrowUp" });
+      expect(selectedValue()).toBe("setting:setup-root");
     });
 
     it("caps settings hits to 5 rows and hides them on empty or scoped queries", async () => {
@@ -3156,6 +3182,16 @@ describe("SearchCommand", () => {
         await user.type(zhInput, queryText);
         expect(selectedValue(), `query="${queryText}"`).toBe(expectedValue);
       }
+
+      // The localized Setup entry also lands on the migrated landing tab.
+      mockPush.mockClear();
+      await user.clear(zhInput);
+      await user.type(zhInput, "初始化");
+      const zhSetupGroup = await screen.findByRole("group", { name: "设置" });
+      expect(within(zhSetupGroup).getByText("设置 › 初始化")).toBeInTheDocument();
+      expect(selectedValue()).toBe("setting:setup-root");
+      fireEvent.keyDown(zhInput, { key: "Enter" });
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=code");
     });
   });
 });
