@@ -495,9 +495,12 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
   }
 
   // Setup keyword searches ("Setup" / "Init" / "初始化") carry the migrated
-  // Setup entry in Settings. Lift that Settings group above generic matches
-  // (notably the Pages > Settings row, whose keyword also answers "setup" and
-  // "init") so pressing Enter lands directly on the Setup landing tab.
+  // Setup entry in Settings. Lift that Settings group above generic keyword
+  // matches (notably the Pages > Settings row, whose keyword also answers
+  // "setup" and "init") so pressing Enter lands directly on the Setup landing
+  // tab. Never lift it above label-level matches (>= 30: pinyin, word-prefix,
+  // prefix, exact), so short prefixes like "in" or "s"/"se"/"set" still open
+  // Inbox or Settings first.
   const setupHit = model.settings[0]?.item.entry.tab === SETUP_ROOT_SEARCH_TAB;
   if (setupHit) {
     const settingsGroup = groups.find((group) => group.key === "settings");
@@ -507,7 +510,9 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
           group === settingsGroup ? max : Math.max(max, group.score),
         0,
       );
-      if (settingsGroup.score <= topOther) settingsGroup.score = topOther + 1;
+      if (settingsGroup.score <= topOther && topOther < 30) {
+        settingsGroup.score = topOther + 1;
+      }
     }
   }
 

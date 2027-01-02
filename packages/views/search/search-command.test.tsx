@@ -2738,7 +2738,7 @@ describe("SearchCommand", () => {
       expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=preferences&section=issue-opening");
     });
 
-    it.each(["Init", "Setup", "初始化"])(
+    it.each(["Init", "Setup", "初始化", "initi", "setu"])(
       "prefers the migrated Setup entry over Pages > Settings for %s and opens the Setup landing tab",
       async (query) => {
         const user = userEvent.setup();
@@ -2756,6 +2756,50 @@ describe("SearchCommand", () => {
         fireEvent.keyDown(input(), { key: "Enter" });
         expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=code");
         expect(mockOpenModal).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["i", "in"])(
+      "keeps Inbox ahead of Setup for the short prefix %s",
+      async (query) => {
+        const user = userEvent.setup();
+        renderSearch();
+        await user.type(input(), query);
+
+        expect(renderedValues()).toContain("page:inbox");
+        expect(selectedValue()).toBe("page:inbox");
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(mockPush).toHaveBeenCalledWith("/ws-test/inbox");
+        expect(mockPush).not.toHaveBeenCalledWith("/ws-test/settings?tab=code");
+      },
+    );
+
+    it("restores the original page result for the short prefix s", async () => {
+      const user = userEvent.setup();
+      renderSearch();
+      await user.type(input(), "s");
+
+      // Every S page label is a 80-point prefix match, so registry order picks
+      // Squads first — unchanged from before the Setup entry existed.
+      expect(selectedValue()).toBe("page:squads");
+      expect(selectedValue()).not.toBe("setting:setup-root");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/squads");
+      expect(mockPush).not.toHaveBeenCalledWith("/ws-test/settings?tab=code");
+    });
+
+    it.each(["se", "set", "settings"])(
+      "keeps Pages > Settings ahead of Setup for %s",
+      async (query) => {
+        const user = userEvent.setup();
+        renderSearch();
+        await user.type(input(), query);
+
+        expect(renderedValues()).toContain("page:settings");
+        expect(selectedValue()).toBe("page:settings");
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(mockPush).toHaveBeenCalledWith("/ws-test/settings");
+        expect(mockPush).not.toHaveBeenCalledWith("/ws-test/settings?tab=code");
       },
     );
 
